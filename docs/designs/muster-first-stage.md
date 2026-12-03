@@ -1042,15 +1042,18 @@ Each step ends with something that can be run and checked.
 
 ## What was built (2026-12-03)
 
-Build-order steps 1 to 6 are done. For step 7 the two workflow files are
-written and pass `actionlint`, and both programs are built locally with their
-checksums in `target/dist/`. Attaching them to a GitHub release needs a
-remote and a push, which wait for the owner's word.
+Build-order steps 1 to 7 are done. For step 7 the source is on GitHub under
+the MIT licence. The release workflow builds both programs for a version tag
+and attaches them, with their SHA-256 checksums, to a draft release. The
+owner publishes the draft.
 
 ### Checked
 
 *   `cargo test`, `cargo fmt --check` and `cargo clippy --all-targets -- -D
     warnings` pass on Windows and in WSL. The same 126 tests run on both.
+*   The same checks pass on GitHub's Linux and Windows machines. The Windows
+    one uses the standard `msvc` toolchain, which could not be installed
+    locally.
 *   CUJs 1 to 6 were walked through on both systems, with the real screen
     driven in a pseudo-terminal.
 *   The real update of the plan: codex through npm on Windows, 0.166.0 to
@@ -1088,6 +1091,10 @@ program. The screen does not wait: each row fills in when its answer comes.
 *   **Libraries added.** `regex-lite` for version patterns and `unicode-width`
     for column widths.
 *   **`rustfmt.toml`.** Lines up to 120 characters.
+*   **`.gitattributes`** keeps the files under `tests/fixtures/` byte for
+    byte. Git had changed the line endings of the Windows fixture scripts,
+    so a fresh checkout gave other file sizes than the stored JSON. The
+    first CI run caught it.
 *   **`src/checks.rs`** is new. It runs the slow readings (installed versions
     that need a program run, latest versions) on threads and reports each over
     a channel. The list and the screen both use it. Evidence is kept in one
