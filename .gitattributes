@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.png binary
+# The made-up machines are read byte for byte: sizes and line endings matter.
+tests/fixtures/** -text
