@@ -1,0 +1,67 @@
+name: release
+
+# Builds one executable for each system when a version tag is pushed, and
+# attaches both to a draft release with their checksums.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            file: muster.exe
+            asset: muster-windows-x86_64.exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            file: muster
+            asset: muster-linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - name: Install the musl C compiler
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Test
+        run: cargo test
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Name the file
+        shell: bash
+        run: cp "target/${{ matrix.target }}/release/${{ matrix.file }}" "${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - name: Write the checksums
+        run: sha256sum muster-* > SHA256SUMS
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "${{ github.ref_name }}"
+          --repo "${{ github.repository }}"
+          --draft
+          --title "${{ github.ref_name }}"
+          --notes "The Windows file is not signed. Windows may warn before running it."
+          muster-windows-x86_64.exe muster-linux-x86_64 SHA256SUMS

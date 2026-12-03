@@ -1,0 +1,369 @@
+//! Finding items, against both made-up machines.
+
+mod common;
+
+use common::{fixture, gather, row, row_at};
+use muster::model::{InstallKind, Item, Kind, Owner, Report, StatusWord};
+
+fn installed(item: &Item) -> &str {
+    item.installed.version.as_deref().unwrap_or("(none)")
+}
+
+fn note<'a>(report: &'a Report, code: &str) -> &'a str {
+    report
+        .notes
+        .iter()
+        .find(|note| note.code == code)
+        .map(|note| note.text.as_str())
+        .unwrap_or_else(|| panic!("no note {code}: {:?}", report.notes))
+}
+
+#[test]
+fn every_windows_agent_is_found_with_its_install_owner_and_version() {
+    let (_, report) = gather(fixture("windows"));
+    let expected = [
+        ("Claude Code", InstallKind::File, Owner::Itself, "2.1.331", r"C:\Users\sam\.local\bin\claude.exe"),
+        ("Codex CLI", InstallKind::Npm, Owner::Npm, "0.166.0", r"C:\Users\sam\AppData\Roaming\npm\codex.cmd"),
+        ("Droid", InstallKind::Npm, Owner::Npm, "0.233.0", r"C:\Users\sam\AppData\Roaming\npm\droid.cmd"),
+        ("Pi", InstallKind::Folder, Owner::Itself, "0.99.1", r"C:\Users\sam\.pi\agent\bin\pi.cmd"),
+        ("Antigravity", InstallKind::File, Owner::Itself, "1.5.23", r"C:\Users\sam\AppData\Local\agy\bin\agy.exe"),
+        (
+            "Hermes Agent",
+            InstallKind::Git,
+            Owner::Itself,
+            "0.23.6",
+            r"C:\Users\sam\AppData\Local\hermes\bin\hermes.exe",
+        ),
+    ];
+    let count = expected.len();
+    for (name, install, owner, version, path) in expected {
+        let item = row(&report, name);
+        assert_eq!(item.kind, Kind::Agent, "{name}");
+        assert_eq!(item.install.kind, install, "{name}");
+        assert_eq!(item.owner, owner, "{name}");
+        assert_eq!(installed(item), version, "{name}");
+        assert_eq!(item.paths.found, path, "{name}");
+        assert!(item.catalog.is_some(), "{name}");
+    }
+    assert_eq!(report.items.iter().filter(|item| item.kind == Kind::Agent).count(), count);
+}
+
+#[test]
+fn every_linux_agent_is_found_with_its_install_owner_and_version() {
+    let (_, report) = gather(fixture("linux-wsl"));
+    let bin = "/home/sam/.nvm/versions/node/v26.1.0/bin";
+    let expected = [
+        ("Claude Code", InstallKind::File, Owner::Itself, "2.1.334", "/home/sam/.local/bin/claude".to_string()),
+        ("Antigravity", InstallKind::File, Owner::Itself, "1.5.22", "/home/sam/.local/bin/agy".to_string()),
+        ("Pi", InstallKind::Npm, Owner::Npm, "1.7.0", format!("{bin}/pi")),
+        ("opencode", InstallKind::Npm, Owner::Npm, "2.5.0", format!("{bin}/opencode")),
+        ("dsh", InstallKind::Npm, Owner::Npm, "0.2.1-rc.5", format!("{bin}/dsh")),
+    ];
+    for (name, install, owner, version, path) in expected {
+        let item = row_at(&report, &path);
+        assert_eq!(item.name, name);
+        assert_eq!(item.kind, Kind::Agent, "{name}");
+        assert_eq!(item.install.kind, install, "{name}");
+        assert_eq!(item.owner, owner, "{name}");
+        assert_eq!(installed(item), version, "{name}");
+        assert_eq!(item.system.wsl.as_deref(), Some("Ubuntu-24.04"));
+    }
+    let claude = row(&report, "Claude Code");
+    assert_eq!(claude.paths.real, "/home/sam/.local/share/claude/versions/2.1.334");
+    let pi = row_at(&report, &format!("{bin}/pi"));
+    assert_eq!(pi.install.prefix.as_deref(), Some("/home/sam/.nvm/versions/node/v26.1.0"));
+}
+
+#[test]
+fn a_version_held_by_a_file_is_read_without_running_the_program() {
+    let (sys, report) = gather(fixture("linux-wsl"));
+    let ran = sys.ran();
+    assert!(!ran.iter().any(|line| line.contains("claude")), "claude's version is in its link: {ran:?}");
+    assert!(
+        !ran.iter().any(|line| line.contains("/bin/pi") || line.contains("dsh")),
+        "npm records hold these: {ran:?}"
+    );
+    let claude = row(&report, "Claude Code");
+    assert!(
+        claude
+            .evidence
+            .iter()
+            .any(|fact| fact.fact == "installed version" && fact.source.contains("the link points to"))
+    );
+
+    let (sys, report) = gather(fixture("windows"));
+    assert!(!sys.ran().iter().any(|line| line.contains("pi.cmd") || line.contains("codex")), "{:?}", sys.ran());
+    let pi = row(&report, "Pi");
+    assert!(pi.evidence.iter().any(|fact| fact.source == r"read from C:\Users\sam\.pi\agent\install\current-version"));
+}
+
+#[test]
+fn only_identified_files_are_run() {
+    for name in ["windows", "linux-wsl"] {
+        let (sys, report) = gather(fixture(name));
+        let identified: Vec<&str> =
+            report.items.iter().filter(|item| item.catalog.is_some()).map(|item| item.paths.found.as_str()).collect();
+        for line in sys.ran() {
+            let program = identified.iter().find(|path| line.starts_with(**path));
+            assert!(program.is_some(), "{line:?} was run, and it is not an identified file");
+        }
+        assert!(!sys.ran().is_empty());
+    }
+}
+
+#[test]
+fn a_name_only_match_is_likely_and_is_not_run() {
+    let (sys, report) = gather(fixture("windows"));
+    let kubectl = row_at(&report, r"C:\Users\sam\.local\bin\kubectl.exe");
+    assert_eq!(kubectl.kind, Kind::Unknown);
+    assert_eq!(kubectl.catalog, None);
+    assert_eq!(kubectl.likely, ["kubectl"]);
+    assert_eq!(kubectl.status.word, StatusWord::NoVersion);
+    assert!(kubectl.status.reason.ends_with("likely kubectl, not confirmed"), "{}", kubectl.status.reason);
+    assert!(kubectl.actions.is_empty());
+    assert_eq!(kubectl.installed.version, None);
+    // The detail says which sign would confirm it.
+    assert!(
+        kubectl
+            .evidence
+            .iter()
+            .any(|fact| fact.fact == "would confirm kubectl" && fact.value.contains("k8s.io/kubectl"))
+    );
+    assert!(!sys.ran().iter().any(|line| line.to_lowercase().contains("kubectl")));
+
+    let (sys, report) = gather(fixture("linux-wsl"));
+    let helm = row_at(&report, "/home/sam/.local/bin/helm");
+    assert_eq!((helm.kind, helm.likely.as_slice()), (Kind::Unknown, ["helm".to_string()].as_slice()));
+    // The user's own script is called pi. It is not the agent.
+    let script = row_at(&report, "/home/sam/.local/bin/pi");
+    assert_eq!(script.kind, Kind::Script);
+    assert_eq!(script.owner, Owner::User);
+    assert_eq!(script.likely, ["pi"]);
+    assert!(script.actions.is_empty());
+    assert!(!sys.ran().iter().any(|line| line.starts_with("/home/sam/.local/bin/pi") || line.contains("helm")));
+}
+
+#[test]
+fn an_unknown_file_is_listed_with_its_size_and_date_and_is_not_run() {
+    let (sys, report) = gather(fixture("windows"));
+    let unknown = row_at(&report, r"C:\Users\sam\.local\bin\birdtool.exe");
+    assert_eq!(unknown.kind, Kind::Unknown);
+    assert_eq!(unknown.owner, Owner::Unknown);
+    assert_eq!(unknown.file.size, 16_937_472);
+    assert_eq!(unknown.file.modified.as_deref(), Some("2026-05-13T00:00:00Z"));
+    assert_eq!(unknown.status.word, StatusWord::NoVersion);
+    assert!(unknown.status.reason.contains("has not run it"));
+    assert!(unknown.actions.is_empty() && unknown.likely.is_empty());
+    assert!(!sys.ran().iter().any(|line| line.contains("birdtool")));
+
+    let (sys, report) = gather(fixture("linux-wsl"));
+    assert_eq!(row_at(&report, "/home/sam/.local/bin/mytool").kind, Kind::Unknown);
+    assert!(!sys.ran().iter().any(|line| line.contains("mytool")));
+}
+
+#[test]
+fn each_group_has_its_case_on_linux() {
+    let (_, report) = gather(fixture("linux-wsl"));
+    // 1. Identified by the catalog.
+    assert_eq!(row(&report, "GitHub CLI").kind, Kind::Program);
+    // 2. In a manager's folder.
+    let cargo = row_at(&report, "/home/sam/.cargo/bin/cargo");
+    assert_eq!(cargo.owner, Owner::Manager { id: "cargo".into(), name: "cargo".into() });
+    assert_eq!(cargo.status.reason, "managed by cargo");
+    let prettier = row_at(&report, "/home/sam/.nvm/versions/node/v26.1.0/bin/prettier");
+    assert_eq!(prettier.owner, Owner::Manager { id: "nvm".into(), name: "nvm".into() });
+    // 3. Outside the home folder, or a link that leads outside it.
+    let fd = row_at(&report, "/home/sam/.local/bin/fd");
+    assert_eq!(fd.status.reason, "managed elsewhere: it is a link to /usr/bin/fdfind");
+    let helper = row_at(&report, "/usr/local/bin/helper");
+    assert_eq!(helper.status.reason, "managed elsewhere: it is outside your home folder");
+    for item in [cargo, prettier, fd, helper] {
+        assert_eq!(item.kind, Kind::Program);
+        assert!(item.actions.is_empty(), "{} is managed by something else", item.name);
+    }
+    // 4. The user's own script.
+    let script = row_at(&report, "/home/sam/bin/backup.sh");
+    assert_eq!((script.kind, &script.owner), (Kind::Script, &Owner::User));
+    // 5. A leftover of an identified item.
+    let leftover = row_at(&report, "/home/sam/.local/bin/agy.1796228513240919936.old");
+    assert_eq!(leftover.kind, Kind::Leftover);
+    assert_eq!(leftover.owner, Owner::Manager { id: "agy".into(), name: "Antigravity".into() });
+    assert_eq!(leftover.file.size, 281_662_176);
+    // 6. Unknown.
+    assert_eq!(row_at(&report, "/home/sam/.local/bin/mytool").kind, Kind::Unknown);
+}
+
+#[test]
+fn each_group_has_its_case_on_windows() {
+    let (_, report) = gather(fixture("windows"));
+    assert_eq!(row(&report, "Helm").owner, Owner::Nobody);
+    let prettier = row_at(&report, r"C:\Users\sam\AppData\Roaming\npm\prettier.cmd");
+    assert_eq!(prettier.owner, Owner::Manager { id: "npm".into(), name: "npm".into() });
+    let alias = row_at(&report, r"C:\Users\sam\AppData\Local\Microsoft\WindowsApps\winget.exe");
+    assert_eq!(alias.status.reason, "managed by Windows app aliases");
+    let node = row_at(&report, r"C:\Program Files\nodejs\node.exe");
+    assert_eq!(node.status.reason, "managed by the Node.js installer");
+    let script = row_at(&report, r"C:\Users\sam\.local\bin\notes.cmd");
+    assert_eq!((script.kind, script.name.as_str()), (Kind::Script, "notes"));
+    // Leftovers are found though Windows does not count them as programs.
+    let old_claude = row_at(&report, r"C:\Users\sam\.local\bin\claude.exe.old.1796263646097.11992");
+    assert_eq!(old_claude.kind, Kind::Leftover);
+    assert_eq!(old_claude.owner, Owner::Manager { id: "claude".into(), name: "Claude Code".into() });
+    assert_eq!(old_claude.file.size, 419_112_096);
+    let old_agy = row_at(&report, r"C:\Users\sam\AppData\Local\agy\bin\agy.exe.1796284242656119300.old");
+    assert_eq!(old_agy.status.reason, "left behind by an update of Antigravity");
+}
+
+#[test]
+fn an_identified_program_outside_the_home_folder_gets_a_version_and_no_removal() {
+    let (_, report) = gather(fixture("windows"));
+    let gh = row(&report, "GitHub CLI");
+    assert_eq!(gh.paths.found, r"C:\Program Files\GitHub CLI\gh.exe", "the folder was written with .. on PATH");
+    assert_eq!(installed(gh), "2.92.0");
+    assert_eq!(gh.owner, Owner::Manager { id: "system".into(), name: "a system-wide install".into() });
+    assert!(gh.action(muster::model::Verb::Remove).is_none());
+}
+
+#[test]
+fn files_that_come_with_an_item_are_tied_to_it() {
+    let (_, report) = gather(fixture("windows"));
+    for name in ["fd", "rg"] {
+        let item = row(&report, name);
+        assert_eq!(item.status.reason, "comes with Pi");
+        assert_eq!(item.owner, Owner::Manager { id: "pi".into(), name: "Pi".into() });
+    }
+    assert_eq!(row(&report, "hermes-acp").status.reason, "comes with Hermes Agent");
+
+    let (_, report) = gather(fixture("linux-wsl"));
+    assert_eq!(row(&report, "uvx").status.reason, "comes with uv");
+}
+
+#[test]
+fn the_launchers_of_one_command_are_one_row() {
+    let (_, report) = gather(fixture("windows"));
+    let codex = row(&report, "Codex CLI");
+    assert_eq!(
+        codex.paths.also,
+        [r"C:\Users\sam\AppData\Roaming\npm\codex.ps1", r"C:\Users\sam\AppData\Roaming\npm\codex"]
+    );
+    assert_eq!(codex.install.prefix.as_deref(), Some(r"C:\Users\sam\AppData\Roaming\npm"));
+    assert_eq!(report.items.iter().filter(|item| item.paths.found.to_lowercase().contains("codex")).count(), 1);
+    // npm itself is one row, not three.
+    assert_eq!(report.items.iter().filter(|item| item.name == "npm").count(), 1);
+}
+
+#[test]
+fn another_name_for_the_same_file_is_not_a_second_row() {
+    let (_, report) = gather(fixture("linux-wsl"));
+    let gh = row(&report, "GitHub CLI");
+    assert_eq!(gh.paths.found, "/home/sam/.local/bin/gh");
+    assert_eq!(gh.paths.also, ["/home/sam/.local/bin/ghx"]);
+    assert!(!report.items.iter().any(|item| item.paths.found.ends_with("/ghx")));
+}
+
+#[test]
+fn two_programs_with_one_name_are_told_apart_by_the_sign() {
+    let (_, report) = gather(fixture("linux-wsl"));
+    let fly = row_at(&report, "/home/sam/.local/bin/fly");
+    assert_eq!(fly.catalog.as_deref(), Some("concourse-fly"));
+    assert_eq!(installed(fly), "7.11.2");
+}
+
+#[test]
+fn a_shadowed_name_is_marked() {
+    let (_, report) = gather(fixture("linux-wsl"));
+    let pi = row_at(&report, "/home/sam/.nvm/versions/node/v26.1.0/bin/pi");
+    assert_eq!(pi.paths.shadowed_by.as_deref(), Some("/home/sam/.local/bin/pi"));
+    assert_eq!(row_at(&report, "/home/sam/.local/bin/pi").paths.shadowed_by, None);
+    assert_eq!(row(&report, "Claude Code").paths.shadowed_by, None);
+}
+
+#[test]
+fn missing_and_repeated_path_folders_become_notes() {
+    let (_, report) = gather(fixture("windows"));
+    assert_eq!(
+        note(&report, "path-missing"),
+        r"1 folder on PATH does not exist: C:\Users\sam\AppData\Local\Programs\gone\bin"
+    );
+    assert_eq!(
+        note(&report, "path-duplicate"),
+        r"1 folder is on PATH more than once: C:\Users\sam\AppData\Local\Microsoft\WindowsApps"
+    );
+
+    let (_, report) = gather(fixture("linux-wsl"));
+    assert_eq!(note(&report, "path-missing"), "1 folder on PATH does not exist: /home/sam/gone/bin");
+    assert_eq!(note(&report, "path-duplicate"), "1 folder is on PATH more than once: /home/sam/.local/bin");
+}
+
+#[test]
+fn system_folders_are_counted_and_not_listed() {
+    let (_, report) = gather(fixture("windows"));
+    assert_eq!(note(&report, "system-folders"), "2 system folders with 4 programs are counted and not listed.");
+    assert!(!report.items.iter().any(|item| item.paths.found.starts_with(r"C:\Windows")));
+
+    let (_, report) = gather(fixture("linux-wsl"));
+    assert_eq!(note(&report, "system-folders"), "2 system folders with 3 programs are counted and not listed.");
+    assert!(
+        !report
+            .items
+            .iter()
+            .any(|item| item.paths.found.starts_with("/usr/bin") || item.paths.found.starts_with("/bin"))
+    );
+}
+
+#[test]
+fn a_command_that_resolves_to_a_windows_file_is_broken() {
+    let (sys, report) = gather(fixture("linux-wsl"));
+    for (name, path) in [
+        ("Codex CLI", "/mnt/c/Users/sam/AppData/Roaming/npm/codex"),
+        ("Droid", "/mnt/c/Users/sam/AppData/Roaming/npm/droid"),
+    ] {
+        let item = row(&report, name);
+        assert_eq!(item.kind, Kind::Agent);
+        assert_eq!(item.paths.found, path);
+        assert_eq!(item.status.word, StatusWord::Broken);
+        assert_eq!(item.status.reason, "resolves to the Windows copy; does not start here");
+        assert!(item.actions.is_empty(), "a broken row offers no update");
+    }
+    // pi has a Linux file first on PATH, so its Windows copy is not a row.
+    assert!(!report.items.iter().any(|item| item.paths.found.starts_with("/mnt/c/Users/sam/.pi")));
+    assert_eq!(
+        note(&report, "windows-folders"),
+        "4 Windows folders are on PATH here. Their files are not Linux programs and are not listed."
+    );
+    assert!(!sys.ran().iter().any(|line| line.contains("/mnt/c")));
+}
+
+#[test]
+fn a_link_with_a_missing_target_is_broken() {
+    let (_, report) = gather(fixture("linux-wsl"));
+    let stale = row(&report, "stale");
+    assert_eq!(stale.status.word, StatusWord::Broken);
+    assert_eq!(stale.status.reason, "the link's target is missing: /home/sam/old/tool");
+}
+
+#[test]
+fn files_that_are_not_programs_are_not_listed() {
+    let (_, report) = gather(fixture("linux-wsl"));
+    assert!(!report.items.iter().any(|item| item.paths.found.ends_with("notes.txt")));
+    let (_, report) = gather(fixture("windows"));
+    assert!(!report.items.iter().any(|item| item.paths.found.ends_with("readme.txt")));
+    assert!(!report.items.iter().any(|item| item.paths.found.ends_with("pi-launcher.js")));
+}
+
+#[test]
+fn a_file_belongs_to_one_row_and_ids_are_unique() {
+    for name in ["windows", "linux-wsl"] {
+        let (_, report) = gather(fixture(name));
+        let mut paths: Vec<&String> =
+            report.items.iter().flat_map(|item| std::iter::once(&item.paths.found).chain(&item.paths.also)).collect();
+        let count = paths.len();
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), count, "a file is in two rows");
+        let mut ids: Vec<&String> = report.items.iter().map(|item| &item.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), report.items.len());
+    }
+}

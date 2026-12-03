@@ -1,0 +1,119 @@
+# The JSON output
+
+`muster list --json` prints one JSON object and nothing else to standard
+output. This page describes format 1.
+
+## Format number
+
+The object has a `format` number. It changes only when a field is removed or
+changes its meaning. New fields may be added without a new number, so a
+reader must ignore fields it does not know.
+
+## The object
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `format` | number | 1 |
+| `system` | object | The system muster ran on: `kind` (`"windows"` or `"linux"`) and `wsl` (the distribution name inside WSL, else `null`). |
+| `items` | list | One object for each row. |
+| `notes` | list | Things about the machine that are not rows: `code` and `text`. |
+| `summary` | object | The count of each status. See below. |
+
+With `--wsl` on Windows the items of the WSL system are added to `items`.
+Each item says which system it is on.
+
+## An item
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | text | Names the row: system, kind, catalog id or name, and the path found on PATH. Stable while the file stays where it is. Accepted by `muster update` and `muster remove`. |
+| `kind` | text | `agent`, `program`, `script`, `leftover` or `unknown`. |
+| `name` | text | The catalog's name for an identified item, else the command name. |
+| `catalog` | text or null | The catalog id when the item is identified. |
+| `likely` | list of text | Catalog ids that match by name only. The item is not identified as any of them. |
+| `system` | object | `kind` and `wsl`, as above. |
+| `paths` | object | `found`: the first match on PATH. `real`: the file after following links. `also`: other names that lead to the same program. `shadowed_by`: an earlier file on PATH with the same name, or `null`. |
+| `file` | object | `size` in bytes and `modified` as a UTC time, or `null`. |
+| `install` | object | `kind`: `file`, `npm`, `folder`, `git` or `unknown`. `package` and `prefix` for an npm package. |
+| `owner` | object | `type`: `itself`, `npm`, `manager`, `user`, `nobody` or `unknown`. A `manager` also has `id` and `name`. |
+| `installed` | object | `state`: `read`, `cannot_tell`, `broken` or `none`. `version` when read. `reason` otherwise. |
+| `latest` | object | `state`: `read`, `not_checked`, `cannot_tell`, `no_source` or `none`. `version`, `channel` and `source` when read. `reason` otherwise. |
+| `status` | object | `word` and `reason`. See below. |
+| `evidence` | list | How each fact was learned: `fact`, `value`, `source`. |
+| `actions` | list | What muster offers for the row. Empty when it offers nothing. |
+
+### Status words
+
+| `word` | When |
+| --- | --- |
+| `current` | Both versions were read and are the same. |
+| `update available` | Both versions were read and differ. |
+| `not checked` | The latest version could not be asked for: offline, timed out, or the server failed. |
+| `cannot tell` | A version could not be read or compared: no published latest version, output not understood, or the installed version is newer than the published one. |
+| `broken` | The file does not start, or a link leads nowhere, or inside WSL the name resolves to a Windows file. |
+| `no version` | muster reads no version for this row: a script, a leftover, an unknown file, or a program something else manages. |
+
+`reason` says why in words. For `update available` it is "0.166.0 to 0.173.0".
+
+### An action
+
+| Field | Meaning |
+| --- | --- |
+| `verb` | `update` or `remove` |
+| `how` | `run`: a command. `move_aside`: muster moves the file to its restore folder. `hint`: muster has no command and shows a link. |
+| `command` | For `run`: the program and its arguments, one per element. Empty otherwise. |
+| `text` | For `move_aside` and `hint`: what will happen, in words. |
+
+Items read from WSL on Windows have no actions.
+
+## The summary
+
+`items` is the number of rows. `current`, `update_available`, `not_checked`,
+`cannot_tell`, `broken` and `no_version` count each status and add up to
+`items`. `all_current` is true only when at least one row has a version and
+every such row is current.
+
+With `--kind` the items and the summary cover that kind only.
+
+## Example
+
+One item from the test machine in `tests/fixtures/windows`:
+
+```json
+{
+  "id": "windows:agent:codex:C:\\Users\\sam\\AppData\\Roaming\\npm\\codex.cmd",
+  "kind": "agent",
+  "name": "Codex CLI",
+  "catalog": "codex",
+  "likely": [],
+  "system": { "kind": "windows", "wsl": null },
+  "paths": {
+    "found": "C:\\Users\\sam\\AppData\\Roaming\\npm\\codex.cmd",
+    "real": "C:\\Users\\sam\\AppData\\Roaming\\npm\\codex.cmd",
+    "also": [
+      "C:\\Users\\sam\\AppData\\Roaming\\npm\\codex.ps1",
+      "C:\\Users\\sam\\AppData\\Roaming\\npm\\codex"
+    ],
+    "shadowed_by": null
+  },
+  "file": { "size": 68, "modified": "2026-09-21T14:13:20Z" },
+  "install": { "kind": "npm", "package": "@openai/codex", "prefix": "C:\\Users\\sam\\AppData\\Roaming\\npm" },
+  "owner": { "type": "npm" },
+  "installed": { "state": "read", "version": "0.166.0", "reason": null },
+  "latest": { "state": "read", "version": "0.173.0", "channel": null, "source": "registry.npmjs.org", "reason": null },
+  "status": { "word": "update available", "reason": "0.166.0 to 0.173.0" },
+  "evidence": [
+    { "fact": "found", "value": "C:\\Users\\sam\\AppData\\Roaming\\npm\\codex.cmd", "source": "a folder on PATH" }
+  ],
+  "actions": [
+    { "verb": "update", "how": "run", "command": ["C:\\Program Files\\nodejs\\npm.cmd", "install", "-g", "@openai/codex@latest"], "text": null },
+    { "verb": "remove", "how": "run", "command": ["C:\\Program Files\\nodejs\\npm.cmd", "uninstall", "-g", "@openai/codex"], "text": null }
+  ]
+}
+```
+
+The full output for both test machines is in `tests/golden/`.
+
+## Exit code
+
+0 unless muster itself failed. Finding updates is not a failure.

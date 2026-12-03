@@ -1,0 +1,489 @@
+//! Update, remove and restore.
+
+mod common;
+
+use std::sync::Arc;
+
+use common::{Scripted, catalog, fixture, gather, row, row_at};
+use muster::actions::{self, find_item, plan, restore};
+use muster::checks::Options;
+use muster::model::{How, Report, StatusWord, Verb};
+use muster::platform::Dirs;
+use muster::system::System;
+use muster::system::fake::{FakeRun, FakeSystem};
+
+const NPM: &str = r"C:\Program Files\nodejs\npm.cmd";
+const LOG: &str = r"C:\Users\sam\AppData\Local\muster\log.jsonl";
+
+fn windows() -> (Arc<FakeSystem>, Report) {
+    gather(fixture("windows"))
+}
+
+/// The lines of the action log, parsed.
+fn log_lines(sys: &FakeSystem, path: &str) -> Vec<serde_json::Value> {
+    sys.text_of(path)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("each log line is JSON"))
+        .collect()
+}
+
+#[test]
+fn each_install_kind_gets_its_command() {
+    let (_, report) = windows();
+    // npm: update and remove through the npm that PATH leads to.
+    let codex = row(&report, "Codex CLI");
+    let update = codex.action(Verb::Update).expect("codex can be updated");
+    assert_eq!(update.how, How::Run);
+    assert_eq!(update.command, [NPM, "install", "-g", "@openai/codex@latest"]);
+    assert_eq!(update.short_command().as_deref(), Some("npm install -g @openai/codex@latest"));
+    let remove = codex.action(Verb::Remove).expect("codex can be removed");
+    assert_eq!(remove.command, [NPM, "uninstall", "-g", "@openai/codex"]);
+
+    // Its own updater: the item's own file with the catalog's arguments.
+    let agy = row(&report, "Antigravity");
+    assert_eq!(
+        agy.action(Verb::Update).map(|action| action.command.clone()),
+        Some(vec![r"C:\Users\sam\AppData\Local\agy\bin\agy.exe".to_string(), "update".to_string()])
+    );
+    assert_eq!(
+        row(&report, "yt-dlp").action(Verb::Update).and_then(|action| action.short_command()).as_deref(),
+        Some("yt-dlp -U")
+    );
+
+    // No updater known: the link, and nothing to run.
+    let helm = row(&report, "Helm");
+    let hint = helm.action(Verb::Update).expect("helm has a hint");
+    assert_eq!(hint.how, How::Hint);
+    assert!(hint.command.is_empty());
+    assert_eq!(
+        hint.text.as_deref(),
+        Some("muster has no update command for this install. See https://github.com/helm/helm/releases")
+    );
+    // A hand-copied program is moved aside, not deleted.
+    assert_eq!(helm.action(Verb::Remove).map(|action| action.how), Some(How::MoveAside));
+
+    // Its own managed folder with no checked update command: a hint only.
+    let pi = row(&report, "Pi");
+    assert_eq!(pi.action(Verb::Update).map(|action| action.how), Some(How::Hint));
+    assert!(pi.action(Verb::Remove).is_none());
+}
+
+#[test]
+fn rows_that_are_not_muster_s_to_act_on_get_no_action() {
+    let (sys, report) = windows();
+    let dirs = Dirs::read(sys.as_ref());
+    let catalog = catalog();
+    let refusal = |path: &str, verb: Verb| {
+        let item = row_at(&report, path);
+        assert!(item.actions.is_empty(), "{path}");
+        plan(sys.as_ref(), &catalog, &dirs, item, verb).expect_err("no action is offered")
+    };
+    // Likely, not confirmed.
+    let likely = refusal(r"C:\Users\sam\.local\bin\kubectl.exe", Verb::Update);
+    assert!(likely.contains("it is not identified"), "{likely}");
+    // Managed by something else.
+    let managed = refusal(r"C:\Users\sam\AppData\Roaming\npm\prettier.cmd", Verb::Remove);
+    assert_eq!(managed, "muster offers no remove for prettier: it is managed by npm.");
+    // Unknown.
+    let unknown = refusal(r"C:\Users\sam\.local\bin\birdtool.exe", Verb::Remove);
+    assert!(unknown.contains("does not act on files it has not identified"), "{unknown}");
+    // The user's own script.
+    let script = refusal(r"C:\Users\sam\.local\bin\notes.cmd", Verb::Remove);
+    assert!(script.contains("your own script"), "{script}");
+
+    // Broken.
+    let (sys, report) = gather(fixture("linux-wsl"));
+    let codex = row(&report, "Codex CLI");
+    let broken = plan(sys.as_ref(), &catalog, &Dirs::read(sys.as_ref()), codex, Verb::Update).expect_err("broken");
+    assert!(broken.contains("resolves to the Windows copy"), "{broken}");
+}
+
+#[test]
+fn an_update_shows_the_command_asks_runs_it_and_reads_the_item_again() {
+    let (sys, _) = windows();
+    let mut prompter = Scripted::new(true);
+    actions::act(sys.clone(), catalog(), "codex", Verb::Update, Options::default(), &mut prompter)
+        .expect("the update runs");
+
+    let text = prompter.text();
+    assert!(text.contains("Update Codex CLI 0.166.0"), "{text}");
+    assert!(text.contains("Command:  npm install -g @openai/codex@latest"), "{text}");
+    assert!(text.contains(&format!("Program:  {NPM}")), "{text}");
+    assert!(text.contains(r"npm replaces the package @openai/codex under C:\Users\sam\AppData\Roaming\npm."), "{text}");
+    assert_eq!(prompter.asked, ["Run this command?"]);
+    assert!(text.contains("Codex CLI: 0.166.0 to 0.173.0. Now current."), "{text}");
+
+    // It asked npm where it installs before running, then ran exactly the shown command.
+    let ran = sys.ran();
+    let prefix = ran.iter().position(|line| line == &format!("{NPM} prefix -g")).expect("the prefix was checked");
+    let install =
+        ran.iter().position(|line| line == &format!("{NPM} install -g @openai/codex@latest")).expect("npm ran");
+    assert!(prefix < install);
+
+    let log = log_lines(&sys, LOG);
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0]["verb"], "update");
+    assert_eq!(log[0]["exit"], 0);
+    assert_eq!(log[0]["time"], "2026-12-03T10:00:00Z");
+    assert_eq!(log[0]["command"][3], "@openai/codex@latest");
+    assert_eq!(log[0]["before"]["version"], "0.166.0");
+    assert_eq!(log[0]["before"]["status"], "update available");
+    assert_eq!(log[0]["after"]["version"], "0.173.0");
+    assert_eq!(log[0]["after"]["status"], "current");
+    sys.assert_clean();
+}
+
+#[test]
+fn declining_changes_nothing() {
+    let (sys, _) = windows();
+    let before = sys.ran().len();
+    let mut prompter = Scripted::new(false);
+    actions::act(sys.clone(), catalog(), "codex", Verb::Update, Options::default(), &mut prompter)
+        .expect("declining is not an error");
+    assert_eq!(prompter.said.last().map(String::as_str), Some("Nothing was changed."));
+    let ran_after: Vec<String> = sys.ran()[before..].to_vec();
+    assert!(!ran_after.iter().any(|line| line.contains("install")), "{ran_after:?}");
+    assert_eq!(sys.text_of(LOG), None, "nothing is logged when nothing ran");
+}
+
+#[test]
+fn a_failed_command_leaves_the_row_unchanged_and_is_logged() {
+    let (sys, _) = windows();
+    let mut prompter = Scripted::new(true);
+    actions::act(sys.clone(), catalog(), "droid", Verb::Update, Options::default(), &mut prompter)
+        .expect("a failed command is reported, not a crash");
+    let text = prompter.text();
+    assert!(text.contains("The command ended with exit code 1."), "{text}");
+    assert!(text.contains("Droid is still 0.233.0 (update available)."), "{text}");
+
+    let (_, report) = gather_again(&sys);
+    let droid = row(&report, "Droid");
+    assert_eq!(droid.installed.version.as_deref(), Some("0.233.0"));
+    assert_eq!(droid.status.word, StatusWord::UpdateAvailable);
+
+    let log = log_lines(&sys, LOG);
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0]["exit"], 1);
+    assert_eq!(log[0]["after"]["version"], "0.233.0");
+}
+
+/// Reads the machine again after an action changed it.
+fn gather_again(sys: &Arc<FakeSystem>) -> (Arc<FakeSystem>, Report) {
+    let report = muster::checks::gather(sys.clone(), catalog(), Options::default());
+    (sys.clone(), report)
+}
+
+#[test]
+fn the_npm_prefix_check_stops_an_npm_that_does_not_own_the_folder() {
+    let mut sys = fixture("windows");
+    sys.add_simple_run(NPM, &["prefix", "-g"], "C:\\Program Files\\nodejs\n");
+    let (sys, report) = gather(sys);
+    let codex = row(&report, "Codex CLI");
+    let plan = plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), codex, Verb::Update).expect("a plan, blocked");
+    let blocked = plan.blocked.clone().expect("the plan is blocked");
+    assert!(blocked.contains(r"keeps its global packages in C:\Program Files\nodejs"), "{blocked}");
+    assert!(blocked.contains(r"Codex CLI is in C:\Users\sam\AppData\Roaming\npm"), "{blocked}");
+
+    // The command is shown, and nothing is run or asked.
+    let mut prompter = Scripted::new(true);
+    actions::act(sys.clone(), catalog(), "codex", Verb::Update, Options::default(), &mut prompter)
+        .expect("blocked is not an error");
+    assert!(prompter.text().contains("Command:  npm install -g @openai/codex@latest"));
+    assert!(prompter.asked.is_empty());
+    assert!(!sys.ran().iter().any(|line| line.contains("install -g")));
+    assert!(actions::carry_out(sys.clone(), catalog(), &plan, Options::default()).is_err());
+}
+
+#[test]
+fn npm_hiding_part_of_its_folder_does_not_stop_the_action() {
+    use muster::actions::same_folder;
+    use muster::platform::SystemKind::{Linux, Windows};
+    let folder = r"C:\Users\sam\AppData\Local\Temp\8965a367\32db5864-3fae-45ed-a1b0-8e8d21ae9616\npm";
+    assert!(same_folder(Windows, r"C:\Users\sam\AppData\Local\Temp\8965a367\***\npm", folder));
+    assert!(same_folder(Windows, r"c:\users\sam\appdata\local\temp\***\***\npm\", folder));
+    assert!(!same_folder(Windows, r"C:\Users\sam\AppData\Local\Temp\8965a367\***\other", folder));
+    assert!(!same_folder(Windows, r"D:\***\npm", folder));
+    assert!(same_folder(Linux, "/home/sam/***/lib", "/home/sam/0f8fad5b-d9cb-469f-a165-70867728950e/lib"));
+    assert!(!same_folder(Linux, "/home/Sam/***/lib", "/home/sam/0f8fad5b-d9cb-469f-a165-70867728950e/lib"));
+    assert!(same_folder(Linux, "/home/sam/.nvm/", "/home/sam/.nvm"));
+
+    // The same through a plan: npm answers with a hidden part, and the update is not blocked.
+    let prefix = r"C:\Users\sam\AppData\Roaming\npm";
+    let mut sys = fixture("windows");
+    sys.add_simple_run(NPM, &["prefix", "-g"], "C:\\Users\\***\\AppData\\Roaming\\npm\n");
+    let (sys, report) = gather(sys);
+    let codex = row(&report, "Codex CLI");
+    assert_eq!(codex.install.prefix.as_deref(), Some(prefix));
+    let plan = plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), codex, Verb::Update).expect("a plan");
+    assert_eq!(plan.blocked, None);
+}
+
+#[test]
+fn a_folder_the_user_cannot_write_to_stops_the_action() {
+    let mut sys = fixture("windows");
+    sys.add_read_only(r"C:\Users\sam\AppData\Local\agy");
+    let (sys, report) = gather(sys);
+    let agy = row(&report, "Antigravity");
+    let plan = plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), agy, Verb::Update).expect("a plan, blocked");
+    let blocked = plan.blocked.expect("blocked");
+    assert!(blocked.starts_with(r"You cannot write to C:\Users\sam\AppData\Local\agy\bin."), "{blocked}");
+    assert!(blocked.contains("muster does not ask for more rights"), "{blocked}");
+}
+
+#[test]
+fn a_running_program_is_reported_first() {
+    let (sys, report) = windows();
+    let mut sys_with_stale = fixture("windows");
+    // Make claude look behind so the update is offered.
+    sys_with_stale.add_file(r"C:\Users\sam\.claude\settings.json", r#"{"autoUpdatesChannel": "latest"}"#);
+    sys_with_stale.add_simple_run(r"C:\Users\sam\.local\bin\claude.exe", &["update"], "Updated.\n");
+    let (sys_with_stale, stale) = gather(sys_with_stale);
+    let claude = row(&stale, "Claude Code");
+    let plan = plan(sys_with_stale.as_ref(), &catalog(), &Dirs::read(sys_with_stale.as_ref()), claude, Verb::Update)
+        .expect("a plan");
+    assert_eq!(plan.blocked, None);
+    assert_eq!(
+        plan.warnings,
+        ["Claude Code is running (process 4242). On Windows a running program cannot be replaced. Close it first."]
+    );
+    assert!(actions::describe(&plan).contains("Warning:  Claude Code is running"));
+    assert_eq!(plan.changes, ["Claude Code updates itself. muster only starts it."]);
+
+    // On the "stable" channel the same row is current: nothing to update.
+    let current = row(&report, "Claude Code");
+    let nothing =
+        actions::plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), current, Verb::Update).expect("a plan");
+    assert_eq!(nothing.blocked.as_deref(), Some("Claude Code is current (2.1.331). There is nothing to update."));
+}
+
+#[test]
+fn only_a_process_from_the_items_own_package_folder_counts_as_running() {
+    let node = r"C:\Program Files\nodejs\node.exe";
+    // Another project has a folder of the same name. That is not this item.
+    let mut sys = fixture("windows");
+    sys.add_process(700, node, vec!["node".into(), r"D:\work\node_modules\@openai\codex\bin\codex.js".into()]);
+    sys.add_process(
+        701,
+        r"C:\Windows\System32\cmd.exe",
+        vec!["cmd".into(), "/c".into(), "type node_modules\\@openai\\codex\\package.json".into()],
+    );
+    let (sys, report) = gather(sys);
+    let dirs = Dirs::read(sys.as_ref());
+    let codex = row(&report, "Codex CLI");
+    assert_eq!(
+        plan(sys.as_ref(), &catalog(), &dirs, codex, Verb::Update).expect("a plan").warnings,
+        Vec::<String>::new()
+    );
+
+    // node running the package's own file is.
+    let mut sys = fixture("windows");
+    sys.add_process(
+        702,
+        node,
+        vec!["node".into(), r"c:/users/sam/appdata/roaming/npm/node_modules/@openai/codex/bin/codex.js".into()],
+    );
+    let (sys, report) = gather(sys);
+    let codex = row(&report, "Codex CLI");
+    let warnings = plan(sys.as_ref(), &catalog(), &dirs, codex, Verb::Update).expect("a plan").warnings;
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].starts_with("Codex CLI is running (process 702)."), "{warnings:?}");
+
+    // On Linux the package folder is under lib.
+    let mut sys = fixture("linux-wsl");
+    let bin = "/home/sam/.nvm/versions/node/v26.1.0";
+    sys.add_process(
+        800,
+        "/usr/bin/bash",
+        vec!["bash".into(), "-c".into(), "grep version lib/node_modules/@deepseek-ai/dsh/package.json".into()],
+    );
+    sys.add_process(801, &format!("{bin}/bin/node"), vec!["node".into(), format!("{bin}/bin/dsh")]);
+    // A command that only names the file is not the file running.
+    sys.add_process(802, "/usr/bin/ls", vec!["ls".into(), "-l".into(), format!("{bin}/bin/dsh")]);
+    let (sys, report) = gather(sys);
+    let dsh = row(&report, "dsh");
+    let warnings =
+        plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), dsh, Verb::Update).expect("a plan").warnings;
+    assert_eq!(warnings, ["dsh is running (process 801). Close it first."]);
+}
+
+#[test]
+fn an_item_with_only_a_hint_is_shown_the_hint_and_nothing_runs() {
+    let (sys, _) = windows();
+    let ran_before = sys.ran().len();
+    let mut prompter = Scripted::new(true);
+    actions::act(sys.clone(), catalog(), "helm", Verb::Update, Options::default(), &mut prompter)
+        .expect("a hint is not an error");
+    assert!(prompter.text().contains("See https://github.com/helm/helm/releases"));
+    assert!(prompter.asked.is_empty());
+    assert_eq!(sys.ran().len(), ran_before + sys.ran()[ran_before..].iter().filter(|line| line.contains("--")).count());
+}
+
+#[test]
+fn removing_an_npm_package_names_the_settings_left_in_place() {
+    let (sys, report) = windows();
+    let codex = row(&report, "Codex CLI");
+    let plan = plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), codex, Verb::Remove).expect("a plan");
+    assert_eq!(plan.action.command, [NPM, "uninstall", "-g", "@openai/codex"]);
+    assert!(
+        plan.changes.contains(&r"Settings are left in place: C:\Users\sam\.codex.".to_string()),
+        "{:?}",
+        plan.changes
+    );
+
+    let mut prompter = Scripted::new(true);
+    actions::act(sys.clone(), catalog(), "droid", Verb::Remove, Options::default(), &mut prompter)
+        .expect("the removal runs");
+    assert!(
+        prompter.text().contains(r"Droid is no longer at C:\Users\sam\AppData\Roaming\npm\droid.cmd."),
+        "{}",
+        prompter.text()
+    );
+    let (_, after) = gather_again(&sys);
+    assert!(!after.items.iter().any(|item| item.name == "Droid"));
+    let log = log_lines(&sys, LOG);
+    assert_eq!((log[0]["verb"].as_str(), log[0]["after"].is_null()), (Some("remove"), true));
+}
+
+#[test]
+fn a_hand_copied_program_is_moved_aside_and_can_be_put_back() {
+    let (sys, _) = windows();
+    let helm = r"C:\Users\sam\tools\helm.exe";
+    let original = sys.text_of(helm).expect("helm is there");
+    let mut prompter = Scripted::new(true);
+    actions::act(sys.clone(), catalog(), "helm", Verb::Remove, Options::default(), &mut prompter)
+        .expect("the move runs");
+    assert_eq!(prompter.asked, ["Move it?"]);
+    let text = prompter.text();
+    assert!(
+        text.contains(
+            r"muster moves C:\Users\sam\tools\helm.exe to C:\Users\sam\AppData\Local\muster\restore. It is not deleted."
+        ),
+        "{text}"
+    );
+    assert!(text.contains(r"Helm is no longer at C:\Users\sam\tools\helm.exe."), "{text}");
+
+    assert_eq!(sys.text_of(helm), None, "the file is gone from its place");
+    let dirs = Dirs::read(sys.as_ref());
+    let moved = restore::list(sys.as_ref(), &dirs);
+    assert_eq!(moved.len(), 1);
+    let entry = &moved[0];
+    assert_eq!(entry.id, "20261203-100000-helm");
+    assert_eq!(entry.file, r"C:\Users\sam\AppData\Local\muster\restore\20261203-100000-helm\helm.exe");
+    assert_eq!(entry.origin, helm);
+    assert_eq!(
+        (entry.name.as_str(), entry.catalog.as_deref(), entry.version.as_deref()),
+        ("Helm", Some("helm"), Some("3.14.0"))
+    );
+    assert_eq!(sys.text_of(&entry.file), Some(original.clone()), "the file was moved, not changed");
+    let note =
+        sys.text_of(r"C:\Users\sam\AppData\Local\muster\restore\20261203-100000-helm\origin.toml").expect("the note");
+    assert!(
+        note.contains(r"path = 'C:\Users\sam\tools\helm.exe'")
+            || note.contains(r#"path = "C:\\Users\\sam\\tools\\helm.exe""#),
+        "{note}"
+    );
+    assert!(note.contains("moved = \"2026-12-03T10:00:00Z\""), "{note}");
+
+    // Put it back.
+    restore::put_back(sys.as_ref(), restore::find(&moved, "helm").expect("found by name")).expect("it goes back");
+    assert_eq!(sys.text_of(helm), Some(original));
+    assert!(restore::list(sys.as_ref(), &dirs).is_empty(), "the entry is gone from the restore folder");
+    let (_, after) = gather_again(&sys);
+    assert_eq!(row(&after, "Helm").installed.version.as_deref(), Some("3.14.0"));
+    assert_eq!(log_lines(&sys, LOG)[0]["verb"], "remove");
+}
+
+#[test]
+fn restore_refuses_to_overwrite() {
+    let (sys, _) = windows();
+    let helm = r"C:\Users\sam\tools\helm.exe";
+    let mut prompter = Scripted::new(true);
+    actions::act(sys.clone(), catalog(), "helm", Verb::Remove, Options::default(), &mut prompter)
+        .expect("the move runs");
+    // Something new takes the old place.
+    sys.write(helm, b"a newer helm").expect("write");
+    let dirs = Dirs::read(sys.as_ref());
+    let moved = restore::list(sys.as_ref(), &dirs);
+    let refused = restore::put_back(sys.as_ref(), &moved[0]).expect_err("it must not overwrite");
+    assert!(refused.contains("already exists") && refused.contains("does not overwrite"), "{refused}");
+    assert_eq!(sys.text_of(helm).as_deref(), Some("a newer helm"));
+    assert_eq!(restore::list(sys.as_ref(), &dirs).len(), 1, "the moved file is still kept");
+}
+
+#[test]
+fn two_moves_in_the_same_second_get_two_folders() {
+    let mut sys = fixture("windows");
+    sys.add_file(r"C:\Users\sam\other\helm.exe", "\u{0}helm.sh/helm/v3\u{0}");
+    let (sys, report) = gather(sys);
+    let dirs = Dirs::read(sys.as_ref());
+    let first = restore::move_aside(sys.as_ref(), &dirs, row(&report, "Helm")).expect("first");
+    let mut second_item = row(&report, "Helm").clone();
+    second_item.paths.found = r"C:\Users\sam\other\helm.exe".to_string();
+    let second = restore::move_aside(sys.as_ref(), &dirs, &second_item).expect("second");
+    assert_eq!((first.id.as_str(), second.id.as_str()), ("20261203-100000-helm", "20261203-100000-helm-2"));
+    assert!(restore::find(&restore::list(sys.as_ref(), &dirs), "helm").is_err(), "two entries share the name");
+}
+
+#[test]
+fn an_item_is_found_by_id_catalog_id_or_name() {
+    let (_, report) = gather(fixture("linux-wsl"));
+    assert_eq!(find_item(&report.items, "dsh").map(|item| item.name.as_str()), Ok("dsh"));
+    assert_eq!(find_item(&report.items, "claude code").map(|item| item.name.as_str()), Ok("Claude Code"));
+    let id = &row(&report, "opencode").id;
+    assert_eq!(id, "linux:agent:opencode:/home/sam/.nvm/versions/node/v26.1.0/bin/opencode");
+    assert_eq!(find_item(&report.items, id).map(|item| item.name.as_str()), Ok("opencode"));
+    // "pi" is both the agent and the user's script of that name.
+    let many = find_item(&report.items, "pi").expect_err("two rows");
+    assert!(many.contains("names 2 rows") && many.contains("linux:script:pi:/home/sam/.local/bin/pi"), "{many}");
+    assert!(find_item(&report.items, "nothing-here").expect_err("none").contains("No row is called"));
+    // A path names its row, written the way the system allows.
+    assert_eq!(
+        find_item(&report.items, "/home/sam/.local/bin/pi").map(|item| item.kind),
+        Ok(muster::model::Kind::Script)
+    );
+    assert_eq!(
+        find_item(&report.items, "/home/sam/.local/bin/../bin/gh").map(|item| item.name.as_str()),
+        Ok("GitHub CLI")
+    );
+    let (_, windows) = windows();
+    assert_eq!(find_item(&windows.items, "c:/users/sam/tools/HELM.EXE").map(|item| item.name.as_str()), Ok("Helm"));
+}
+
+#[test]
+fn a_command_that_cannot_be_started_is_an_error_and_is_logged() {
+    let mut sys = fixture("linux-wsl");
+    sys.add_run(FakeRun {
+        program: "/home/sam/.nvm/versions/node/v26.1.0/bin/npm".into(),
+        args: vec!["install".into(), "-g".into(), "@deepseek-ai/dsh@latest".into()],
+        fails: Some("No such file or directory".into()),
+        ..FakeRun::default()
+    });
+    let (sys, _) = gather(sys);
+    let mut prompter = Scripted::new(true);
+    let error = actions::act(sys.clone(), catalog(), "dsh", Verb::Update, Options::default(), &mut prompter)
+        .expect_err("it fails");
+    assert!(error.contains("could not be started"), "{error}");
+    let log = log_lines(&sys, "/home/sam/.local/share/muster/log.jsonl");
+    assert_eq!(log.len(), 1);
+    assert!(log[0]["error"].as_str().is_some_and(|text| text.contains("could not be started")));
+}
+
+#[test]
+fn the_linux_update_runs_through_the_npm_under_nvm() {
+    let (sys, _) = gather(fixture("linux-wsl"));
+    let mut prompter = Scripted::new(true);
+    actions::act(sys.clone(), catalog(), "dsh", Verb::Update, Options::default(), &mut prompter)
+        .expect("the update runs");
+    assert!(prompter.text().contains("dsh: 0.2.1-rc.5 to 0.2.2-rc.5. Now current."), "{}", prompter.text());
+    assert!(
+        sys.ran()
+            .contains(&"/home/sam/.nvm/versions/node/v26.1.0/bin/npm install -g @deepseek-ai/dsh@latest".to_string())
+    );
+
+    // The failed one: opencode stays as it was.
+    let mut prompter = Scripted::new(true);
+    actions::act(sys.clone(), catalog(), "opencode", Verb::Update, Options::default(), &mut prompter)
+        .expect("reported");
+    assert!(prompter.text().contains("opencode is still 2.5.0 (cannot tell)."), "{}", prompter.text());
+}

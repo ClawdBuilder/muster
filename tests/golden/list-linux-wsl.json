@@ -1,0 +1,1734 @@
+{
+  "format": 1,
+  "system": {
+    "kind": "linux",
+    "wsl": "Ubuntu-24.04"
+  },
+  "items": [
+    {
+      "id": "linux:agent:agy:/home/sam/.local/bin/agy",
+      "kind": "agent",
+      "name": "Antigravity",
+      "catalog": "agy",
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.local/bin/agy",
+        "real": "/home/sam/.local/bin/agy",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 285426664,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "file",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "itself"
+      },
+      "installed": {
+        "state": "read",
+        "version": "1.5.22",
+        "reason": null
+      },
+      "latest": {
+        "state": "no_source",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "cannot tell",
+        "reason": "no published latest version; update with `agy update`"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.local/bin/agy",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "it sits where its installer puts it",
+          "source": "/home/sam/.local/bin/agy"
+        },
+        {
+          "fact": "owner",
+          "value": "itself",
+          "source": "it has its own update command"
+        },
+        {
+          "fact": "installed version",
+          "value": "1.5.22",
+          "source": "ran `agy --version`"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "run",
+          "command": [
+            "/home/sam/.local/bin/agy",
+            "update"
+          ],
+          "text": null
+        },
+        {
+          "verb": "remove",
+          "how": "move_aside",
+          "command": [],
+          "text": "move /home/sam/.local/bin/agy to muster's restore folder"
+        }
+      ]
+    },
+    {
+      "id": "linux:agent:claude:/home/sam/.local/bin/claude",
+      "kind": "agent",
+      "name": "Claude Code",
+      "catalog": "claude",
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.local/bin/claude",
+        "real": "/home/sam/.local/share/claude/versions/2.1.334",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 240000000,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "file",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "itself"
+      },
+      "installed": {
+        "state": "read",
+        "version": "2.1.334",
+        "reason": null
+      },
+      "latest": {
+        "state": "read",
+        "version": "2.1.334",
+        "channel": "latest",
+        "source": "downloads.claude.ai",
+        "reason": null
+      },
+      "status": {
+        "word": "current",
+        "reason": "channel: latest"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.local/bin/claude",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "real file",
+          "value": "/home/sam/.local/share/claude/versions/2.1.334",
+          "source": "followed the link"
+        },
+        {
+          "fact": "identified",
+          "value": "it sits where its installer puts it",
+          "source": "/home/sam/.local/bin/claude"
+        },
+        {
+          "fact": "identified",
+          "value": "it is a link into its own folder",
+          "source": "/home/sam/.local/share/claude/versions/{version}"
+        },
+        {
+          "fact": "owner",
+          "value": "itself",
+          "source": "it has its own update command"
+        },
+        {
+          "fact": "installed version",
+          "value": "2.1.334",
+          "source": "the name of the file the link points to, /home/sam/.local/share/claude/versions/2.1.334"
+        },
+        {
+          "fact": "channel",
+          "value": "latest",
+          "source": "the default; /home/sam/.claude/settings.json does not set `autoUpdatesChannel`"
+        },
+        {
+          "fact": "latest version",
+          "value": "2.1.334",
+          "source": "from https://downloads.claude.ai/claude-code-releases/latest"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "run",
+          "command": [
+            "/home/sam/.local/bin/claude",
+            "update"
+          ],
+          "text": null
+        }
+      ]
+    },
+    {
+      "id": "linux:agent:codex:/mnt/c/Users/sam/AppData/Roaming/npm/codex",
+      "kind": "agent",
+      "name": "Codex CLI",
+      "catalog": "codex",
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/mnt/c/Users/sam/AppData/Roaming/npm/codex",
+        "real": "/mnt/c/Users/sam/AppData/Roaming/npm/codex",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 0,
+        "modified": null
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "unknown"
+      },
+      "installed": {
+        "state": "broken",
+        "version": null,
+        "reason": "resolves to the Windows copy; does not start here"
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "broken",
+        "reason": "resolves to the Windows copy; does not start here"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/mnt/c/Users/sam/AppData/Roaming/npm/codex",
+          "source": "the first match on PATH is in a Windows folder; no Linux file comes before it"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:agent:droid:/mnt/c/Users/sam/AppData/Roaming/npm/droid",
+      "kind": "agent",
+      "name": "Droid",
+      "catalog": "droid",
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/mnt/c/Users/sam/AppData/Roaming/npm/droid",
+        "real": "/mnt/c/Users/sam/AppData/Roaming/npm/droid",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 0,
+        "modified": null
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "unknown"
+      },
+      "installed": {
+        "state": "broken",
+        "version": null,
+        "reason": "resolves to the Windows copy; does not start here"
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "broken",
+        "reason": "resolves to the Windows copy; does not start here"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/mnt/c/Users/sam/AppData/Roaming/npm/droid",
+          "source": "the first match on PATH is in a Windows folder; no Linux file comes before it"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:agent:dsh:/home/sam/.nvm/versions/node/v26.1.0/bin/dsh",
+      "kind": "agent",
+      "name": "dsh",
+      "catalog": "dsh",
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.nvm/versions/node/v26.1.0/bin/dsh",
+        "real": "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@deepseek-ai/dsh/lib/bin.js",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 40,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@deepseek-ai/dsh",
+        "prefix": "/home/sam/.nvm/versions/node/v26.1.0"
+      },
+      "owner": {
+        "type": "npm"
+      },
+      "installed": {
+        "state": "read",
+        "version": "0.2.1-rc.5",
+        "reason": null
+      },
+      "latest": {
+        "state": "read",
+        "version": "0.2.2-rc.5",
+        "channel": null,
+        "source": "registry.npmjs.org",
+        "reason": null
+      },
+      "status": {
+        "word": "update available",
+        "reason": "0.2.1-rc.5 to 0.2.2-rc.5"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.nvm/versions/node/v26.1.0/bin/dsh",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "real file",
+          "value": "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@deepseek-ai/dsh/lib/bin.js",
+          "source": "followed the link"
+        },
+        {
+          "fact": "identified",
+          "value": "npm package @deepseek-ai/dsh",
+          "source": "read from /home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@deepseek-ai/dsh/package.json"
+        },
+        {
+          "fact": "owner",
+          "value": "npm",
+          "source": "it is an npm global package"
+        },
+        {
+          "fact": "installed version",
+          "value": "0.2.1-rc.5",
+          "source": "read from /home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@deepseek-ai/dsh/package.json"
+        },
+        {
+          "fact": "latest version",
+          "value": "0.2.2-rc.5",
+          "source": "from https://registry.npmjs.org/-/package/@deepseek-ai%2fdsh/dist-tags"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "run",
+          "command": [
+            "/home/sam/.nvm/versions/node/v26.1.0/bin/npm",
+            "install",
+            "-g",
+            "@deepseek-ai/dsh@latest"
+          ],
+          "text": null
+        },
+        {
+          "verb": "remove",
+          "how": "run",
+          "command": [
+            "/home/sam/.nvm/versions/node/v26.1.0/bin/npm",
+            "uninstall",
+            "-g",
+            "@deepseek-ai/dsh"
+          ],
+          "text": null
+        }
+      ]
+    },
+    {
+      "id": "linux:agent:opencode:/home/sam/.nvm/versions/node/v26.1.0/bin/opencode",
+      "kind": "agent",
+      "name": "opencode",
+      "catalog": "opencode",
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.nvm/versions/node/v26.1.0/bin/opencode",
+        "real": "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@opencode/cli/bin/opencode",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 32,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@opencode/cli",
+        "prefix": "/home/sam/.nvm/versions/node/v26.1.0"
+      },
+      "owner": {
+        "type": "npm"
+      },
+      "installed": {
+        "state": "read",
+        "version": "2.5.0",
+        "reason": null
+      },
+      "latest": {
+        "state": "read",
+        "version": "2.4.4",
+        "channel": null,
+        "source": "registry.npmjs.org",
+        "reason": null
+      },
+      "status": {
+        "word": "cannot tell",
+        "reason": "installed 2.5.0 is newer than the published 2.4.4"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.nvm/versions/node/v26.1.0/bin/opencode",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "real file",
+          "value": "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@opencode/cli/bin/opencode",
+          "source": "followed the link"
+        },
+        {
+          "fact": "identified",
+          "value": "npm package @opencode/cli",
+          "source": "read from /home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@opencode/cli/package.json"
+        },
+        {
+          "fact": "owner",
+          "value": "npm",
+          "source": "it is an npm global package"
+        },
+        {
+          "fact": "installed version",
+          "value": "2.5.0",
+          "source": "read from /home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@opencode/cli/package.json"
+        },
+        {
+          "fact": "latest version",
+          "value": "2.4.4",
+          "source": "from https://registry.npmjs.org/-/package/@opencode%2fcli/dist-tags"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "run",
+          "command": [
+            "/home/sam/.nvm/versions/node/v26.1.0/bin/npm",
+            "install",
+            "-g",
+            "@opencode/cli@latest"
+          ],
+          "text": null
+        },
+        {
+          "verb": "remove",
+          "how": "run",
+          "command": [
+            "/home/sam/.nvm/versions/node/v26.1.0/bin/npm",
+            "uninstall",
+            "-g",
+            "@opencode/cli"
+          ],
+          "text": null
+        }
+      ]
+    },
+    {
+      "id": "linux:agent:pi:/home/sam/.nvm/versions/node/v26.1.0/bin/pi",
+      "kind": "agent",
+      "name": "Pi",
+      "catalog": "pi",
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.nvm/versions/node/v26.1.0/bin/pi",
+        "real": "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
+        "also": [],
+        "shadowed_by": "/home/sam/.local/bin/pi"
+      },
+      "file": {
+        "size": 39,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@earendil-works/pi-coding-agent",
+        "prefix": "/home/sam/.nvm/versions/node/v26.1.0"
+      },
+      "owner": {
+        "type": "npm"
+      },
+      "installed": {
+        "state": "read",
+        "version": "1.7.0",
+        "reason": null
+      },
+      "latest": {
+        "state": "read",
+        "version": "1.7.0",
+        "channel": null,
+        "source": "registry.npmjs.org",
+        "reason": null
+      },
+      "status": {
+        "word": "current",
+        "reason": ""
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.nvm/versions/node/v26.1.0/bin/pi",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "real file",
+          "value": "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
+          "source": "followed the link"
+        },
+        {
+          "fact": "shadowed",
+          "value": "/home/sam/.local/bin/pi",
+          "source": "an earlier folder on PATH has the same name"
+        },
+        {
+          "fact": "identified",
+          "value": "npm package @earendil-works/pi-coding-agent",
+          "source": "read from /home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@earendil-works/pi-coding-agent/package.json"
+        },
+        {
+          "fact": "owner",
+          "value": "npm",
+          "source": "it is an npm global package"
+        },
+        {
+          "fact": "installed version",
+          "value": "1.7.0",
+          "source": "read from /home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@earendil-works/pi-coding-agent/package.json"
+        },
+        {
+          "fact": "latest version",
+          "value": "1.7.0",
+          "source": "from https://registry.npmjs.org/-/package/@earendil-works%2fpi-coding-agent/dist-tags"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "run",
+          "command": [
+            "/home/sam/.nvm/versions/node/v26.1.0/bin/npm",
+            "install",
+            "-g",
+            "@earendil-works/pi-coding-agent@latest"
+          ],
+          "text": null
+        },
+        {
+          "verb": "remove",
+          "how": "run",
+          "command": [
+            "/home/sam/.nvm/versions/node/v26.1.0/bin/npm",
+            "uninstall",
+            "-g",
+            "@earendil-works/pi-coding-agent"
+          ],
+          "text": null
+        }
+      ]
+    },
+    {
+      "id": "linux:program:cargo:/home/sam/.cargo/bin/cargo",
+      "kind": "program",
+      "name": "cargo",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.cargo/bin/cargo",
+        "real": "/home/sam/.cargo/bin/cargo",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 32,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "cargo",
+        "name": "cargo"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "managed by cargo"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.cargo/bin/cargo",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:program:concourse-fly:/home/sam/.local/bin/fly",
+      "kind": "program",
+      "name": "Concourse fly",
+      "catalog": "concourse-fly",
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.local/bin/fly",
+        "real": "/home/sam/.local/bin/fly",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 62,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "file",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "nobody"
+      },
+      "installed": {
+        "state": "read",
+        "version": "7.11.2",
+        "reason": null
+      },
+      "latest": {
+        "state": "cannot_tell",
+        "version": null,
+        "channel": null,
+        "source": "github.com/concourse/concourse",
+        "reason": "concourse/concourse has no published release"
+      },
+      "status": {
+        "word": "cannot tell",
+        "reason": "concourse/concourse has no published release"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.local/bin/fly",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "the text \"github.com/concourse/concourse\" is inside the file",
+          "source": "/home/sam/.local/bin/fly"
+        },
+        {
+          "fact": "owner",
+          "value": "nobody",
+          "source": "a single file in your home folder with no updater"
+        },
+        {
+          "fact": "installed version",
+          "value": "7.11.2",
+          "source": "ran `fly --version`"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "hint",
+          "command": [],
+          "text": "muster has no update command for this install. See https://github.com/concourse/concourse/releases"
+        },
+        {
+          "verb": "remove",
+          "how": "move_aside",
+          "command": [],
+          "text": "move /home/sam/.local/bin/fly to muster's restore folder"
+        }
+      ]
+    },
+    {
+      "id": "linux:program:fd:/home/sam/.local/bin/fd",
+      "kind": "program",
+      "name": "fd",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.local/bin/fd",
+        "real": "/usr/bin/fdfind",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 32,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "elsewhere",
+        "name": "something else"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "managed elsewhere: it is a link to /usr/bin/fdfind"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.local/bin/fd",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "real file",
+          "value": "/usr/bin/fdfind",
+          "source": "followed the link"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:program:gh:/home/sam/.local/bin/gh",
+      "kind": "program",
+      "name": "GitHub CLI",
+      "catalog": "gh",
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.local/bin/gh",
+        "real": "/home/sam/.local/bin/gh",
+        "also": [
+          "/home/sam/.local/bin/ghx"
+        ],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 50,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "file",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "nobody"
+      },
+      "installed": {
+        "state": "read",
+        "version": "2.92.0",
+        "reason": null
+      },
+      "latest": {
+        "state": "read",
+        "version": "2.106.0",
+        "channel": null,
+        "source": "github.com/cli/cli",
+        "reason": null
+      },
+      "status": {
+        "word": "update available",
+        "reason": "2.92.0 to 2.106.0"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.local/bin/gh",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "the text \"github.com/cli/cli\" is inside the file",
+          "source": "/home/sam/.local/bin/gh"
+        },
+        {
+          "fact": "owner",
+          "value": "nobody",
+          "source": "a single file in your home folder with no updater"
+        },
+        {
+          "fact": "installed version",
+          "value": "2.92.0",
+          "source": "ran `gh --version`"
+        },
+        {
+          "fact": "latest version",
+          "value": "2.106.0",
+          "source": "from https://github.com/cli/cli/releases/latest"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "hint",
+          "command": [],
+          "text": "muster has no update command for this install. See https://github.com/cli/cli/releases"
+        },
+        {
+          "verb": "remove",
+          "how": "move_aside",
+          "command": [],
+          "text": "move /home/sam/.local/bin/gh to muster's restore folder"
+        }
+      ]
+    },
+    {
+      "id": "linux:program:helper:/usr/local/bin/helper",
+      "kind": "program",
+      "name": "helper",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/usr/local/bin/helper",
+        "real": "/usr/local/bin/helper",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 32,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "elsewhere",
+        "name": "something else"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "managed elsewhere: it is outside your home folder"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/usr/local/bin/helper",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:program:node:/home/sam/.nvm/versions/node/v26.1.0/bin/node",
+      "kind": "program",
+      "name": "node",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.nvm/versions/node/v26.1.0/bin/node",
+        "real": "/home/sam/.nvm/versions/node/v26.1.0/bin/node",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 32,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "nvm",
+        "name": "nvm"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "managed by nvm"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.nvm/versions/node/v26.1.0/bin/node",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:program:npm:/home/sam/.nvm/versions/node/v26.1.0/bin/npm",
+      "kind": "program",
+      "name": "npm",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.nvm/versions/node/v26.1.0/bin/npm",
+        "real": "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/npm/bin/npm-cli.js",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 40,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "nvm",
+        "name": "nvm"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "managed by nvm"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.nvm/versions/node/v26.1.0/bin/npm",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "real file",
+          "value": "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/npm/bin/npm-cli.js",
+          "source": "followed the link"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:program:prettier:/home/sam/.nvm/versions/node/v26.1.0/bin/prettier",
+      "kind": "program",
+      "name": "prettier",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.nvm/versions/node/v26.1.0/bin/prettier",
+        "real": "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/prettier/bin/prettier.cjs",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 45,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "nvm",
+        "name": "nvm"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "managed by nvm"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.nvm/versions/node/v26.1.0/bin/prettier",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "real file",
+          "value": "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/prettier/bin/prettier.cjs",
+          "source": "followed the link"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:program:rustc:/home/sam/.cargo/bin/rustc",
+      "kind": "program",
+      "name": "rustc",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.cargo/bin/rustc",
+        "real": "/home/sam/.cargo/bin/rustc",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 32,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "cargo",
+        "name": "cargo"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "managed by cargo"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.cargo/bin/rustc",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:program:uv:/home/sam/.local/bin/uv",
+      "kind": "program",
+      "name": "uv",
+      "catalog": "uv",
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.local/bin/uv",
+        "real": "/home/sam/.local/bin/uv",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 44,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "file",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "itself"
+      },
+      "installed": {
+        "state": "read",
+        "version": "0.13.5",
+        "reason": null
+      },
+      "latest": {
+        "state": "not_checked",
+        "version": null,
+        "channel": null,
+        "source": "github.com/astral-sh/uv",
+        "reason": "timed out: github.com did not answer in 10 seconds"
+      },
+      "status": {
+        "word": "not checked",
+        "reason": "timed out: github.com did not answer in 10 seconds"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.local/bin/uv",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "the text \"astral-sh/uv\" is inside the file",
+          "source": "/home/sam/.local/bin/uv"
+        },
+        {
+          "fact": "owner",
+          "value": "itself",
+          "source": "it has its own update command"
+        },
+        {
+          "fact": "installed version",
+          "value": "0.13.5",
+          "source": "ran `uv --version`"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "run",
+          "command": [
+            "/home/sam/.local/bin/uv",
+            "self",
+            "update"
+          ],
+          "text": null
+        },
+        {
+          "verb": "remove",
+          "how": "move_aside",
+          "command": [],
+          "text": "move /home/sam/.local/bin/uv to muster's restore folder"
+        }
+      ]
+    },
+    {
+      "id": "linux:program:uvx:/home/sam/.local/bin/uvx",
+      "kind": "program",
+      "name": "uvx",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.local/bin/uvx",
+        "real": "/home/sam/.local/bin/uvx",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 32,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "uv",
+        "name": "uv"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "comes with uv"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.local/bin/uvx",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:script:backup.sh:/home/sam/bin/backup.sh",
+      "kind": "script",
+      "name": "backup.sh",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/bin/backup.sh",
+        "real": "/home/sam/bin/backup.sh",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 48,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "user"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "your own script"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/bin/backup.sh",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:script:deploy:/home/sam/.local/bin/deploy",
+      "kind": "script",
+      "name": "deploy",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.local/bin/deploy",
+        "real": "/home/sam/.local/bin/deploy",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 25,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "user"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "your own script"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.local/bin/deploy",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:script:pi:/home/sam/.local/bin/pi",
+      "kind": "script",
+      "name": "pi",
+      "catalog": null,
+      "likely": [
+        "pi"
+      ],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.local/bin/pi",
+        "real": "/home/sam/.local/bin/pi",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 102,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "user"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "your own script; likely Pi, not confirmed"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.local/bin/pi",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "would confirm Pi",
+          "value": "npm's records name the package @earendil-works/pi-coding-agent; or the file is at ~/.pi/agent/bin/pi",
+          "source": "the catalog"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:leftover:agy.1796228513240919936.old:/home/sam/.local/bin/agy.1796228513240919936.old",
+      "kind": "leftover",
+      "name": "agy.1796228513240919936.old",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.local/bin/agy.1796228513240919936.old",
+        "real": "/home/sam/.local/bin/agy.1796228513240919936.old",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 281662176,
+        "modified": "2026-12-02T16:21:53Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "agy",
+        "name": "Antigravity"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "left behind by an update of Antigravity"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.local/bin/agy.1796228513240919936.old",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "owner",
+          "value": "Antigravity",
+          "source": "its name fits a leftover pattern of that item"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:unknown:helm:/home/sam/.local/bin/helm",
+      "kind": "unknown",
+      "name": "helm",
+      "catalog": null,
+      "likely": [
+        "helm"
+      ],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.local/bin/helm",
+        "real": "/home/sam/.local/bin/helm",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 64,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "unknown"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "muster does not know this program and has not run it; likely Helm, not confirmed"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.local/bin/helm",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "would confirm Helm",
+          "value": "the text \"helm.sh/helm/v\" is inside the file",
+          "source": "the catalog"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:unknown:mytool:/home/sam/.local/bin/mytool",
+      "kind": "unknown",
+      "name": "mytool",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.local/bin/mytool",
+        "real": "/home/sam/.local/bin/mytool",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 6275136,
+        "modified": "2026-11-18T11:06:40Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "unknown"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "muster does not know this program and has not run it"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.local/bin/mytool",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "linux:unknown:stale:/home/sam/.local/bin/stale",
+      "kind": "unknown",
+      "name": "stale",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "linux",
+        "wsl": "Ubuntu-24.04"
+      },
+      "paths": {
+        "found": "/home/sam/.local/bin/stale",
+        "real": "/home/sam/old/tool",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 18,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "unknown"
+      },
+      "installed": {
+        "state": "broken",
+        "version": null,
+        "reason": "the link's target is missing: /home/sam/old/tool"
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "broken",
+        "reason": "the link's target is missing: /home/sam/old/tool"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "/home/sam/.local/bin/stale",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    }
+  ],
+  "notes": [
+    {
+      "code": "path-missing",
+      "text": "1 folder on PATH does not exist: /home/sam/gone/bin"
+    },
+    {
+      "code": "path-duplicate",
+      "text": "1 folder is on PATH more than once: /home/sam/.local/bin"
+    },
+    {
+      "code": "system-folders",
+      "text": "2 system folders with 3 programs are counted and not listed."
+    },
+    {
+      "code": "windows-folders",
+      "text": "4 Windows folders are on PATH here. Their files are not Linux programs and are not listed."
+    }
+  ],
+  "summary": {
+    "items": 25,
+    "current": 2,
+    "update_available": 2,
+    "not_checked": 1,
+    "cannot_tell": 3,
+    "broken": 3,
+    "no_version": 14,
+    "all_current": false
+  }
+}

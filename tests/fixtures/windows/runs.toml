@@ -1,0 +1,70 @@
+# What each program prints. A run that is not listed here fails the test.
+
+[[run]]
+program = 'C:\Users\sam\.local\bin\claude.exe'
+args = ["--version"]
+stdout = "2.1.331 (Claude Code)\n"
+
+[[run]]
+program = 'C:\Users\sam\AppData\Local\agy\bin\agy.exe'
+args = ["--version"]
+stdout = "1.5.23\n"
+
+[[run]]
+program = 'C:\Users\sam\AppData\Local\hermes\bin\hermes.exe'
+args = ["--version"]
+stdout = "Hermes Agent v0.23.6 (2026.9.24) · stable · local a6d60eda2aa6\nInstall directory: C:\\Users\\sam\\AppData\\Local\\hermes\\hermes-agent\nInstall method: git\n"
+
+[[run]]
+program = 'C:\Program Files\GitHub CLI\gh.exe'
+args = ["--version"]
+stdout = "gh version 2.92.0 (2026-04-28)\nhttps://github.com/cli/cli/releases/tag/v2.92.0\n"
+
+[[run]]
+program = 'C:\Users\sam\tools\helm.exe'
+args = ["version", "--short"]
+stdout = "v3.14.0+g3fc9f4b\n"
+
+[[run]]
+program = 'C:\Users\sam\tools\yt-dlp.exe'
+args = ["--version"]
+stdout = "2026.06.09\n"
+
+[[run]]
+program = 'C:\Program Files\nodejs\npm.cmd'
+args = ["prefix", "-g"]
+stdout = "C:\\Users\\sam\\AppData\\Roaming\\npm\n"
+
+# A successful update: npm replaces the package's record.
+[[run]]
+program = 'C:\Program Files\nodejs\npm.cmd'
+args = ["install", "-g", "@openai/codex@latest"]
+stdout = "changed 1 package in 4s\n"
+
+  [[run.writes]]
+  path = 'C:\Users\sam\AppData\Roaming\npm\node_modules\@openai\codex\package.json'
+  text = '{"name": "@openai/codex", "version": "0.173.0"}'
+
+# A failed update: nothing changes.
+[[run]]
+program = 'C:\Program Files\nodejs\npm.cmd'
+args = ["install", "-g", "droid@latest"]
+stderr = "npm error code EPERM\n"
+exit = 1
+
+[[run]]
+program = 'C:\Program Files\nodejs\npm.cmd'
+args = ["uninstall", "-g", "droid"]
+stdout = "removed 1 package in 1s\n"
+removes = [
+  'C:\Users\sam\AppData\Roaming\npm\droid.cmd',
+  'C:\Users\sam\AppData\Roaming\npm\droid.ps1',
+  'C:\Users\sam\AppData\Roaming\npm\droid',
+  'C:\Users\sam\AppData\Roaming\npm\node_modules\droid\package.json',
+]
+
+# An item's own updater.
+[[run]]
+program = 'C:\Users\sam\AppData\Local\agy\bin\agy.exe'
+args = ["update"]
+stdout = "Already up to date.\n"

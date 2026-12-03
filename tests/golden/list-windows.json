@@ -1,0 +1,1616 @@
+{
+  "format": 1,
+  "system": {
+    "kind": "windows",
+    "wsl": null
+  },
+  "items": [
+    {
+      "id": "windows:agent:agy:C:\\Users\\sam\\AppData\\Local\\agy\\bin\\agy.exe",
+      "kind": "agent",
+      "name": "Antigravity",
+      "catalog": "agy",
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\AppData\\Local\\agy\\bin\\agy.exe",
+        "real": "C:\\Users\\sam\\AppData\\Local\\agy\\bin\\agy.exe",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 250000000,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "file",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "itself"
+      },
+      "installed": {
+        "state": "read",
+        "version": "1.5.23",
+        "reason": null
+      },
+      "latest": {
+        "state": "no_source",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "cannot tell",
+        "reason": "no published latest version; update with `agy update`"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\AppData\\Local\\agy\\bin\\agy.exe",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "it sits where its installer puts it",
+          "source": "C:\\Users\\sam\\AppData\\Local\\agy\\bin\\agy.exe"
+        },
+        {
+          "fact": "owner",
+          "value": "itself",
+          "source": "it has its own update command"
+        },
+        {
+          "fact": "installed version",
+          "value": "1.5.23",
+          "source": "ran `agy.exe --version`"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "run",
+          "command": [
+            "C:\\Users\\sam\\AppData\\Local\\agy\\bin\\agy.exe",
+            "update"
+          ],
+          "text": null
+        },
+        {
+          "verb": "remove",
+          "how": "move_aside",
+          "command": [],
+          "text": "move C:\\Users\\sam\\AppData\\Local\\agy\\bin\\agy.exe to muster's restore folder"
+        }
+      ]
+    },
+    {
+      "id": "windows:agent:claude:C:\\Users\\sam\\.local\\bin\\claude.exe",
+      "kind": "agent",
+      "name": "Claude Code",
+      "catalog": "claude",
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\.local\\bin\\claude.exe",
+        "real": "C:\\Users\\sam\\.local\\bin\\claude.exe",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 422021280,
+        "modified": "2026-12-02T08:26:40Z"
+      },
+      "install": {
+        "kind": "file",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "itself"
+      },
+      "installed": {
+        "state": "read",
+        "version": "2.1.331",
+        "reason": null
+      },
+      "latest": {
+        "state": "read",
+        "version": "2.1.331",
+        "channel": "stable",
+        "source": "downloads.claude.ai",
+        "reason": null
+      },
+      "status": {
+        "word": "current",
+        "reason": "channel: stable"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\.local\\bin\\claude.exe",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "it sits where its installer puts it",
+          "source": "C:\\Users\\sam\\.local\\bin\\claude.exe"
+        },
+        {
+          "fact": "owner",
+          "value": "itself",
+          "source": "it has its own update command"
+        },
+        {
+          "fact": "installed version",
+          "value": "2.1.331",
+          "source": "ran `claude.exe --version`"
+        },
+        {
+          "fact": "channel",
+          "value": "stable",
+          "source": "`autoUpdatesChannel` in C:\\Users\\sam\\.claude\\settings.json"
+        },
+        {
+          "fact": "latest version",
+          "value": "2.1.331",
+          "source": "from https://downloads.claude.ai/claude-code-releases/stable"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "run",
+          "command": [
+            "C:\\Users\\sam\\.local\\bin\\claude.exe",
+            "update"
+          ],
+          "text": null
+        },
+        {
+          "verb": "remove",
+          "how": "move_aside",
+          "command": [],
+          "text": "move C:\\Users\\sam\\.local\\bin\\claude.exe to muster's restore folder"
+        }
+      ]
+    },
+    {
+      "id": "windows:agent:codex:C:\\Users\\sam\\AppData\\Roaming\\npm\\codex.cmd",
+      "kind": "agent",
+      "name": "Codex CLI",
+      "catalog": "codex",
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\AppData\\Roaming\\npm\\codex.cmd",
+        "real": "C:\\Users\\sam\\AppData\\Roaming\\npm\\codex.cmd",
+        "also": [
+          "C:\\Users\\sam\\AppData\\Roaming\\npm\\codex.ps1",
+          "C:\\Users\\sam\\AppData\\Roaming\\npm\\codex"
+        ],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 68,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@openai/codex",
+        "prefix": "C:\\Users\\sam\\AppData\\Roaming\\npm"
+      },
+      "owner": {
+        "type": "npm"
+      },
+      "installed": {
+        "state": "read",
+        "version": "0.166.0",
+        "reason": null
+      },
+      "latest": {
+        "state": "read",
+        "version": "0.173.0",
+        "channel": null,
+        "source": "registry.npmjs.org",
+        "reason": null
+      },
+      "status": {
+        "word": "update available",
+        "reason": "0.166.0 to 0.173.0"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\AppData\\Roaming\\npm\\codex.cmd",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "npm package @openai/codex",
+          "source": "read from C:\\Users\\sam\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\package.json"
+        },
+        {
+          "fact": "owner",
+          "value": "npm",
+          "source": "it is an npm global package"
+        },
+        {
+          "fact": "installed version",
+          "value": "0.166.0",
+          "source": "read from C:\\Users\\sam\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\package.json"
+        },
+        {
+          "fact": "latest version",
+          "value": "0.173.0",
+          "source": "from https://registry.npmjs.org/-/package/@openai%2fcodex/dist-tags"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "run",
+          "command": [
+            "C:\\Program Files\\nodejs\\npm.cmd",
+            "install",
+            "-g",
+            "@openai/codex@latest"
+          ],
+          "text": null
+        },
+        {
+          "verb": "remove",
+          "how": "run",
+          "command": [
+            "C:\\Program Files\\nodejs\\npm.cmd",
+            "uninstall",
+            "-g",
+            "@openai/codex"
+          ],
+          "text": null
+        }
+      ]
+    },
+    {
+      "id": "windows:agent:droid:C:\\Users\\sam\\AppData\\Roaming\\npm\\droid.cmd",
+      "kind": "agent",
+      "name": "Droid",
+      "catalog": "droid",
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\AppData\\Roaming\\npm\\droid.cmd",
+        "real": "C:\\Users\\sam\\AppData\\Roaming\\npm\\droid.cmd",
+        "also": [
+          "C:\\Users\\sam\\AppData\\Roaming\\npm\\droid.ps1",
+          "C:\\Users\\sam\\AppData\\Roaming\\npm\\droid"
+        ],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 60,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "npm",
+        "package": "droid",
+        "prefix": "C:\\Users\\sam\\AppData\\Roaming\\npm"
+      },
+      "owner": {
+        "type": "npm"
+      },
+      "installed": {
+        "state": "read",
+        "version": "0.233.0",
+        "reason": null
+      },
+      "latest": {
+        "state": "read",
+        "version": "1.26.0",
+        "channel": null,
+        "source": "registry.npmjs.org",
+        "reason": null
+      },
+      "status": {
+        "word": "update available",
+        "reason": "0.233.0 to 1.26.0"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\AppData\\Roaming\\npm\\droid.cmd",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "npm package droid",
+          "source": "read from C:\\Users\\sam\\AppData\\Roaming\\npm\\node_modules\\droid\\package.json"
+        },
+        {
+          "fact": "owner",
+          "value": "npm",
+          "source": "it is an npm global package"
+        },
+        {
+          "fact": "installed version",
+          "value": "0.233.0",
+          "source": "read from C:\\Users\\sam\\AppData\\Roaming\\npm\\node_modules\\droid\\package.json"
+        },
+        {
+          "fact": "latest version",
+          "value": "1.26.0",
+          "source": "from https://registry.npmjs.org/-/package/droid/dist-tags"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "run",
+          "command": [
+            "C:\\Program Files\\nodejs\\npm.cmd",
+            "install",
+            "-g",
+            "droid@latest"
+          ],
+          "text": null
+        },
+        {
+          "verb": "remove",
+          "how": "run",
+          "command": [
+            "C:\\Program Files\\nodejs\\npm.cmd",
+            "uninstall",
+            "-g",
+            "droid"
+          ],
+          "text": null
+        }
+      ]
+    },
+    {
+      "id": "windows:agent:hermes:C:\\Users\\sam\\AppData\\Local\\hermes\\bin\\hermes.exe",
+      "kind": "agent",
+      "name": "Hermes Agent",
+      "catalog": "hermes",
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\AppData\\Local\\hermes\\bin\\hermes.exe",
+        "real": "C:\\Users\\sam\\AppData\\Local\\hermes\\bin\\hermes.exe",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 32,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "git",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "itself"
+      },
+      "installed": {
+        "state": "read",
+        "version": "0.23.6",
+        "reason": null
+      },
+      "latest": {
+        "state": "read",
+        "version": "0.23.6",
+        "channel": null,
+        "source": "github.com/NousResearch/hermes-agent",
+        "reason": null
+      },
+      "status": {
+        "word": "current",
+        "reason": ""
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\AppData\\Local\\hermes\\bin\\hermes.exe",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "it sits where its installer puts it",
+          "source": "C:\\Users\\sam\\AppData\\Local\\hermes\\bin\\hermes.exe"
+        },
+        {
+          "fact": "owner",
+          "value": "itself",
+          "source": "it has its own update command"
+        },
+        {
+          "fact": "installed version",
+          "value": "0.23.6",
+          "source": "ran `hermes.exe --version`"
+        },
+        {
+          "fact": "latest version",
+          "value": "0.23.6",
+          "source": "from https://github.com/NousResearch/hermes-agent/releases/latest"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "run",
+          "command": [
+            "C:\\Users\\sam\\AppData\\Local\\hermes\\bin\\hermes.exe",
+            "update"
+          ],
+          "text": null
+        }
+      ]
+    },
+    {
+      "id": "windows:agent:pi:C:\\Users\\sam\\.pi\\agent\\bin\\pi.cmd",
+      "kind": "agent",
+      "name": "Pi",
+      "catalog": "pi",
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\.pi\\agent\\bin\\pi.cmd",
+        "real": "C:\\Users\\sam\\.pi\\agent\\bin\\pi.cmd",
+        "also": [
+          "C:\\Users\\sam\\.pi\\agent\\bin\\pi.ps1",
+          "C:\\Users\\sam\\.pi\\agent\\bin\\pi"
+        ],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 42,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "folder",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "itself"
+      },
+      "installed": {
+        "state": "read",
+        "version": "0.99.1",
+        "reason": null
+      },
+      "latest": {
+        "state": "read",
+        "version": "1.7.0",
+        "channel": null,
+        "source": "registry.npmjs.org",
+        "reason": null
+      },
+      "status": {
+        "word": "update available",
+        "reason": "0.99.1 to 1.7.0"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\.pi\\agent\\bin\\pi.cmd",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "it sits where its installer puts it",
+          "source": "C:\\Users\\sam\\.pi\\agent\\bin\\pi.cmd"
+        },
+        {
+          "fact": "owner",
+          "value": "itself",
+          "source": "it keeps its own managed folder"
+        },
+        {
+          "fact": "installed version",
+          "value": "0.99.1",
+          "source": "read from C:\\Users\\sam\\.pi\\agent\\install\\current-version"
+        },
+        {
+          "fact": "latest version",
+          "value": "1.7.0",
+          "source": "from https://registry.npmjs.org/-/package/@earendil-works%2fpi-coding-agent/dist-tags"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "hint",
+          "command": [],
+          "text": "muster has no update command for this install. See https://www.npmjs.com/package/@earendil-works/pi-coding-agent"
+        }
+      ]
+    },
+    {
+      "id": "windows:program:fd:C:\\Users\\sam\\.pi\\agent\\bin\\fd.exe",
+      "kind": "program",
+      "name": "fd",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\.pi\\agent\\bin\\fd.exe",
+        "real": "C:\\Users\\sam\\.pi\\agent\\bin\\fd.exe",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 32,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "pi",
+        "name": "Pi"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "comes with Pi"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\.pi\\agent\\bin\\fd.exe",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "windows:program:gh:C:\\Program Files\\GitHub CLI\\gh.exe",
+      "kind": "program",
+      "name": "GitHub CLI",
+      "catalog": "gh",
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Program Files\\GitHub CLI\\gh.exe",
+        "real": "C:\\Program Files\\GitHub CLI\\gh.exe",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 50,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "file",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "system",
+        "name": "a system-wide install"
+      },
+      "installed": {
+        "state": "read",
+        "version": "2.92.0",
+        "reason": null
+      },
+      "latest": {
+        "state": "read",
+        "version": "2.106.0",
+        "channel": null,
+        "source": "github.com/cli/cli",
+        "reason": null
+      },
+      "status": {
+        "word": "update available",
+        "reason": "2.92.0 to 2.106.0"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Program Files\\GitHub CLI\\gh.exe",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "the text \"github.com/cli/cli\" is inside the file",
+          "source": "C:\\Program Files\\GitHub CLI\\gh.exe"
+        },
+        {
+          "fact": "owner",
+          "value": "a system-wide install",
+          "source": "it is outside your home folder"
+        },
+        {
+          "fact": "installed version",
+          "value": "2.92.0",
+          "source": "ran `gh.exe --version`"
+        },
+        {
+          "fact": "latest version",
+          "value": "2.106.0",
+          "source": "from https://github.com/cli/cli/releases/latest"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "hint",
+          "command": [],
+          "text": "It is outside your home folder; update it the way it was installed. See https://github.com/cli/cli/releases"
+        }
+      ]
+    },
+    {
+      "id": "windows:program:helm:C:\\Users\\sam\\tools\\helm.exe",
+      "kind": "program",
+      "name": "Helm",
+      "catalog": "helm",
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\tools\\helm.exe",
+        "real": "C:\\Users\\sam\\tools\\helm.exe",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 47,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "file",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "nobody"
+      },
+      "installed": {
+        "state": "read",
+        "version": "3.14.0",
+        "reason": null
+      },
+      "latest": {
+        "state": "read",
+        "version": "4.3.2",
+        "channel": null,
+        "source": "github.com/helm/helm",
+        "reason": null
+      },
+      "status": {
+        "word": "update available",
+        "reason": "3.14.0 to 4.3.2"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\tools\\helm.exe",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "the text \"helm.sh/helm/v\" is inside the file",
+          "source": "C:\\Users\\sam\\tools\\helm.exe"
+        },
+        {
+          "fact": "owner",
+          "value": "nobody",
+          "source": "a single file in your home folder with no updater"
+        },
+        {
+          "fact": "installed version",
+          "value": "3.14.0",
+          "source": "ran `helm.exe version --short`"
+        },
+        {
+          "fact": "latest version",
+          "value": "4.3.2",
+          "source": "from https://github.com/helm/helm/releases/latest"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "hint",
+          "command": [],
+          "text": "muster has no update command for this install. See https://github.com/helm/helm/releases"
+        },
+        {
+          "verb": "remove",
+          "how": "move_aside",
+          "command": [],
+          "text": "move C:\\Users\\sam\\tools\\helm.exe to muster's restore folder"
+        }
+      ]
+    },
+    {
+      "id": "windows:program:hermes-acp:C:\\Users\\sam\\AppData\\Local\\hermes\\bin\\hermes-acp.exe",
+      "kind": "program",
+      "name": "hermes-acp",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\AppData\\Local\\hermes\\bin\\hermes-acp.exe",
+        "real": "C:\\Users\\sam\\AppData\\Local\\hermes\\bin\\hermes-acp.exe",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 32,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "hermes",
+        "name": "Hermes Agent"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "comes with Hermes Agent"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\AppData\\Local\\hermes\\bin\\hermes-acp.exe",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "windows:program:node:C:\\Program Files\\nodejs\\node.exe",
+      "kind": "program",
+      "name": "node",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Program Files\\nodejs\\node.exe",
+        "real": "C:\\Program Files\\nodejs\\node.exe",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 32,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "nodejs",
+        "name": "the Node.js installer"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "managed by the Node.js installer"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Program Files\\nodejs\\node.exe",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "windows:program:npm:C:\\Program Files\\nodejs\\npm.cmd",
+      "kind": "program",
+      "name": "npm",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Program Files\\nodejs\\npm.cmd",
+        "real": "C:\\Program Files\\nodejs\\npm.cmd",
+        "also": [
+          "C:\\Program Files\\nodejs\\npm.ps1",
+          "C:\\Program Files\\nodejs\\npm"
+        ],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 60,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "nodejs",
+        "name": "the Node.js installer"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "managed by the Node.js installer"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Program Files\\nodejs\\npm.cmd",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "windows:program:npx:C:\\Program Files\\nodejs\\npx.cmd",
+      "kind": "program",
+      "name": "npx",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Program Files\\nodejs\\npx.cmd",
+        "real": "C:\\Program Files\\nodejs\\npx.cmd",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 60,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "nodejs",
+        "name": "the Node.js installer"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "managed by the Node.js installer"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Program Files\\nodejs\\npx.cmd",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "windows:program:prettier:C:\\Users\\sam\\AppData\\Roaming\\npm\\prettier.cmd",
+      "kind": "program",
+      "name": "prettier",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\AppData\\Roaming\\npm\\prettier.cmd",
+        "real": "C:\\Users\\sam\\AppData\\Roaming\\npm\\prettier.cmd",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 67,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "npm",
+        "name": "npm"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "managed by npm"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\AppData\\Roaming\\npm\\prettier.cmd",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "windows:program:python:C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe",
+      "kind": "program",
+      "name": "python",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe",
+        "real": "C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 0,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "windows-apps",
+        "name": "Windows app aliases"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "managed by Windows app aliases"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "windows:program:rg:C:\\Users\\sam\\.pi\\agent\\bin\\rg.exe",
+      "kind": "program",
+      "name": "rg",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\.pi\\agent\\bin\\rg.exe",
+        "real": "C:\\Users\\sam\\.pi\\agent\\bin\\rg.exe",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 32,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "pi",
+        "name": "Pi"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "comes with Pi"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\.pi\\agent\\bin\\rg.exe",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "windows:program:winget:C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe",
+      "kind": "program",
+      "name": "winget",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe",
+        "real": "C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 0,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "windows-apps",
+        "name": "Windows app aliases"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "managed by Windows app aliases"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "windows:program:yt-dlp:C:\\Users\\sam\\tools\\yt-dlp.exe",
+      "kind": "program",
+      "name": "yt-dlp",
+      "catalog": "yt-dlp",
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\tools\\yt-dlp.exe",
+        "real": "C:\\Users\\sam\\tools\\yt-dlp.exe",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 50,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "file",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "itself"
+      },
+      "installed": {
+        "state": "read",
+        "version": "2026.06.09",
+        "reason": null
+      },
+      "latest": {
+        "state": "read",
+        "version": "2026.11.23",
+        "channel": null,
+        "source": "github.com/yt-dlp/yt-dlp",
+        "reason": null
+      },
+      "status": {
+        "word": "update available",
+        "reason": "2026.06.09 to 2026.11.23"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\tools\\yt-dlp.exe",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "the text \"yt_dlp/\" is inside the file",
+          "source": "C:\\Users\\sam\\tools\\yt-dlp.exe"
+        },
+        {
+          "fact": "owner",
+          "value": "itself",
+          "source": "it has its own update command"
+        },
+        {
+          "fact": "installed version",
+          "value": "2026.06.09",
+          "source": "ran `yt-dlp.exe --version`"
+        },
+        {
+          "fact": "latest version",
+          "value": "2026.11.23",
+          "source": "from https://github.com/yt-dlp/yt-dlp/releases/latest"
+        }
+      ],
+      "actions": [
+        {
+          "verb": "update",
+          "how": "run",
+          "command": [
+            "C:\\Users\\sam\\tools\\yt-dlp.exe",
+            "-U"
+          ],
+          "text": null
+        },
+        {
+          "verb": "remove",
+          "how": "move_aside",
+          "command": [],
+          "text": "move C:\\Users\\sam\\tools\\yt-dlp.exe to muster's restore folder"
+        }
+      ]
+    },
+    {
+      "id": "windows:script:notes:C:\\Users\\sam\\.local\\bin\\notes.cmd",
+      "kind": "script",
+      "name": "notes",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\.local\\bin\\notes.cmd",
+        "real": "C:\\Users\\sam\\.local\\bin\\notes.cmd",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 46,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "user"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "your own script"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\.local\\bin\\notes.cmd",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "windows:leftover:agy.exe.1796284242656119300.old:C:\\Users\\sam\\AppData\\Local\\agy\\bin\\agy.exe.1796284242656119300.old",
+      "kind": "leftover",
+      "name": "agy.exe.1796284242656119300.old",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\AppData\\Local\\agy\\bin\\agy.exe.1796284242656119300.old",
+        "real": "C:\\Users\\sam\\AppData\\Local\\agy\\bin\\agy.exe.1796284242656119300.old",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 249000000,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "agy",
+        "name": "Antigravity"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "left behind by an update of Antigravity"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\AppData\\Local\\agy\\bin\\agy.exe.1796284242656119300.old",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "owner",
+          "value": "Antigravity",
+          "source": "its name fits a leftover pattern of that item"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "windows:leftover:claude.exe.old.1796263646097.11992:C:\\Users\\sam\\.local\\bin\\claude.exe.old.1796263646097.11992",
+      "kind": "leftover",
+      "name": "claude.exe.old.1796263646097.11992",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\.local\\bin\\claude.exe.old.1796263646097.11992",
+        "real": "C:\\Users\\sam\\.local\\bin\\claude.exe.old.1796263646097.11992",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 419112096,
+        "modified": "2026-12-01T04:40:00Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "manager",
+        "id": "claude",
+        "name": "Claude Code"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "left behind by an update of Claude Code"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\.local\\bin\\claude.exe.old.1796263646097.11992",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "owner",
+          "value": "Claude Code",
+          "source": "its name fits a leftover pattern of that item"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "windows:unknown:birdtool:C:\\Users\\sam\\.local\\bin\\birdtool.exe",
+      "kind": "unknown",
+      "name": "birdtool",
+      "catalog": null,
+      "likely": [],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\.local\\bin\\birdtool.exe",
+        "real": "C:\\Users\\sam\\.local\\bin\\birdtool.exe",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 16937472,
+        "modified": "2026-05-13T00:00:00Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "unknown"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "muster does not know this program and has not run it"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\.local\\bin\\birdtool.exe",
+          "source": "a folder on PATH"
+        }
+      ],
+      "actions": []
+    },
+    {
+      "id": "windows:unknown:kubectl:C:\\Users\\sam\\.local\\bin\\kubectl.exe",
+      "kind": "unknown",
+      "name": "kubectl",
+      "catalog": null,
+      "likely": [
+        "kubectl"
+      ],
+      "system": {
+        "kind": "windows",
+        "wsl": null
+      },
+      "paths": {
+        "found": "C:\\Users\\sam\\.local\\bin\\kubectl.exe",
+        "real": "C:\\Users\\sam\\.local\\bin\\kubectl.exe",
+        "also": [],
+        "shadowed_by": null
+      },
+      "file": {
+        "size": 64,
+        "modified": "2026-09-21T14:13:20Z"
+      },
+      "install": {
+        "kind": "unknown",
+        "package": null,
+        "prefix": null
+      },
+      "owner": {
+        "type": "unknown"
+      },
+      "installed": {
+        "state": "none",
+        "version": null,
+        "reason": null
+      },
+      "latest": {
+        "state": "none",
+        "version": null,
+        "channel": null,
+        "source": null,
+        "reason": null
+      },
+      "status": {
+        "word": "no version",
+        "reason": "muster does not know this program and has not run it; likely kubectl, not confirmed"
+      },
+      "evidence": [
+        {
+          "fact": "found",
+          "value": "C:\\Users\\sam\\.local\\bin\\kubectl.exe",
+          "source": "a folder on PATH"
+        },
+        {
+          "fact": "would confirm kubectl",
+          "value": "the text \"k8s.io/kubectl\" is inside the file",
+          "source": "the catalog"
+        }
+      ],
+      "actions": []
+    }
+  ],
+  "notes": [
+    {
+      "code": "path-missing",
+      "text": "1 folder on PATH does not exist: C:\\Users\\sam\\AppData\\Local\\Programs\\gone\\bin"
+    },
+    {
+      "code": "path-duplicate",
+      "text": "1 folder is on PATH more than once: C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps"
+    },
+    {
+      "code": "system-folders",
+      "text": "2 system folders with 4 programs are counted and not listed."
+    }
+  ],
+  "summary": {
+    "items": 23,
+    "current": 2,
+    "update_available": 6,
+    "not_checked": 0,
+    "cannot_tell": 1,
+    "broken": 0,
+    "no_version": 14,
+    "all_current": false
+  }
+}

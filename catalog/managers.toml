@@ -1,0 +1,130 @@
+# Managers: other things that install programs. A file in one of these folders
+# is listed as "managed by" that manager and muster offers no action for it.
+#
+# In a pattern, "~" is the home folder, "*" stands for one folder name and a
+# last part of "**" stands for anything below.
+
+format = 1
+
+# Folders owned by the operating system. Their programs are counted, not listed.
+[system_folders]
+windows = ["{systemroot}", "{systemroot}/**"]
+linux = [
+  "/bin", "/sbin", "/usr/bin", "/usr/sbin",
+  "/usr/games", "/usr/local/games", "/usr/lib/wsl/lib",
+]
+
+[[manager]]
+id = "npm"
+name = "npm"
+folders.windows = ["{appdata}/npm"]
+folders.linux = ["~/.npm-global/bin", "~/.npm-packages/bin"]
+
+[[manager]]
+id = "nodejs"
+name = "the Node.js installer"
+folders.windows = ["{programfiles}/nodejs"]
+
+[[manager]]
+id = "nvm"
+name = "nvm"
+folders.linux = ["~/.nvm/versions/node/*/bin"]
+folders.windows = ["{appdata}/nvm", "{appdata}/nvm/*"]
+
+[[manager]]
+id = "winget"
+name = "winget"
+folders.windows = ["{localappdata}/Microsoft/WinGet/Links", "{localappdata}/Microsoft/WinGet/Packages/**"]
+
+[[manager]]
+id = "windows-apps"
+name = "Windows app aliases"
+folders.windows = ["{localappdata}/Microsoft/WindowsApps"]
+
+[[manager]]
+id = "user-installer"
+name = "a per-user installer"
+folders.windows = ["{localappdata}/Programs/**"]
+
+[[manager]]
+id = "powertoys"
+name = "PowerToys"
+folders.windows = ["{localappdata}/PowerToys", "{localappdata}/PowerToys/**"]
+
+[[manager]]
+id = "android-sdk"
+name = "the Android SDK"
+folders.windows = ["{localappdata}/Android/Sdk/**"]
+folders.linux = ["~/Android/Sdk/**"]
+
+[[manager]]
+id = "proto"
+name = "proto"
+folders.windows = ["~/.proto/shims", "~/.proto/bin"]
+folders.linux = ["~/.proto/shims", "~/.proto/bin"]
+
+[[manager]]
+id = "scoop"
+name = "scoop"
+folders.windows = ["~/scoop/shims", "{programdata}/scoop/shims"]
+
+[[manager]]
+id = "chocolatey"
+name = "chocolatey"
+folders.windows = ["{programdata}/chocolatey/bin"]
+
+[[manager]]
+id = "mise"
+name = "mise"
+folders.windows = ["{localappdata}/mise/shims"]
+folders.linux = ["~/.local/share/mise/shims"]
+
+[[manager]]
+id = "cargo"
+name = "cargo"
+folders.windows = ["~/.cargo/bin"]
+folders.linux = ["~/.cargo/bin"]
+
+[[manager]]
+id = "go"
+name = "go install"
+folders.windows = ["~/go/bin"]
+folders.linux = ["~/go/bin"]
+
+[[manager]]
+id = "pipx"
+name = "pipx"
+link_into.linux = ["~/.local/share/pipx/venvs/**", "~/.local/pipx/venvs/**"]
+folders.windows = ["~/pipx/bin"]
+
+[[manager]]
+id = "uv-tools"
+name = "uv tool"
+link_into.linux = ["~/.local/share/uv/tools/**"]
+
+[[manager]]
+id = "bun"
+name = "bun"
+folders.windows = ["~/.bun/bin"]
+folders.linux = ["~/.bun/bin"]
+
+[[manager]]
+id = "snap"
+name = "snap"
+folders.linux = ["/snap/bin"]
+
+[[manager]]
+id = "sdkman"
+name = "SDKMAN"
+folders.linux = ["~/.sdkman/candidates/*/current/bin", "~/.sdkman/candidates/*/*/bin"]
+
+[[manager]]
+id = "dotnet-tools"
+name = "dotnet tool"
+folders.windows = ["~/.dotnet/tools"]
+folders.linux = ["~/.dotnet/tools"]
+
+[[manager]]
+id = "homebrew"
+name = "Homebrew"
+folders.linux = ["/home/linuxbrew/.linuxbrew/bin", "/home/linuxbrew/.linuxbrew/sbin"]

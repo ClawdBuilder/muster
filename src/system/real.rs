@@ -1,0 +1,262 @@
+//! The real machine.
+//!
+//! Programs are started directly, never through a shell, with standard input
+//! closed. Web requests use the operating system's certificate store and
+//! proxy settings.
+
+use std::fs;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use super::{FileInfo, FileKind, ProcessInfo, RunOutput, RunRequest, System, WebAnswer, WebError};
+use crate::platform::SystemKind;
+
+/// The most text muster keeps from one web answer.
+const WEB_BODY_CAP: u64 = 256 * 1024;
+
+#[derive(Default)]
+pub struct RealSystem {
+    agent: OnceLock<ureq::Agent>,
+}
+
+impl RealSystem {
+    pub fn new() -> RealSystem {
+        RealSystem::default()
+    }
+
+    fn agent(&self) -> &ureq::Agent {
+        self.agent.get_or_init(|| {
+            let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+            ureq::Agent::config_builder()
+                .tls_config(tls)
+                .http_status_as_error(false)
+                .max_redirects_will_error(false)
+                .user_agent(concat!("muster/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .into()
+        })
+    }
+}
+
+/// Reads a stream to its end, keeping the first `cap` bytes, and reports when
+/// it is done.
+fn collect<R: Read + Send + 'static>(mut stream: R, cap: usize) -> (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>) {
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let (done, finished) = mpsc::channel();
+    let writer = Arc::clone(&kept);
+    thread::spawn(move || {
+        let mut block = [0u8; 8192];
+        loop {
+            match stream.read(&mut block) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    let mut kept = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let room = cap.saturating_sub(kept.len());
+                    kept.extend_from_slice(&block[..count.min(room)]);
+                }
+            }
+        }
+        let _ = done.send(());
+    });
+    (kept, finished)
+}
+
+impl System for RealSystem {
+    fn kind(&self) -> SystemKind {
+        SystemKind::host()
+    }
+
+    fn env(&self, name: &str) -> Option<String> {
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    }
+
+    fn list(&self, folder: &str) -> io::Result<Vec<String>> {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(folder)? {
+            names.push(entry?.file_name().to_string_lossy().into_owned());
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    fn info(&self, path: &str) -> io::Result<FileInfo> {
+        let meta = fs::symlink_metadata(path)?;
+        let file_type = meta.file_type();
+        let kind = if file_type.is_symlink() {
+            FileKind::Link
+        } else if file_type.is_dir() {
+            FileKind::Folder
+        } else if file_type.is_file() {
+            FileKind::File
+        } else {
+            FileKind::Other
+        };
+        let link_target = match kind {
+            FileKind::Link => fs::read_link(path).ok().map(|target| target.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        #[cfg(unix)]
+        let executable = {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode() & 0o111 != 0
+        };
+        #[cfg(not(unix))]
+        let executable = true;
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|since| since.as_secs() as i64);
+        Ok(FileInfo { kind, size: meta.len(), modified, executable, link_target })
+    }
+
+    fn read(&self, path: &str, limit: usize) -> io::Result<Vec<u8>> {
+        let mut content = Vec::new();
+        fs::File::open(path)?.take(limit as u64).read_to_end(&mut content)?;
+        Ok(content)
+    }
+
+    fn read_range(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        let mut file = fs::File::open(path)?;
+        file.seek(SeekFrom::Start(offset))?;
+        let mut content = Vec::with_capacity(len);
+        file.take(len as u64).read_to_end(&mut content)?;
+        Ok(content)
+    }
+
+    fn run(&self, request: &RunRequest) -> io::Result<RunOutput> {
+        let mut child = Command::new(request.program)
+            .args(request.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let (stdout, stdout_done) = collect(child.stdout.take().expect("stdout is piped"), request.output_cap);
+        let (stderr, stderr_done) = collect(child.stderr.take().expect("stderr is piped"), request.output_cap);
+
+        let deadline = Instant::now() + request.time_limit;
+        let mut timed_out = false;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                timed_out = true;
+                let _ = child.kill();
+                break child.wait()?;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        // A program started by the one we ran can keep the streams open after
+        // it ends. Do not wait for that.
+        let grace = Duration::from_millis(if timed_out { 50 } else { 500 });
+        let _ = stdout_done.recv_timeout(grace);
+        let _ = stderr_done.recv_timeout(grace);
+        let take = |kept: &Arc<Mutex<Vec<u8>>>| kept.lock().map(|kept| kept.clone()).unwrap_or_default();
+        Ok(RunOutput { code: status.code(), stdout: take(&stdout), stderr: take(&stderr), timed_out })
+    }
+
+    fn run_attached(&self, program: &str, args: &[String]) -> io::Result<Option<i32>> {
+        Ok(Command::new(program).args(args).status()?.code())
+    }
+
+    fn web_get(&self, url: &str, time_limit: Duration, follow: bool) -> Result<WebAnswer, WebError> {
+        let result = self
+            .agent()
+            .get(url)
+            .config()
+            .timeout_global(Some(time_limit))
+            .max_redirects(if follow { 5 } else { 0 })
+            .build()
+            .call();
+        let mut response = match result {
+            Ok(response) => response,
+            Err(error) => return Err(web_error(error)),
+        };
+        let status = response.status().as_u16();
+        let location = response.headers().get("location").and_then(|value| value.to_str().ok()).map(str::to_string);
+        let body = response.body_mut().with_config().limit(WEB_BODY_CAP).read_to_string().map_err(web_error)?;
+        Ok(WebAnswer { status, body, location })
+    }
+
+    fn processes(&self) -> Vec<ProcessInfo> {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+        let Ok(mut system) = sysinfo::System::new() else {
+            return Vec::new();
+        };
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::Always).with_cmd(UpdateKind::Always),
+        );
+        system
+            .processes()
+            .iter()
+            .map(|(pid, process)| ProcessInfo {
+                pid: pid.as_u32(),
+                exe: process.exe().map(|exe| exe.to_string_lossy().into_owned()),
+                command_line: process.cmd().iter().map(|part| part.to_string_lossy().into_owned()).collect(),
+            })
+            .collect()
+    }
+
+    fn now(&self) -> i64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64)
+    }
+
+    fn create_folder(&self, path: &str) -> io::Result<()> {
+        fs::create_dir_all(path)
+    }
+
+    fn move_file(&self, from: &str, to: &str) -> io::Result<()> {
+        if fs::rename(from, to).is_ok() {
+            return Ok(());
+        }
+        // Another drive: copy, then remove the original.
+        fs::copy(from, to)?;
+        fs::remove_file(from)
+    }
+
+    fn write(&self, path: &str, content: &[u8]) -> io::Result<()> {
+        fs::write(path, content)
+    }
+
+    fn append(&self, path: &str, content: &[u8]) -> io::Result<()> {
+        fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(content)
+    }
+
+    fn remove_file(&self, path: &str) -> io::Result<()> {
+        fs::remove_file(path)
+    }
+
+    fn remove_empty_folder(&self, path: &str) -> io::Result<()> {
+        fs::remove_dir(path)
+    }
+
+    fn can_write(&self, folder: &str) -> bool {
+        let probe = std::path::Path::new(folder).join(format!(".muster-write-check-{}", std::process::id()));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+            Ok(_) => {
+                let _ = fs::remove_file(&probe);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+fn web_error(error: ureq::Error) -> WebError {
+    match error {
+        ureq::Error::Timeout(_) => WebError::TimedOut,
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => WebError::Offline(error.to_string()),
+        ureq::Error::Io(inner) => match inner.kind() {
+            io::ErrorKind::TimedOut => WebError::TimedOut,
+            _ => WebError::Offline(inner.to_string()),
+        },
+        other => WebError::Other(other.to_string()),
+    }
+}

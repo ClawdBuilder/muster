@@ -1,0 +1,42 @@
+[package]
+name = "muster"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Shows what is installed on a machine, what has an update, and lets you update or remove it."
+readme = "README.md"
+license = "MIT"
+repository = "https://github.com/ClawdBuilder/muster"
+publish = false
+
+[lib]
+name = "muster"
+path = "src/lib.rs"
+
+[[bin]]
+name = "muster"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+crossterm = "0.29"
+memchr = "2.8"
+ratatui = "0.30"
+regex-lite = "0.1"
+semver = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+toml = "1.2"
+unicode-width = "0.2"
+ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier", "win-system-proxy"] }
+
+[dev-dependencies]
+tempfile = "3.27"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# My own wrapper around pi.
+exec /home/sam/.nvm/versions/node/v26.1.0/bin/pi "$@"

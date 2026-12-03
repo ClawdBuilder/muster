@@ -1,0 +1,76 @@
+# A made-up Linux system inside WSL, modelled on the kinds of install muster
+# must read. Every name here is a public program or invented.
+
+kind = "linux"
+now = 1796292000
+read_only = ["/usr", "/bin"]
+
+[env]
+HOME = "/home/sam"
+WSL_DISTRO_NAME = "Ubuntu-24.04"
+# ~/.local/bin is listed twice and ~/gone/bin does not exist. WSL adds the
+# Windows folders at the end.
+PATH = "/home/sam/.local/bin:/home/sam/bin:/home/sam/.local/bin:/home/sam/.cargo/bin:/home/sam/.nvm/versions/node/v26.1.0/bin:/home/sam/gone/bin:/usr/local/bin:/usr/bin:/bin:/mnt/c/Windows/System32:/mnt/c/Program Files/nodejs:/mnt/c/Users/sam/AppData/Roaming/npm:/mnt/c/Users/sam/.pi/agent/bin"
+
+# claude: a link into its versions folder. The version is in the link's target.
+[[entry]]
+path = "/home/sam/.local/bin/claude"
+link = "/home/sam/.local/share/claude/versions/2.1.334"
+
+[[entry]]
+path = "/home/sam/.local/share/claude/versions/2.1.334"
+size = 240000000
+
+[[entry]]
+path = "/home/sam/.local/bin/agy"
+size = 285426664
+
+[[entry]]
+path = "/home/sam/.local/bin/agy.1796228513240919936.old"
+size = 281662176
+modified = 1796228513
+
+# Another name for gh, written as a link beside it.
+[[entry]]
+path = "/home/sam/.local/bin/ghx"
+link = "gh"
+
+# A link that leads outside the home folder.
+[[entry]]
+path = "/home/sam/.local/bin/fd"
+link = "/usr/bin/fdfind"
+
+# A link whose target is gone.
+[[entry]]
+path = "/home/sam/.local/bin/stale"
+link = "/home/sam/old/tool"
+
+[[entry]]
+path = "/home/sam/.local/bin/notes.txt"
+executable = false
+
+[[entry]]
+path = "/home/sam/.local/bin/mytool"
+size = 6275136
+modified = 1795000000
+
+# npm global packages under nvm: each command is a link into its package.
+[[entry]]
+path = "/home/sam/.nvm/versions/node/v26.1.0/bin/npm"
+link = "../lib/node_modules/npm/bin/npm-cli.js"
+
+[[entry]]
+path = "/home/sam/.nvm/versions/node/v26.1.0/bin/pi"
+link = "../lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
+
+[[entry]]
+path = "/home/sam/.nvm/versions/node/v26.1.0/bin/opencode"
+link = "../lib/node_modules/@opencode/cli/bin/opencode"
+
+[[entry]]
+path = "/home/sam/.nvm/versions/node/v26.1.0/bin/dsh"
+link = "../lib/node_modules/@deepseek-ai/dsh/lib/bin.js"
+
+[[entry]]
+path = "/home/sam/.nvm/versions/node/v26.1.0/bin/prettier"
+link = "../lib/node_modules/prettier/bin/prettier.cjs"

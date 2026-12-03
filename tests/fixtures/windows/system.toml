@@ -1,0 +1,46 @@
+# A made-up Windows machine, modelled on the kinds of install muster must read.
+# Every name here is a public program or invented.
+
+kind = "windows"
+now = 1796292000
+read_only = ['C:\Program Files', 'C:\Windows']
+
+[env]
+USERPROFILE = 'C:\Users\sam'
+APPDATA = 'C:\Users\sam\AppData\Roaming'
+LOCALAPPDATA = 'C:\Users\sam\AppData\Local'
+ProgramFiles = 'C:\Program Files'
+"ProgramFiles(x86)" = 'C:\Program Files (x86)'
+ProgramData = 'C:\ProgramData'
+SystemRoot = 'C:\Windows'
+# One folder is missing (gone\bin), one is listed twice (WindowsApps), and one
+# is written with ".." in it.
+Path = 'C:\Windows\system32;C:\Windows;C:\Program Files\nodejs\;C:\Program Files\Git\..\GitHub CLI\;C:\Users\sam\AppData\Local\agy\bin;C:\Users\sam\AppData\Local\hermes\bin;C:\Users\sam\.pi\agent\bin;C:\Users\sam\AppData\Local\Microsoft\WindowsApps;C:\Users\sam\AppData\Local\Programs\gone\bin;C:\Users\sam\.local\bin;C:\Users\sam\AppData\Local\Microsoft\WindowsApps;C:\Users\sam\AppData\Roaming\npm;C:\Users\sam\tools'
+
+# Sizes of the real programs these files stand in for.
+[[entry]]
+path = 'C:\Users\sam\.local\bin\claude.exe'
+size = 422021280
+modified = 1796200000
+
+[[entry]]
+path = 'C:\Users\sam\.local\bin\claude.exe.old.1796263646097.11992'
+size = 419112096
+modified = 1796100000
+
+[[entry]]
+path = 'C:\Users\sam\AppData\Local\agy\bin\agy.exe'
+size = 250000000
+
+[[entry]]
+path = 'C:\Users\sam\AppData\Local\agy\bin\agy.exe.1796284242656119300.old'
+size = 249000000
+
+[[entry]]
+path = 'C:\Users\sam\.local\bin\birdtool.exe'
+size = 16937472
+modified = 1778630400
+
+[[process]]
+pid = 4242
+exe = 'C:\Users\sam\.local\bin\claude.exe'

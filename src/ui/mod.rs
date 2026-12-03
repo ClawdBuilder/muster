@@ -1,0 +1,561 @@
+//! The screen: its state, its keys, and the loop that draws it.
+//!
+//! The state ([`Screen`]) and the work behind the keys ([`Session`]) do not
+//! touch the terminal, so the tests drive them with a made-up machine. Only
+//! [`run`] reads keys and draws.
+
+pub mod theme;
+pub mod view;
+
+use std::io::{self, Write};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use ratatui::DefaultTerminal;
+use ratatui::crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+use crate::actions::{self, Plan};
+use crate::catalog::Catalog;
+use crate::checks::{self, Event, Options};
+use crate::latest;
+use crate::model::{How, Item, Kind, Note, Summary, SystemRef, Verb};
+use crate::output::table;
+use crate::platform::Dirs;
+use crate::probe::{self, Probe, version};
+use crate::system::System;
+use crate::wsl::{self, WslRows};
+use theme::Theme;
+
+/// The heading of the rows that something else manages.
+pub const MANAGED: &str = "Managed by something else";
+
+/// What the loading thread reports.
+pub enum Msg {
+    /// The scan is done: the rows, with their slow readings still to come.
+    Scan { catalog: Arc<Catalog>, system: SystemRef, items: Vec<Item>, notes: Vec<Note>, readings: usize },
+    /// One installed or latest version arrived.
+    Reading(Event),
+    /// The rows of the WSL system arrived.
+    Wsl(WslRows),
+    /// Every reading has arrived or run out of time.
+    Closed,
+}
+
+/// One line of the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Line {
+    Heading {
+        title: String,
+        count: usize,
+    },
+    /// A row: the position of its item.
+    Row(usize),
+    Gap,
+}
+
+/// What is drawn over the list.
+#[derive(Clone, Debug, Default)]
+pub enum Overlay {
+    #[default]
+    None,
+    /// The exact command, waiting for yes or no.
+    Confirm(Box<Plan>),
+    /// Text that any key closes.
+    Notice {
+        title: String,
+        text: String,
+    },
+    Help,
+}
+
+/// What a key asks of the loop.
+#[derive(Clone, Debug)]
+pub enum Request {
+    Quit,
+    Refresh,
+    /// Work out the action for the selected row and show it.
+    Plan(Verb),
+    /// The user said yes to this plan.
+    Run(Box<Plan>),
+}
+
+/// Everything the screen shows.
+#[derive(Clone, Debug)]
+pub struct Screen {
+    pub system: Option<SystemRef>,
+    pub items: Vec<Item>,
+    pub notes: Vec<Note>,
+    /// The scan has not reported yet.
+    pub scanning: bool,
+    /// Slow readings still to come.
+    pub readings: usize,
+    pub wsl_pending: bool,
+    pub offline: bool,
+    pub filter: String,
+    /// The filter is being typed.
+    pub typing: bool,
+    /// List the rows that something else manages one by one.
+    pub show_managed: bool,
+    /// The detail of the selected row fills the screen.
+    pub expanded: bool,
+    pub overlay: Overlay,
+    /// One line for the user, shown until the next key.
+    pub message: Option<String>,
+    /// The id of the selected row, and its place when that row is gone.
+    selected: Option<String>,
+    fallback: usize,
+    /// The first list line in sight. The view keeps the selection in sight.
+    pub top: usize,
+    /// How far a page key moves. Set by the view.
+    pub page: usize,
+    /// The first line of the expanded detail in sight.
+    pub detail_top: usize,
+}
+
+impl Screen {
+    pub fn new(offline: bool, with_wsl: bool) -> Screen {
+        Screen {
+            system: None,
+            items: Vec::new(),
+            notes: Vec::new(),
+            scanning: true,
+            readings: 0,
+            wsl_pending: with_wsl,
+            offline,
+            filter: String::new(),
+            typing: false,
+            show_managed: false,
+            expanded: false,
+            overlay: Overlay::None,
+            message: None,
+            selected: None,
+            fallback: 0,
+            top: 0,
+            page: 10,
+            detail_top: 0,
+        }
+    }
+
+    /// True when every word of the filter is somewhere in the row.
+    fn matches(&self, item: &Item) -> bool {
+        let wanted = self.filter.trim().to_lowercase();
+        if wanted.is_empty() {
+            return true;
+        }
+        let row = format!(
+            "{} {} {} {} {} {}",
+            item.name,
+            item.status.word.as_str(),
+            item.owner.label(),
+            item.system.label(),
+            item.paths.found,
+            item.kind.as_str()
+        )
+        .to_lowercase();
+        wanted.split_whitespace().all(|word| row.contains(word))
+    }
+
+    /// The rows of one kind, or with no kind the rows something else manages.
+    fn group(&self, kind: Option<Kind>) -> Vec<usize> {
+        let mut rows: Vec<usize> = (0..self.items.len())
+            .filter(|&index| {
+                let item = &self.items[index];
+                let here = match kind {
+                    Some(kind) => item.kind == kind && !table::is_managed(item),
+                    None => table::is_managed(item),
+                };
+                here && self.matches(item)
+            })
+            .collect();
+        rows.sort_by_cached_key(|&index| {
+            let item = &self.items[index];
+            (item.name.to_lowercase(), item.system.label(), item.paths.found.clone())
+        });
+        rows
+    }
+
+    /// True when the managed rows are listed one by one: asked for, or a
+    /// filter is looking for them.
+    pub fn managed_listed(&self) -> bool {
+        self.show_managed || !self.filter.trim().is_empty()
+    }
+
+    /// The list from top to bottom: a heading for each group that has rows.
+    pub fn lines(&self) -> Vec<Line> {
+        let mut lines = Vec::new();
+        let kinds = Kind::ALL.iter().map(|kind| (kind.heading().to_string(), self.group(Some(*kind)), true));
+        let managed = std::iter::once((MANAGED.to_string(), self.group(None), self.managed_listed()));
+        for (title, rows, listed) in kinds.chain(managed) {
+            if rows.is_empty() {
+                continue;
+            }
+            if !lines.is_empty() {
+                lines.push(Line::Gap);
+            }
+            lines.push(Line::Heading { title, count: rows.len() });
+            if listed {
+                lines.extend(rows.into_iter().map(Line::Row));
+            }
+        }
+        lines
+    }
+
+    /// The items of the rows that can be selected, in the order shown.
+    pub fn visible(&self) -> Vec<usize> {
+        self.lines()
+            .into_iter()
+            .filter_map(|line| if let Line::Row(index) = line { Some(index) } else { None })
+            .collect()
+    }
+
+    /// The place of the selected row among the visible ones.
+    pub fn position(&self) -> Option<usize> {
+        let visible = self.visible();
+        if visible.is_empty() {
+            return None;
+        }
+        let by_id = self.selected.as_ref().and_then(|id| visible.iter().position(|&index| &self.items[index].id == id));
+        Some(by_id.unwrap_or(self.fallback.min(visible.len() - 1)))
+    }
+
+    pub fn selected(&self) -> Option<&Item> {
+        let visible = self.visible();
+        self.position().and_then(|position| visible.get(position)).map(|&index| &self.items[index])
+    }
+
+    /// Selects the row at this place, or the nearest one.
+    pub fn select(&mut self, position: usize) {
+        let visible = self.visible();
+        let Some(last) = visible.len().checked_sub(1) else { return };
+        let position = position.min(last);
+        self.selected = Some(self.items[visible[position]].id.clone());
+        self.fallback = position;
+        self.detail_top = 0;
+    }
+
+    /// Selects the row with this id, when it is in sight.
+    pub fn select_id(&mut self, id: &str) -> bool {
+        let visible = self.visible();
+        match visible.iter().position(|&index| self.items[index].id == id) {
+            Some(position) => {
+                self.select(position);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn step(&mut self, by: isize) {
+        if let Some(position) = self.position() {
+            self.select(position.saturating_add_signed(by));
+        }
+    }
+
+    /// The counts for the summary line.
+    pub fn summary(&self) -> Summary {
+        Summary::of(&self.items)
+    }
+
+    /// What is still being read, when something is.
+    pub fn loading(&self) -> Option<String> {
+        if self.scanning {
+            Some("reading the folders on PATH".to_string())
+        } else if self.readings > 0 {
+            let noun = if self.readings == 1 { "version" } else { "versions" };
+            Some(format!("{} {noun} still to come", self.readings))
+        } else if self.wsl_pending {
+            Some("reading WSL".to_string())
+        } else {
+            None
+        }
+    }
+
+    /// Takes in a report from the loading thread.
+    pub fn absorb(&mut self, msg: Msg) {
+        match msg {
+            Msg::Scan { system, items, notes, readings, .. } => {
+                self.system = Some(system);
+                self.items = items;
+                self.notes = notes;
+                self.readings = readings;
+                self.scanning = false;
+            }
+            Msg::Reading(event) => {
+                checks::apply(&mut self.items, event);
+                self.readings = self.readings.saturating_sub(1);
+            }
+            Msg::Closed => {
+                checks::close(&mut self.items);
+                self.readings = 0;
+            }
+            Msg::Wsl(rows) => {
+                self.items.extend(rows.items);
+                self.notes.extend(rows.notes);
+                self.wsl_pending = false;
+            }
+        }
+    }
+
+    /// Puts the row as read after an action in place of the row before it,
+    /// or takes the row out when it is gone.
+    pub fn replace(&mut self, id: &str, after: Option<Item>) {
+        let Some(position) = self.items.iter().position(|item| item.id == id) else { return };
+        match after {
+            Some(item) => {
+                self.selected = Some(item.id.clone());
+                self.items[position] = item;
+            }
+            None => {
+                self.items.remove(position);
+            }
+        }
+    }
+
+    /// Acts on one key. Returns what the loop has to do, when the key asks
+    /// for more than a change of the screen.
+    pub fn on_key(&mut self, key: KeyEvent) -> Option<Request> {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            return Some(Request::Quit);
+        }
+        self.message = None;
+        match std::mem::take(&mut self.overlay) {
+            Overlay::Confirm(plan) => {
+                return match key.code {
+                    KeyCode::Char('y' | 'Y') => Some(Request::Run(plan)),
+                    KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => {
+                        self.message = Some("Nothing was changed.".to_string());
+                        None
+                    }
+                    _ => {
+                        self.overlay = Overlay::Confirm(plan);
+                        None
+                    }
+                };
+            }
+            // Any key closes these.
+            Overlay::Notice { .. } | Overlay::Help => return None,
+            Overlay::None => {}
+        }
+        if self.typing {
+            match key.code {
+                KeyCode::Enter => self.typing = false,
+                KeyCode::Esc => {
+                    self.typing = false;
+                    self.filter.clear();
+                }
+                KeyCode::Backspace => {
+                    self.filter.pop();
+                }
+                KeyCode::Char(letter) => self.filter.push(letter),
+                _ => {}
+            }
+            return None;
+        }
+        let page = self.page.max(1) as isize;
+        match key.code {
+            KeyCode::Char('q') => return Some(Request::Quit),
+            KeyCode::Esc if self.expanded => self.expanded = false,
+            KeyCode::Esc => self.filter.clear(),
+            KeyCode::Up | KeyCode::Char('k') if self.expanded => self.detail_top = self.detail_top.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') if self.expanded => self.detail_top += 1,
+            KeyCode::Up | KeyCode::Char('k') => self.step(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.step(1),
+            KeyCode::PageUp => self.step(-page),
+            KeyCode::PageDown => self.step(page),
+            KeyCode::Home | KeyCode::Char('g') => self.select(0),
+            KeyCode::End | KeyCode::Char('G') => self.select(usize::MAX),
+            KeyCode::Char('/') => {
+                self.expanded = false;
+                self.typing = true;
+            }
+            KeyCode::Enter => {
+                self.expanded = !self.expanded && self.selected().is_some();
+                self.detail_top = 0;
+            }
+            KeyCode::Char('u') => return Some(Request::Plan(Verb::Update)),
+            KeyCode::Char('x') | KeyCode::Delete => return Some(Request::Plan(Verb::Remove)),
+            KeyCode::Char('r') => return Some(Request::Refresh),
+            KeyCode::Char('m') => self.show_managed = !self.show_managed,
+            KeyCode::Char('n') => {
+                let text = if self.notes.is_empty() {
+                    "There are no notes.".to_string()
+                } else {
+                    self.notes.iter().map(|note| note.text.clone()).collect::<Vec<_>>().join("\n\n")
+                };
+                self.overlay = Overlay::Notice { title: "Notes".to_string(), text };
+            }
+            KeyCode::Char('?') => self.overlay = Overlay::Help,
+            _ => {}
+        }
+        None
+    }
+}
+
+/// The work behind the keys: loading, planning an action and carrying it out.
+pub struct Session {
+    pub sys: Arc<dyn System>,
+    pub options: Options,
+    pub with_wsl: bool,
+    /// The catalog of the last scan.
+    pub catalog: Arc<Catalog>,
+}
+
+impl Session {
+    pub fn new(sys: Arc<dyn System>, offline: bool, with_wsl: bool) -> Session {
+        Session { sys, options: Options { offline }, with_wsl, catalog: Arc::new(Catalog::default()) }
+    }
+
+    /// Starts reading the machine on its own thread. The rows arrive first,
+    /// then each slow reading as it is done.
+    pub fn load(&self) -> Receiver<Msg> {
+        let (sender, receiver) = mpsc::channel();
+        let (sys, options, with_wsl) = (Arc::clone(&self.sys), self.options, self.with_wsl);
+        thread::spawn(move || {
+            let dirs = Dirs::read(sys.as_ref());
+            let catalog = Arc::new(Catalog::load(sys.as_ref(), &dirs));
+            let probe = probe::probe(sys.as_ref(), &catalog, &dirs);
+            let events = checks::start(Arc::clone(&sys), Arc::clone(&catalog), &probe, options);
+            let readings = probe.version_jobs.len() + probe.latest_jobs.len();
+            let Probe { system, items, mut notes, .. } = probe;
+            notes.extend(checks::catalog_notes(&catalog));
+            if sender.send(Msg::Scan { catalog, system, items, notes, readings }).is_err() {
+                return;
+            }
+            if with_wsl {
+                let (sys, sender) = (Arc::clone(&sys), sender.clone());
+                thread::spawn(move || {
+                    let _ = sender.send(Msg::Wsl(wsl::read(sys.as_ref(), options.offline)));
+                });
+            }
+            // Each reading has its own limit. This one only guards against a
+            // thread that never reports.
+            let deadline = Instant::now() + latest::LIMIT + version::MAX_RUN_LIMIT + Duration::from_secs(5);
+            while let Ok(event) = events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                if sender.send(Msg::Reading(event)).is_err() {
+                    return;
+                }
+            }
+            let _ = sender.send(Msg::Closed);
+        });
+        receiver
+    }
+
+    /// Takes in a report from the loading thread.
+    pub fn absorb(&mut self, screen: &mut Screen, msg: Msg) {
+        if let Msg::Scan { catalog, .. } = &msg {
+            self.catalog = Arc::clone(catalog);
+        }
+        screen.absorb(msg);
+    }
+
+    /// Works out the action for the selected row. Opens the confirmation
+    /// with the exact command, or a notice that says why there is nothing to
+    /// confirm. Nothing is changed here.
+    pub fn open_plan(&self, screen: &mut Screen, verb: Verb) {
+        let Some(item) = screen.selected().cloned() else { return };
+        let title = format!("{} {}", if verb == Verb::Update { "Update" } else { "Remove" }, item.name);
+        if item.system.kind != self.sys.kind() {
+            let text = format!(
+                "This row is in {}. From here it can only be read. Run muster inside that system to {} it.",
+                item.system.label(),
+                verb.as_str()
+            );
+            screen.overlay = Overlay::Notice { title, text };
+            return;
+        }
+        let dirs = Dirs::read(self.sys.as_ref());
+        screen.overlay = match actions::plan(self.sys.as_ref(), &self.catalog, &dirs, &item, verb) {
+            Err(why) => Overlay::Notice { title, text: why },
+            Ok(plan) if plan.blocked.is_some() || plan.action.how == How::Hint => {
+                Overlay::Notice { title, text: actions::describe(&plan) }
+            }
+            Ok(plan) => Overlay::Confirm(Box::new(plan)),
+        };
+    }
+
+    /// Carries out a plan the user said yes to, and puts the row as read
+    /// afterwards into the list. Returns the lines for the user.
+    pub fn carry_out(&self, screen: &mut Screen, plan: &Plan) -> String {
+        let text = match actions::carry_out(Arc::clone(&self.sys), Arc::clone(&self.catalog), plan, self.options) {
+            Ok(outcome) => {
+                screen.replace(&outcome.before.id, outcome.after);
+                outcome.message
+            }
+            Err(error) => error,
+        };
+        screen.message = text.lines().last().map(str::to_string);
+        text
+    }
+}
+
+/// Opens the screen and runs until the user quits.
+pub fn run(sys: Arc<dyn System>, offline: bool, with_wsl: bool) -> Result<(), String> {
+    let theme = Theme::detect(|name| std::env::var(name).ok(), cfg!(windows));
+    let mut session = Session::new(sys, offline, with_wsl);
+    let mut screen = Screen::new(offline, with_wsl);
+    let mut terminal = ratatui::try_init().map_err(|error| format!("the screen could not be opened: {error}"))?;
+    let result = event_loop(&mut terminal, &mut session, &mut screen, &theme);
+    ratatui::restore();
+    result
+}
+
+fn event_loop(
+    terminal: &mut DefaultTerminal,
+    session: &mut Session,
+    screen: &mut Screen,
+    theme: &Theme,
+) -> Result<(), String> {
+    let failed = |error: io::Error| format!("the terminal failed: {error}");
+    let mut inbox = session.load();
+    let mut stale = true;
+    loop {
+        while let Ok(msg) = inbox.try_recv() {
+            session.absorb(screen, msg);
+            stale = true;
+        }
+        if stale {
+            terminal.draw(|frame| view::draw(frame, screen, theme)).map_err(failed)?;
+            stale = false;
+        }
+        if !event::poll(Duration::from_millis(80)).map_err(failed)? {
+            continue;
+        }
+        let request = match event::read().map_err(failed)? {
+            TermEvent::Key(key) if key.kind != KeyEventKind::Release => {
+                stale = true;
+                screen.on_key(key)
+            }
+            TermEvent::Resize(..) => {
+                stale = true;
+                None
+            }
+            _ => None,
+        };
+        match request {
+            None => {}
+            Some(Request::Quit) => return Ok(()),
+            Some(Request::Refresh) => {
+                screen.scanning = true;
+                screen.wsl_pending = session.with_wsl;
+                inbox = session.load();
+            }
+            Some(Request::Plan(verb)) => session.open_plan(screen, verb),
+            Some(Request::Run(plan)) => {
+                // The command runs on the plain terminal, so its own output
+                // and questions are seen as they are.
+                ratatui::restore();
+                println!("{}\n", actions::describe(&plan));
+                let text = session.carry_out(screen, &plan);
+                println!("\n{text}\n");
+                print!("Press Enter to return to muster. ");
+                let _ = io::stdout().flush();
+                let _ = io::stdin().read_line(&mut String::new());
+                *terminal =
+                    ratatui::try_init().map_err(|error| format!("the screen could not be opened again: {error}"))?;
+                terminal.clear().map_err(failed)?;
+            }
+        }
+    }
+}

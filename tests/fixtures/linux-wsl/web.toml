@@ -1,0 +1,34 @@
+# What each address answers. A request that is not listed here fails the test.
+
+[[web]]
+url = "https://downloads.claude.ai/claude-code-releases/latest"
+body = "2.1.334\n"
+
+[[web]]
+url = "https://registry.npmjs.org/-/package/@earendil-works%2fpi-coding-agent/dist-tags"
+body = '{"legacy-node20": "0.74.2", "latest": "1.7.0"}'
+
+# The installed opencode (2.5.0) is newer than the published one.
+[[web]]
+url = "https://registry.npmjs.org/-/package/@opencode%2fcli/dist-tags"
+body = '{"reserved": "0.0.0-reserved", "dev": "0.0.0-dev-1390", "latest": "2.4.4"}'
+
+# The publisher's "latest" is a release candidate. "alpha" is numbered higher
+# and must not be chosen.
+[[web]]
+url = "https://registry.npmjs.org/-/package/@deepseek-ai%2fdsh/dist-tags"
+body = '{"next": "0.2.2-rc.5", "latest": "0.2.2-rc.5", "alpha": "0.2.3-alpha.3"}'
+
+[[web]]
+url = "https://github.com/cli/cli/releases/latest"
+location = "https://github.com/cli/cli/releases/tag/v2.106.0"
+
+# A repository with no release: the page redirects to the list, not to a tag.
+[[web]]
+url = "https://github.com/concourse/concourse/releases/latest"
+location = "https://github.com/concourse/concourse/releases"
+
+# A check that does not finish.
+[[web]]
+url = "https://github.com/astral-sh/uv/releases/latest"
+error = "timeout"

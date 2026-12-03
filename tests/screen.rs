@@ -1,0 +1,533 @@
+//! The screen, drawn into memory and driven by keys, against the made-up
+//! machines.
+
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::fixture;
+use muster::catalog::Catalog;
+use muster::checks::{self, Options};
+use muster::model::{StatusWord, Verb};
+use muster::platform::Dirs;
+use muster::probe;
+use muster::system::fake::FakeSystem;
+use muster::ui::theme::{Depth, Ground, Theme};
+use muster::ui::{Msg, Overlay, Request, Screen, Session, view};
+use muster::wsl::WslRows;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::Color;
+
+const PLAIN: Theme = Theme { depth: Depth::None, ground: Ground::Dark };
+
+/// A screen filled from a made-up machine, as it is once loading has ended.
+fn loaded(name: &str) -> (Arc<FakeSystem>, Session, Screen) {
+    let sys = Arc::new(fixture(name));
+    let mut session = Session::new(sys.clone(), false, false);
+    let mut screen = Screen::new(false, false);
+    let inbox = session.load();
+    while let Ok(msg) = inbox.recv_timeout(Duration::from_secs(60)) {
+        session.absorb(&mut screen, msg);
+    }
+    sys.assert_clean();
+    assert_eq!(screen.loading(), None);
+    (sys, session, screen)
+}
+
+fn drawn(screen: &mut Screen, theme: &Theme, width: u16, height: u16) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("a terminal in memory");
+    terminal.draw(|frame| view::draw(frame, screen, theme)).expect("the screen is drawn");
+    terminal.backend().buffer().clone()
+}
+
+/// The drawn screen as lines of text.
+fn text(screen: &mut Screen, width: u16, height: u16) -> String {
+    let buffer = drawn(screen, &PLAIN, width, height);
+    let mut out = String::new();
+    for y in 0..height {
+        let line: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+fn press(screen: &mut Screen, code: KeyCode) -> Option<Request> {
+    screen.on_key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn type_text(screen: &mut Screen, letters: &str) {
+    for letter in letters.chars() {
+        assert!(press(screen, KeyCode::Char(letter)).is_none());
+    }
+}
+
+fn selected_name(screen: &Screen) -> String {
+    screen.selected().map(|item| item.name.clone()).unwrap_or_default()
+}
+
+/// Narrows the list to one row by typing its name.
+fn find(screen: &mut Screen, name: &str) {
+    press(screen, KeyCode::Esc);
+    press(screen, KeyCode::Char('/'));
+    type_text(screen, name);
+    press(screen, KeyCode::Enter);
+    assert_eq!(screen.visible().len(), 1, "{name:?} names one row");
+}
+
+#[test]
+fn the_list_the_detail_and_the_summary_are_drawn() {
+    let (_, _, mut screen) = loaded("windows");
+    let seen = text(&mut screen, 140, 44);
+    for part in [
+        " muster ",
+        "NAME",
+        "INSTALLED",
+        "LATEST",
+        "STATUS",
+        "Agents (6)",
+        "Programs (",
+        "Your scripts (1)",
+        "Leftovers (2)",
+        "Unknown programs (2)",
+        "Managed by something else (",
+        "m lists them",
+        "1 of ",
+        "q quit",
+        "u update",
+        "3 notes",
+    ] {
+        assert!(seen.contains(part), "{part:?} is not on the screen:\n{seen}");
+    }
+    // One row: its cells in order.
+    let codex = seen.lines().find(|line| line.contains("Codex CLI")).expect("the codex row");
+    let cells: Vec<&str> = codex.split("  ").map(str::trim).filter(|cell| !cell.is_empty()).collect();
+    assert_eq!(cells, ["Codex CLI", "0.166.0", "0.173.0", "update available", "npm"]);
+    // One system only: it is in the header, not in a column.
+    assert!(!seen.contains("SYSTEM"), "{seen}");
+    assert!(seen.lines().next().is_some_and(|line| line.ends_with("windows")), "{seen}");
+    // The first row is selected and its detail is below.
+    assert_eq!(selected_name(&screen), "Antigravity");
+    assert!(seen.contains("> Antigravity"), "{seen}");
+    assert!(seen.contains(r"Path       C:\Users\sam\AppData\Local\agy\bin\agy.exe"), "{seen}");
+    assert!(seen.contains(r"Update     C:\Users\sam\AppData\Local\agy\bin\agy.exe update  (u)"), "{seen}");
+    assert!(seen.contains("Status     cannot tell  no published latest version"), "{seen}");
+    // The summary is the same sentence the table ends with.
+    assert!(seen.contains(&screen.summary().line()), "{seen}");
+    assert!(!seen.contains("All "), "the summary must not overclaim:\n{seen}");
+}
+
+#[test]
+fn keys_move_the_selection() {
+    let (_, _, mut screen) = loaded("windows");
+    press(&mut screen, KeyCode::Down);
+    assert_eq!(selected_name(&screen), "Claude Code");
+    press(&mut screen, KeyCode::Char('j'));
+    assert_eq!(selected_name(&screen), "Codex CLI");
+    let seen = text(&mut screen, 140, 44);
+    assert!(seen.contains("> Codex CLI"), "{seen}");
+    assert!(
+        seen.contains(r#"Update     "C:\Program Files\nodejs\npm.cmd" install -g @openai/codex@latest  (u)"#),
+        "{seen}"
+    );
+    assert!(seen.contains(r"Also       C:\Users\sam\AppData\Roaming\npm\codex.ps1"), "{seen}");
+    press(&mut screen, KeyCode::Up);
+    press(&mut screen, KeyCode::Char('k'));
+    press(&mut screen, KeyCode::Up);
+    assert_eq!(selected_name(&screen), "Antigravity", "the first row is the end");
+    press(&mut screen, KeyCode::End);
+    assert_eq!(screen.position(), Some(screen.visible().len() - 1));
+    assert_eq!(selected_name(&screen), "kubectl");
+    press(&mut screen, KeyCode::PageUp);
+    assert!(screen.position() < Some(screen.visible().len() - 1));
+    press(&mut screen, KeyCode::Home);
+    assert_eq!(screen.position(), Some(0));
+}
+
+#[test]
+fn a_short_window_scrolls_to_keep_the_selection_in_sight() {
+    let (_, _, mut screen) = loaded("windows");
+    press(&mut screen, KeyCode::Char('m'));
+    let seen = text(&mut screen, 100, 14);
+    assert!(seen.contains("> Antigravity") && !seen.contains("kubectl"), "{seen}");
+    press(&mut screen, KeyCode::End);
+    let seen = text(&mut screen, 100, 14);
+    let name = selected_name(&screen);
+    assert!(seen.contains(&format!("> {name}")), "{seen}");
+    assert!(!seen.contains("Antigravity"), "{seen}");
+    press(&mut screen, KeyCode::Home);
+    let seen = text(&mut screen, 100, 14);
+    assert!(
+        seen.contains("Agents (6)") && seen.contains("> Antigravity"),
+        "the heading comes back with the first row:\n{seen}"
+    );
+}
+
+#[test]
+fn the_filter_narrows_the_list() {
+    let (_, _, mut screen) = loaded("windows");
+    press(&mut screen, KeyCode::Char('/'));
+    assert!(screen.typing);
+    type_text(&mut screen, "codex");
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("Filter: codex"), "{seen}");
+    assert!(seen.contains("Codex CLI") && !seen.contains("Droid"), "{seen}");
+    assert_eq!(selected_name(&screen), "Codex CLI");
+    // q is a letter while typing, not quit.
+    assert!(press(&mut screen, KeyCode::Char('q')).is_none());
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("No row matches \"codexq\"."), "{seen}");
+    press(&mut screen, KeyCode::Backspace);
+    press(&mut screen, KeyCode::Enter);
+    assert!(!screen.typing);
+    assert!(text(&mut screen, 120, 40).contains("filter: codex"), "the kept filter is named in the header");
+    // Every word must match: "cod" alone is also in "Claude Code".
+    press(&mut screen, KeyCode::Esc);
+    press(&mut screen, KeyCode::Char('/'));
+    type_text(&mut screen, "cod");
+    assert_eq!(screen.visible().len(), 3);
+    type_text(&mut screen, " npm");
+    assert_eq!(screen.visible().len(), 1);
+    press(&mut screen, KeyCode::Enter);
+    // A status word filters too, and reaches the managed rows.
+    press(&mut screen, KeyCode::Esc);
+    assert_eq!(screen.filter, "");
+    press(&mut screen, KeyCode::Char('/'));
+    type_text(&mut screen, "update available");
+    press(&mut screen, KeyCode::Enter);
+    assert_eq!(screen.visible().len(), 6);
+    press(&mut screen, KeyCode::Esc);
+    press(&mut screen, KeyCode::Char('/'));
+    type_text(&mut screen, "prettier");
+    assert_eq!(selected_name(&screen), "prettier");
+}
+
+#[test]
+fn managed_rows_are_counted_until_asked_for() {
+    let (_, _, mut screen) = loaded("linux-wsl");
+    let before = screen.visible().len();
+    let seen = text(&mut screen, 120, 50);
+    assert!(seen.contains("Managed by something else (8)") && !seen.contains("rustc"), "{seen}");
+    press(&mut screen, KeyCode::Char('m'));
+    assert_eq!(screen.visible().len(), before + 8);
+    let seen = text(&mut screen, 170, 70);
+    assert!(seen.contains("rustc") && !seen.contains("m lists them"), "{seen}");
+    // The Linux rows carry what is special about them.
+    assert!(seen.contains("resolves to the Windows copy; does not start here"), "{seen}");
+    assert!(seen.contains("shadowed: /home/sam/.local/bin/pi comes first on PATH"), "{seen}");
+    assert!(seen.contains("wsl: Ubuntu-24.04"), "{seen}");
+}
+
+#[test]
+fn enter_opens_the_full_detail() {
+    let (_, _, mut screen) = loaded("linux-wsl");
+    find(&mut screen, "claude");
+    press(&mut screen, KeyCode::Enter);
+    assert!(screen.expanded);
+    let seen = text(&mut screen, 120, 30);
+    for part in [
+        " Claude Code ",
+        "agent on wsl: Ubuntu-24.04",
+        "Status     current  channel: latest",
+        "Latest  2.1.334 (latest) from downloads.claude.ai",
+        "Managed by itself (install: single file)",
+        "Path       /home/sam/.local/bin/claude",
+        "Real file  /home/sam/.local/share/claude/versions/2.1.334",
+        "Evidence",
+        "installed version: 2.1.334",
+        "back to the list",
+    ] {
+        assert!(seen.contains(part), "{part:?} is not in the detail:\n{seen}");
+    }
+    assert!(!seen.contains("NAME"), "the list gives way to the detail:\n{seen}");
+    press(&mut screen, KeyCode::Down);
+    assert_eq!(screen.detail_top, 1);
+    press(&mut screen, KeyCode::Esc);
+    assert!(!screen.expanded);
+}
+
+#[test]
+fn an_update_shows_the_exact_command_and_waits_for_yes() {
+    let (sys, session, mut screen) = loaded("windows");
+    find(&mut screen, "codex");
+    assert!(matches!(press(&mut screen, KeyCode::Char('u')), Some(Request::Plan(Verb::Update))));
+    session.open_plan(&mut screen, Verb::Update);
+    assert!(matches!(screen.overlay, Overlay::Confirm(_)));
+    let seen = text(&mut screen, 120, 40);
+    for part in [
+        " Confirm ",
+        "Update Codex CLI 0.166.0",
+        "Command:  npm install -g @openai/codex@latest",
+        r"Program:  C:\Program Files\nodejs\npm.cmd",
+        "Run this command?",
+        "y yes",
+        "n no",
+    ] {
+        assert!(seen.contains(part), "{part:?} is not in the confirmation:\n{seen}");
+    }
+    // In a small window the command and the question are both still in sight.
+    let small = text(&mut screen, 62, 12);
+    assert!(small.contains("npm install -g @openai/codex@latest") && small.contains("Run this command?"), "{small}");
+    assert!(!sys.ran().iter().any(|line| line.contains("install -g")), "nothing runs before yes");
+
+    // Any other key leaves the question open. "n" closes it.
+    assert!(press(&mut screen, KeyCode::Enter).is_none());
+    assert!(matches!(screen.overlay, Overlay::Confirm(_)));
+    assert!(press(&mut screen, KeyCode::Char('n')).is_none());
+    assert!(matches!(screen.overlay, Overlay::None));
+    assert!(text(&mut screen, 120, 40).contains("Nothing was changed."));
+    assert!(!sys.ran().iter().any(|line| line.contains("install -g")));
+
+    // Yes: the loop is handed the plan, runs it, and the row is read again.
+    session.open_plan(&mut screen, Verb::Update);
+    let Some(Request::Run(plan)) = press(&mut screen, KeyCode::Char('y')) else {
+        panic!("yes hands the plan to the loop")
+    };
+    let said = session.carry_out(&mut screen, &plan);
+    assert_eq!(said, "Codex CLI: 0.166.0 to 0.173.0. Now current.");
+    assert!(sys.ran().contains(&r"C:\Program Files\nodejs\npm.cmd install -g @openai/codex@latest".to_string()));
+    let codex = screen.selected().expect("codex is still selected");
+    assert_eq!((codex.installed.version.as_deref(), codex.status.word), (Some("0.173.0"), StatusWord::Current));
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("Codex CLI: 0.166.0 to 0.173.0. Now current."), "{seen}");
+    sys.assert_clean();
+}
+
+#[test]
+fn a_removal_moves_the_file_aside_and_the_row_leaves_the_list() {
+    let (sys, session, mut screen) = loaded("windows");
+    find(&mut screen, "helm");
+    assert!(matches!(press(&mut screen, KeyCode::Char('x')), Some(Request::Plan(Verb::Remove))));
+    session.open_plan(&mut screen, Verb::Remove);
+    let seen = text(&mut screen, 130, 40);
+    assert!(seen.contains(r"File:     C:\Users\sam\tools\helm.exe") && seen.contains("Move it?"), "{seen}");
+    let Some(Request::Run(plan)) = press(&mut screen, KeyCode::Char('y')) else {
+        panic!("yes hands the plan to the loop")
+    };
+    let said = session.carry_out(&mut screen, &plan);
+    assert!(said.contains("muster restore 20261203-100000-helm"), "{said}");
+    assert!(!screen.items.iter().any(|item| item.name == "Helm"));
+    assert_eq!(sys.text_of(r"C:\Users\sam\tools\helm.exe"), None);
+    press(&mut screen, KeyCode::Esc);
+    assert!(!text(&mut screen, 130, 40).contains("Helm "));
+}
+
+#[test]
+fn rows_muster_cannot_act_on_say_why() {
+    let (sys, session, mut screen) = loaded("windows");
+    let ran = sys.ran().len();
+    let notice = |screen: &mut Screen, name: &str, verb: Verb| {
+        find(screen, name);
+        session.open_plan(screen, verb);
+        let Overlay::Notice { title, text } = screen.overlay.clone() else {
+            panic!("{name}: a notice, not a question")
+        };
+        let seen = self::text(screen, 120, 40);
+        assert!(seen.contains("Press any key."), "{seen}");
+        // Any key closes it and nothing was asked.
+        assert!(press(screen, KeyCode::Char('y')).is_none());
+        assert!(matches!(screen.overlay, Overlay::None));
+        (title, text)
+    };
+    let (title, why) = notice(&mut screen, "birdtool", Verb::Remove);
+    assert_eq!(title, "Remove birdtool");
+    assert!(why.contains("does not act on files it has not identified"), "{why}");
+    let (_, why) = notice(&mut screen, "kubectl", Verb::Update);
+    assert!(why.contains("it is not identified"), "{why}");
+    let (_, why) = notice(&mut screen, "prettier", Verb::Remove);
+    assert!(why.contains("managed by npm"), "{why}");
+    // A hint is shown, and there is nothing to confirm.
+    let (_, why) = notice(&mut screen, "helm", Verb::Update);
+    assert!(why.contains("See https://github.com/helm/helm/releases"), "{why}");
+    // Current: nothing to update.
+    let (_, why) = notice(&mut screen, "claude current", Verb::Update);
+    assert!(why.contains("There is nothing to update."), "{why}");
+    assert_eq!(sys.ran().len(), ran, "nothing was run");
+}
+
+#[test]
+fn wsl_rows_are_beside_the_windows_rows_and_are_read_only() {
+    let (_, _, linux) = loaded("linux-wsl");
+    let (_, mut session, mut screen) = loaded("windows");
+    session.absorb(&mut screen, Msg::Wsl(WslRows { items: linux.items.clone(), notes: Vec::new() }));
+    let seen = text(&mut screen, 150, 60);
+    assert!(seen.contains("SYSTEM"), "two systems: the column is shown:\n{seen}");
+    let claude: Vec<&str> =
+        seen.lines().filter(|line| line.contains("Claude Code") && line.contains("2.1.33")).collect();
+    assert_eq!(claude.len(), 2, "{seen}");
+    assert!(claude[0].contains("windows") && claude[1].contains("wsl: Ubuntu-24.04"), "{claude:?}");
+
+    find(&mut screen, "dsh");
+    session.open_plan(&mut screen, Verb::Update);
+    let Overlay::Notice { text: why, .. } = &screen.overlay else { panic!("a notice") };
+    assert_eq!(
+        why,
+        "This row is in wsl: Ubuntu-24.04. From here it can only be read. Run muster inside that system to update it."
+    );
+}
+
+#[test]
+fn the_list_is_shown_at_once_and_filled_in_as_readings_arrive() {
+    let sys = Arc::new(fixture("windows"));
+    let catalog = Arc::new(Catalog::built_in());
+    let dirs = Dirs::read(sys.as_ref());
+    let found = probe::probe(sys.as_ref(), &catalog, &dirs);
+    let mut screen = Screen::new(false, false);
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("Reading the folders on PATH..."), "{seen}");
+    assert!(seen.contains("0 rows so far, reading the folders on PATH..."), "{seen}");
+
+    let readings = found.version_jobs.len() + found.latest_jobs.len();
+    let events = checks::start(sys.clone(), catalog.clone(), &found, Options::default());
+    screen.absorb(Msg::Scan {
+        catalog,
+        system: found.system.clone(),
+        items: found.items.clone(),
+        notes: found.notes.clone(),
+        readings,
+    });
+    // Before any reading: the rows are there, versions read from files are
+    // there, the rest is marked as still to come, and nothing is counted.
+    let seen = text(&mut screen, 120, 40);
+    let codex = seen.lines().find(|line| line.contains("Codex CLI")).expect("codex");
+    assert!(codex.contains("0.166.0") && codex.contains("..."), "{codex}");
+    assert!(seen.contains(&format!("23 rows so far, {readings} versions still to come...")), "{seen}");
+    assert!(!seen.contains("current"), "{seen}");
+
+    for event in events {
+        screen.absorb(Msg::Reading(event));
+    }
+    screen.absorb(Msg::Closed);
+    assert_eq!(screen.loading(), None);
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("23 rows: 2 current, 6 update available, 1 cannot tell, 14 no version."), "{seen}");
+}
+
+#[test]
+fn notes_and_help_open_and_close() {
+    let (_, _, mut screen) = loaded("windows");
+    press(&mut screen, KeyCode::Char('n'));
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains(" Notes ") && seen.contains("1 folder on PATH does not exist"), "{seen}");
+    press(&mut screen, KeyCode::Char('q'));
+    assert!(matches!(screen.overlay, Overlay::None), "a key closes the notes and does not quit");
+    press(&mut screen, KeyCode::Char('?'));
+    let seen = text(&mut screen, 120, 44);
+    assert!(seen.contains(" Help ") && seen.contains("asks before every action"), "{seen}");
+    press(&mut screen, KeyCode::Esc);
+    assert!(matches!(press(&mut screen, KeyCode::Char('q')), Some(Request::Quit)));
+    assert!(matches!(press(&mut screen, KeyCode::Char('r')), Some(Request::Refresh)));
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    press(&mut screen, KeyCode::Char('/'));
+    assert!(matches!(screen.on_key(ctrl_c), Some(Request::Quit)), "ctrl-c quits from anywhere");
+}
+
+fn theme_of(vars: &[(&str, &str)], windows: bool) -> Theme {
+    Theme::detect(|name| vars.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string()), windows)
+}
+
+#[test]
+fn the_theme_is_chosen_from_the_environment() {
+    let full = Theme { depth: Depth::Full, ground: Ground::Dark };
+    assert_eq!(theme_of(&[("COLORTERM", "truecolor"), ("TERM", "xterm-256color")], false), full);
+    assert_eq!(theme_of(&[("WT_SESSION", "1"), ("TERM", "xterm-256color")], false), full);
+    assert_eq!(theme_of(&[], true), full, "the Windows console draws 24-bit colour");
+    assert_eq!(theme_of(&[("TERM", "xterm-256color")], false).depth, Depth::Indexed);
+    assert_eq!(theme_of(&[("TERM", "xterm")], false).depth, Depth::Sixteen);
+    assert_eq!(theme_of(&[], false).depth, Depth::Sixteen);
+    assert_eq!(theme_of(&[("TERM", "dumb")], false).depth, Depth::None);
+    assert_eq!(theme_of(&[("NO_COLOR", "1"), ("COLORTERM", "truecolor")], true).depth, Depth::None);
+    assert_eq!(
+        theme_of(&[("NO_COLOR", ""), ("COLORTERM", "truecolor")], false).depth,
+        Depth::Full,
+        "an empty NO_COLOR is not set"
+    );
+    assert_eq!(theme_of(&[("COLORFGBG", "0;15")], false).ground, Ground::Light);
+    assert_eq!(theme_of(&[("COLORFGBG", "15;0")], false).ground, Ground::Dark);
+    assert_eq!(theme_of(&[("COLORFGBG", "0;15"), ("MUSTER_THEME", "dark")], false).ground, Ground::Dark);
+    assert_eq!(theme_of(&[("MUSTER_THEME", "light")], false).ground, Ground::Light);
+}
+
+#[test]
+fn each_colour_depth_uses_only_its_own_colours() {
+    let (_, session, mut screen) = loaded("windows");
+    press(&mut screen, KeyCode::Down);
+    let mut screens = vec![screen.clone()];
+    let mut asking = screen.clone();
+    find(&mut asking, "codex");
+    session.open_plan(&mut asking, Verb::Update);
+    screens.push(asking);
+
+    for screen in &mut screens {
+        let colours = |screen: &mut Screen, theme: Theme| -> Vec<Color> {
+            drawn(screen, &theme, 120, 40).content.iter().flat_map(|cell| [cell.fg, cell.bg]).collect()
+        };
+        // No colour at all.
+        let none = colours(screen, PLAIN);
+        assert!(none.iter().all(|colour| *colour == Color::Reset), "NO_COLOR must print no colour");
+
+        // 24-bit: the palette of the design reference.
+        let full = colours(screen, Theme { depth: Depth::Full, ground: Ground::Dark });
+        assert!(full.iter().all(|colour| matches!(colour, Color::Rgb(..) | Color::Reset)));
+        for wanted in [
+            Color::Rgb(0x13, 0x13, 0x11),
+            Color::Rgb(0xf0, 0xef, 0xe9),
+            Color::Rgb(0xe6, 0xf4, 0x38),
+            Color::Rgb(0xf2, 0xdc, 0x6d),
+        ] {
+            assert!(full.contains(&wanted), "{wanted:?} is not used");
+        }
+        let light = colours(screen, Theme { depth: Depth::Full, ground: Ground::Light });
+        assert!(light.contains(&Color::Rgb(0xef, 0xef, 0xe9)) && light.contains(&Color::Rgb(0x13, 0x13, 0x11)));
+        assert!(!light.contains(&Color::Rgb(0xf0, 0xef, 0xe9)), "no near-white text on the light background");
+
+        // 256 colours: indexes only.
+        let indexed = colours(screen, Theme { depth: Depth::Indexed, ground: Ground::Dark });
+        assert!(indexed.iter().all(|colour| matches!(colour, Color::Indexed(_) | Color::Reset)));
+        assert!(indexed.iter().any(|colour| matches!(colour, Color::Indexed(_))));
+
+        // 16 colours: the terminal's named colours, and its own background.
+        let sixteen = colours(screen, Theme { depth: Depth::Sixteen, ground: Ground::Dark });
+        assert!(!sixteen.iter().any(|colour| matches!(colour, Color::Rgb(..) | Color::Indexed(_))));
+        assert!(sixteen.contains(&Color::Yellow) && sixteen.contains(&Color::DarkGray));
+    }
+    let sixteen = drawn(&mut screens[0], &Theme { depth: Depth::Sixteen, ground: Ground::Dark }, 120, 40);
+    assert!(sixteen.content.iter().any(|cell| cell.fg == Color::Green), "current is green");
+}
+
+#[test]
+fn every_window_size_is_drawn() {
+    let (_, session, screen) = loaded("windows");
+    let mut screens = vec![screen.clone()];
+    let mut next = screen.clone();
+    press(&mut next, KeyCode::Char('m'));
+    press(&mut next, KeyCode::End);
+    screens.push(next.clone());
+    press(&mut next, KeyCode::Enter);
+    screens.push(next);
+    for key in ['?', 'n', '/'] {
+        let mut next = screen.clone();
+        press(&mut next, KeyCode::Char(key));
+        screens.push(next);
+    }
+    let mut asking = screen.clone();
+    find(&mut asking, "codex");
+    session.open_plan(&mut asking, Verb::Update);
+    screens.push(asking);
+    screens.push(Screen::new(true, true));
+
+    let theme = Theme { depth: Depth::Full, ground: Ground::Dark };
+    for screen in &mut screens {
+        for width in [1, 2, 9, 30, 59, 60, 61, 79, 80, 100, 132, 250] {
+            for height in [1, 2, 5, 11, 12, 13, 15, 16, 17, 24, 40, 70] {
+                drawn(screen, &theme, width, height);
+            }
+        }
+    }
+    let small = text(&mut screens[0], 50, 10);
+    assert!(small.contains("muster needs a window of at least 60 by 12."), "{small}");
+}

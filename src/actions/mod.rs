@@ -1,0 +1,480 @@
+//! Update and remove.
+//!
+//! muster runs an item's own command, or npm for an npm package, and only
+//! after the user has seen the exact command and confirmed it. It never asks
+//! for more rights: a command that needs them is shown and left to the user.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::catalog::{Catalog, Entry, InstallSpec, SpecKind};
+use crate::checks::{self, Options};
+use crate::model::{Action, How, InstallKind, Item, Kind, Owner, StatusWord, Verb};
+use crate::platform::{Dirs, SystemKind};
+use crate::system::{FileKind, RunRequest, System, exists};
+
+pub mod log;
+pub mod restore;
+
+/// What the probe knows about an identified file when it offers actions.
+pub struct Offer<'a> {
+    pub kind: SystemKind,
+    pub entry: &'a Entry,
+    pub spec: &'a InstallSpec,
+    /// The path found on PATH.
+    pub path: &'a str,
+    pub is_link: bool,
+    pub in_home: bool,
+    /// The npm that PATH leads to.
+    pub npm: Option<&'a str>,
+}
+
+/// The actions muster offers for an identified item, each with its exact
+/// command. Nothing is checked or run here.
+pub fn offered(offer: &Offer) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let run = |verb, command: Vec<String>| Action { verb, how: How::Run, command, text: None };
+    let hint = |verb, text: String| Action { verb, how: How::Hint, command: Vec::new(), text: Some(text) };
+    let see = offer.entry.homepage.as_ref().map(|url| format!(" See {url}")).unwrap_or_default();
+
+    if let (SpecKind::Npm, Some(package)) = (offer.spec.kind, &offer.spec.package) {
+        let target = format!("{package}@{}", offer.entry.latest.npm_tag());
+        match offer.npm {
+            Some(npm) => {
+                actions.push(run(Verb::Update, vec![npm.to_string(), "install".into(), "-g".into(), target]));
+                actions
+                    .push(run(Verb::Remove, vec![npm.to_string(), "uninstall".into(), "-g".into(), package.clone()]));
+            }
+            None => {
+                let text = format!("npm was not found on PATH. With npm, the command is: npm install -g {target}");
+                actions.push(hint(Verb::Update, text));
+            }
+        }
+        return actions;
+    }
+
+    match &offer.spec.update {
+        Some(args) => {
+            let mut command = vec![offer.path.to_string()];
+            command.extend(args.iter().cloned());
+            actions.push(run(Verb::Update, command));
+        }
+        None => {
+            let how = if offer.in_home {
+                "muster has no update command for this install."
+            } else {
+                "It is outside your home folder; update it the way it was installed."
+            };
+            actions.push(hint(Verb::Update, format!("{how}{see}")));
+        }
+    }
+    if offer.spec.kind == SpecKind::File && offer.in_home && !offer.is_link {
+        actions.push(Action {
+            verb: Verb::Remove,
+            how: How::MoveAside,
+            command: Vec::new(),
+            text: Some(format!("move {} to muster's restore folder", offer.path)),
+        });
+    }
+    actions
+}
+
+/// Something that shows text to the user and asks for a yes or no.
+pub trait Prompter {
+    fn say(&mut self, text: &str);
+    fn confirm(&mut self, question: &str) -> bool;
+}
+
+/// An action, checked and ready to show to the user.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub verb: Verb,
+    pub item: Item,
+    pub action: Action,
+    /// What the action will change, in plain words.
+    pub changes: Vec<String>,
+    /// Things the user should know first, such as a running process.
+    pub warnings: Vec<String>,
+    /// Why muster will not run it. The command is still shown.
+    pub blocked: Option<String>,
+}
+
+/// Finds the item the user means: by its full id, or by a catalog id, name or
+/// path when that names exactly one row on this system.
+pub fn find_item<'a>(items: &'a [Item], wanted: &str) -> Result<&'a Item, String> {
+    if let Some(item) = items.iter().find(|item| item.id == wanted) {
+        return Ok(item);
+    }
+    let lower = wanted.to_lowercase();
+    let matches: Vec<&Item> = items
+        .iter()
+        .filter(|item| {
+            item.catalog.as_deref() == Some(wanted)
+                || item.name.to_lowercase() == lower
+                || item.system.kind.same(&item.paths.found, wanted)
+        })
+        .collect();
+    match matches.as_slice() {
+        [item] => Ok(item),
+        [] => Err(format!("No row is called {wanted:?}. `muster list --json` shows the id of every row.")),
+        many => {
+            let ids: Vec<String> = many.iter().map(|item| format!("  {}", item.id)).collect();
+            Err(format!("{wanted:?} names {} rows. Use one of these ids:\n{}", many.len(), ids.join("\n")))
+        }
+    }
+}
+
+/// Why muster offers nothing for a row.
+fn why_not(item: &Item, verb: Verb) -> String {
+    let verb = verb.as_str();
+    let name = &item.name;
+    if item.status.word == StatusWord::Broken {
+        return format!("muster offers no {verb} for {name}: {}.", item.status.reason);
+    }
+    if !item.likely.is_empty() {
+        return format!("muster offers no {verb} for {name}: it is not identified ({}).", item.status.reason);
+    }
+    if item.system.wsl.is_some() && cfg!(windows) {
+        return format!("{name} is inside WSL. Run muster there to {verb} it.");
+    }
+    match (&item.owner, item.kind) {
+        (Owner::Manager { name: manager, .. }, _) => {
+            format!("muster offers no {verb} for {name}: it is managed by {manager}.")
+        }
+        (_, Kind::Script) => format!("muster offers no {verb} for {name}: it is your own script."),
+        (_, Kind::Unknown | Kind::Leftover) => {
+            format!("muster offers no {verb} for {name}: muster does not act on files it has not identified.")
+        }
+        _ => format!("muster has no way to {verb} this install of {name}."),
+    }
+}
+
+/// The settings folders of an item that exist. They are named, never touched.
+fn settings_of(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item) -> Vec<String> {
+    let entry = item.catalog.as_deref().and_then(|id| catalog.entry(id));
+    entry
+        .map(|entry| {
+            entry
+                .settings
+                .iter()
+                .filter_map(|folder| dirs.expand(folder))
+                .filter(|folder| exists(sys, folder))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// True when npm's answer names this folder. npm prints `***` in place of a
+/// part of a path that looks like a secret (a long id, for one), so those
+/// parts are matched against whatever the folder has there.
+pub fn same_folder(kind: SystemKind, answer: &str, folder: &str) -> bool {
+    if !answer.contains("***") {
+        return kind.same(answer, folder);
+    }
+    let plain = |text: &str| match kind {
+        SystemKind::Windows => text.replace('/', "\\").to_lowercase(),
+        SystemKind::Linux => text.to_string(),
+    };
+    let folder = kind.key(folder);
+    let answer = plain(answer.trim_end_matches(['/', '\\']));
+    let pieces: Vec<&str> = answer.split("***").collect();
+    let (first, last) = (pieces[0], pieces[pieces.len() - 1]);
+    let Some(mut rest) = folder.strip_prefix(first) else { return false };
+    for piece in &pieces[1..pieces.len() - 1] {
+        match rest.find(piece) {
+            Some(at) => rest = &rest[at + piece.len()..],
+            None => return false,
+        }
+    }
+    rest.ends_with(last)
+}
+
+/// Processes that run from the item's file.
+fn running_from(sys: &dyn System, item: &Item) -> Vec<u32> {
+    let kind = sys.kind();
+    // A text in the form used for comparing on this system.
+    let plain = |text: &str| match kind {
+        SystemKind::Windows => text.replace('/', "\\").to_lowercase(),
+        SystemKind::Linux => text.to_string(),
+    };
+    // The folder of an npm package: under its prefix, not any folder of that name.
+    let package_folder = match (&item.install.prefix, &item.install.package) {
+        (Some(prefix), Some(package)) if !prefix.is_empty() => {
+            let modules = match kind {
+                SystemKind::Windows => "node_modules",
+                SystemKind::Linux => "lib/node_modules",
+            };
+            Some(plain(&kind.join(&kind.join(prefix, modules), package)))
+        }
+        _ => None,
+    };
+    sys.processes()
+        .into_iter()
+        .filter(|process| {
+            let from_file = process
+                .exe
+                .as_ref()
+                .is_some_and(|exe| kind.same(exe, &item.paths.real) || kind.same(exe, &item.paths.found));
+            let from_package = package_folder
+                .as_ref()
+                .is_some_and(|folder| process.command_line.iter().any(|part| plain(part).contains(folder.as_str())));
+            // An interpreter running the item's file: the file is its first
+            // argument. A path further along is only something being named.
+            let from_launcher = process
+                .command_line
+                .get(1)
+                .is_some_and(|part| kind.same(part, &item.paths.found) || kind.same(part, &item.paths.real));
+            from_file || from_package || from_launcher
+        })
+        .map(|process| process.pid)
+        .collect()
+}
+
+/// Checks an action before it is shown: that muster offers it, that the npm
+/// on PATH owns the item's folder, that the user can write there, and whether
+/// the program is running.
+pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb: Verb) -> Result<Plan, String> {
+    let kind = sys.kind();
+    let action = item.action(verb).cloned().ok_or_else(|| why_not(item, verb))?;
+    let mut plan = Plan { verb, item: item.clone(), action, changes: Vec::new(), warnings: Vec::new(), blocked: None };
+    let name = &item.name;
+
+    if plan.action.how == How::Hint {
+        plan.blocked = plan.action.text.clone();
+        return Ok(plan);
+    }
+    if verb == Verb::Update && item.status.word == StatusWord::Current {
+        let version = item.installed.version.as_deref().unwrap_or_default();
+        plan.blocked = Some(format!("{name} is current ({version}). There is nothing to update."));
+        return Ok(plan);
+    }
+
+    let settings = settings_of(sys, catalog, dirs, item);
+    let target_folder = match (item.install.kind, verb, plan.action.how) {
+        (InstallKind::Npm, _, _) => {
+            let package = item.install.package.clone().unwrap_or_default();
+            let prefix = item.install.prefix.clone().unwrap_or_default();
+            plan.changes.push(match verb {
+                Verb::Update => format!("npm replaces the package {package} under {prefix}."),
+                Verb::Remove => format!("npm removes the package {package} from {prefix}."),
+            });
+            // The npm on PATH must be the one that owns the item's folder.
+            let npm = plan.action.command[0].clone();
+            let args = ["prefix".to_string(), "-g".to_string()];
+            let request =
+                RunRequest { program: &npm, args: &args, time_limit: Duration::from_secs(20), output_cap: 4096 };
+            match sys.run(&request) {
+                Ok(output) if output.code == Some(0) => {
+                    let answer = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    if !same_folder(kind, &answer, &prefix) {
+                        plan.blocked = Some(format!(
+                            "The npm on PATH ({npm}) keeps its global packages in {answer}, but {name} is in {prefix}. \
+                             Another npm installed it. Run the command with that npm."
+                        ));
+                    }
+                }
+                _ => {
+                    plan.blocked = Some(format!("muster could not ask {npm} where it keeps its global packages."));
+                }
+            }
+            prefix
+        }
+        (_, _, How::MoveAside) => {
+            let Some(folder) = dirs.restore_folder() else {
+                return Err("muster does not know where its data folder is on this system.".to_string());
+            };
+            plan.changes.push(format!("muster moves {} to {folder}. It is not deleted.", item.paths.found));
+            plan.changes.push("`muster restore` puts it back.".to_string());
+            if !item.paths.also.is_empty() {
+                plan.changes.push(format!(
+                    "These other names lead to it and will stop working: {}.",
+                    item.paths.also.join(", ")
+                ));
+            }
+            kind.parent(&item.paths.found).unwrap_or_default()
+        }
+        _ => {
+            plan.changes.push(format!("{name} updates itself. muster only starts it."));
+            kind.parent(&item.paths.real).unwrap_or_default()
+        }
+    };
+    if verb == Verb::Remove && !settings.is_empty() {
+        plan.changes.push(format!("Settings are left in place: {}.", settings.join(", ")));
+    }
+    if plan.blocked.is_none() && !target_folder.is_empty() && !sys.can_write(&target_folder) {
+        plan.blocked = Some(format!(
+            "You cannot write to {target_folder}. muster does not ask for more rights. Run the command yourself with the rights it needs."
+        ));
+    }
+    let pids = running_from(sys, item);
+    if !pids.is_empty() {
+        let list: Vec<String> = pids.iter().map(u32::to_string).collect();
+        let windows =
+            if kind == SystemKind::Windows { " On Windows a running program cannot be replaced." } else { "" };
+        plan.warnings.push(format!("{name} is running (process {}).{windows} Close it first.", list.join(", ")));
+    }
+    Ok(plan)
+}
+
+/// The text shown before the user is asked.
+pub fn describe(plan: &Plan) -> String {
+    let mut lines = Vec::new();
+    let item = &plan.item;
+    let version = item.installed.version.as_deref().map(|version| format!(" {version}")).unwrap_or_default();
+    lines.push(format!("{} {}{version}", capitalised(plan.verb.as_str()), item.name));
+    lines.push(String::new());
+    match plan.action.how {
+        How::Run => {
+            lines.push(format!("  Command:  {}", plan.action.short_command().unwrap_or_default()));
+            lines.push(format!("  Program:  {}", plan.action.command.first().cloned().unwrap_or_default()));
+        }
+        How::MoveAside => lines.push(format!("  File:     {}", item.paths.found)),
+        How::Hint => {}
+    }
+    for (index, change) in plan.changes.iter().enumerate() {
+        lines.push(format!("  {}  {change}", if index == 0 { "Changes:" } else { "        " }));
+    }
+    for warning in &plan.warnings {
+        lines.push(format!("  Warning:  {warning}"));
+    }
+    if let Some(blocked) = &plan.blocked {
+        lines.push(String::new());
+        lines.push(blocked.clone());
+    }
+    lines.join("\n")
+}
+
+fn capitalised(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// What an action did, read back from the machine.
+#[derive(Clone, Debug)]
+pub struct Outcome {
+    /// The command's exit code. None for a move, or when it ended without one.
+    pub exit: Option<i32>,
+    pub before: Item,
+    /// The item as read again afterwards. None when it is gone.
+    pub after: Option<Item>,
+    /// One or more lines for the user.
+    pub message: String,
+}
+
+/// Runs a planned action and reads the item again. The new state comes from
+/// that reading, not from the exit code alone. Call only after the user has
+/// confirmed.
+pub fn carry_out(
+    sys: Arc<dyn System>,
+    catalog: Arc<Catalog>,
+    plan: &Plan,
+    options: Options,
+) -> Result<Outcome, String> {
+    if let Some(blocked) = &plan.blocked {
+        return Err(blocked.clone());
+    }
+    let dirs = Dirs::read(sys.as_ref());
+    let before = plan.item.clone();
+    let mut exit = None;
+    let mut lines = Vec::new();
+    let command = plan.action.command.clone();
+    match plan.action.how {
+        How::Run => {
+            let (program, args) = command.split_first().ok_or("The action has no command.")?;
+            match sys.run_attached(program, args) {
+                Ok(code) => exit = code,
+                Err(error) => {
+                    let message = format!("{program} could not be started: {error}");
+                    log::append(sys.as_ref(), &dirs, &log::Entry::new(sys.now(), plan, None, None, Some(&message)));
+                    return Err(message);
+                }
+            }
+        }
+        How::MoveAside => {
+            let moved = restore::move_aside(sys.as_ref(), &dirs, &before).inspect_err(|message| {
+                log::append(sys.as_ref(), &dirs, &log::Entry::new(sys.now(), plan, None, None, Some(message)));
+            })?;
+            lines.push(format!("Moved to {}. `muster restore {}` puts it back.", moved.file, moved.id));
+        }
+        How::Hint => return Err(plan.action.text.clone().unwrap_or_default()),
+    }
+
+    let report = checks::gather(Arc::clone(&sys), Arc::clone(&catalog), options);
+    let kind = sys.kind();
+    let after = report
+        .items
+        .iter()
+        .find(|item| {
+            item.catalog == before.catalog
+                && item.kind == before.kind
+                && kind.same(&item.paths.found, &before.paths.found)
+        })
+        .cloned();
+    log::append(sys.as_ref(), &dirs, &log::Entry::new(sys.now(), plan, exit, after.as_ref(), None));
+
+    let name = &before.name;
+    let was = before.installed.version.clone().unwrap_or_else(|| "an unknown version".to_string());
+    let failed = exit.is_some_and(|code| code != 0);
+    if failed {
+        lines.push(format!("The command ended with exit code {}.", exit.unwrap_or_default()));
+    }
+    match (&after, plan.verb) {
+        (Some(after), Verb::Update) => {
+            let now = after.installed.version.clone().unwrap_or_else(|| "an unknown version".to_string());
+            if now == was {
+                let outcome = if failed { "is still" } else { "still reports" };
+                lines.push(format!("{name} {outcome} {was} ({}).", after.status.word.as_str()));
+            } else {
+                lines.push(format!("{name}: {was} to {now}. Now {}.", after.status.word.as_str()));
+            }
+        }
+        (None, Verb::Update) => lines.push(format!("{name} is no longer at {}.", before.paths.found)),
+        (Some(_), Verb::Remove) => lines.push(format!("{name} is still at {}.", before.paths.found)),
+        (None, Verb::Remove) => {
+            lines.push(format!("{name} is no longer at {}.", before.paths.found));
+            let settings = settings_of(sys.as_ref(), &catalog, &dirs, &before);
+            if !settings.is_empty() {
+                lines.push(format!("Its settings were left in place: {}.", settings.join(", ")));
+            }
+        }
+    }
+    Ok(Outcome { exit, before, after, message: lines.join("\n") })
+}
+
+/// The whole of `muster update` or `muster remove` for one row: find it,
+/// check, show, ask, run, read again.
+pub fn act(
+    sys: Arc<dyn System>,
+    catalog: Arc<Catalog>,
+    wanted: &str,
+    verb: Verb,
+    options: Options,
+    prompter: &mut dyn Prompter,
+) -> Result<(), String> {
+    let dirs = Dirs::read(sys.as_ref());
+    let report = checks::gather(Arc::clone(&sys), Arc::clone(&catalog), options);
+    let item = find_item(&report.items, wanted)?;
+    let plan = plan(sys.as_ref(), &catalog, &dirs, item, verb)?;
+    prompter.say(&describe(&plan));
+    if plan.blocked.is_some() {
+        return Ok(());
+    }
+    prompter.say("");
+    let question = match plan.action.how {
+        How::MoveAside => "Move it?",
+        _ => "Run this command?",
+    };
+    if !prompter.confirm(question) {
+        prompter.say("Nothing was changed.");
+        return Ok(());
+    }
+    let outcome = carry_out(sys, catalog, &plan, options)?;
+    prompter.say("");
+    prompter.say(&outcome.message);
+    Ok(())
+}
+
+/// True when the path is a plain file, not a link or a folder.
+pub fn is_plain_file(sys: &dyn System, path: &str) -> bool {
+    sys.info(path).is_ok_and(|info| info.kind == FileKind::File)
+}

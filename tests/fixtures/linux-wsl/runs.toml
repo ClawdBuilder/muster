@@ -1,0 +1,44 @@
+# What each program prints. A run that is not listed here fails the test.
+# claude is not here: its version is read from its link, without running it.
+
+[[run]]
+program = "/home/sam/.local/bin/agy"
+args = ["--version"]
+stdout = "1.5.22\n"
+
+[[run]]
+program = "/home/sam/.local/bin/gh"
+args = ["--version"]
+stdout = "gh version 2.92.0 (2026-04-28)\nhttps://github.com/cli/cli/releases/tag/v2.92.0\n"
+
+[[run]]
+program = "/home/sam/.local/bin/fly"
+args = ["--version"]
+stdout = "7.11.2\n"
+
+[[run]]
+program = "/home/sam/.local/bin/uv"
+args = ["--version"]
+stdout = "uv 0.13.5 (x86_64-unknown-linux-gnu)\n"
+
+[[run]]
+program = "/home/sam/.nvm/versions/node/v26.1.0/bin/npm"
+args = ["prefix", "-g"]
+stdout = "/home/sam/.nvm/versions/node/v26.1.0\n"
+
+# A successful update: npm replaces the package's record.
+[[run]]
+program = "/home/sam/.nvm/versions/node/v26.1.0/bin/npm"
+args = ["install", "-g", "@deepseek-ai/dsh@latest"]
+stdout = "changed 1 package in 2s\n"
+
+  [[run.writes]]
+  path = "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@deepseek-ai/dsh/package.json"
+  text = '{"name": "@deepseek-ai/dsh", "version": "0.2.2-rc.5"}'
+
+# A failed update: nothing changes.
+[[run]]
+program = "/home/sam/.nvm/versions/node/v26.1.0/bin/npm"
+args = ["install", "-g", "@opencode/cli@latest"]
+stderr = "npm error code EACCES\n"
+exit = 1

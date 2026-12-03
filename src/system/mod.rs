@@ -1,0 +1,154 @@
+//! The boundary to the machine.
+//!
+//! Every other part asks for files, programs, web answers and processes
+//! through the [`System`] trait. The real one is in [`real`]; tests use
+//! [`fake`], which answers from recorded facts and fails on anything else.
+
+use std::io;
+use std::time::Duration;
+
+use crate::platform::SystemKind;
+
+pub mod fake;
+pub mod real;
+
+/// What a path is, without following a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    File,
+    Folder,
+    Link,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileInfo {
+    pub kind: FileKind,
+    pub size: u64,
+    /// Seconds since 1970.
+    pub modified: Option<i64>,
+    /// The executable permission on Linux. Always true on Windows, where the
+    /// file name decides.
+    pub executable: bool,
+    /// Where a link points, as written in the link.
+    pub link_target: Option<String>,
+}
+
+/// A program to run: directly, never through a shell, with no input.
+#[derive(Clone, Debug)]
+pub struct RunRequest<'a> {
+    pub program: &'a str,
+    pub args: &'a [String],
+    pub time_limit: Duration,
+    /// How many bytes of each output stream to keep.
+    pub output_cap: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunOutput {
+    /// None when the program was stopped or ended without a code.
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub timed_out: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebAnswer {
+    pub status: u16,
+    pub body: String,
+    /// The address a redirect points to, when redirects are not followed.
+    pub location: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WebError {
+    /// The address could not be reached at all.
+    Offline(String),
+    TimedOut,
+    Other(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub exe: Option<String>,
+    pub command_line: Vec<String>,
+}
+
+pub trait System: Send + Sync {
+    fn kind(&self) -> SystemKind;
+    fn env(&self, name: &str) -> Option<String>;
+
+    /// The names in a folder.
+    fn list(&self, folder: &str) -> io::Result<Vec<String>>;
+    /// Details of a path. A link is reported as a link, not followed.
+    fn info(&self, path: &str) -> io::Result<FileInfo>;
+    /// The start of a file, at most `limit` bytes.
+    fn read(&self, path: &str, limit: usize) -> io::Result<Vec<u8>>;
+    /// Part of a file. Shorter than `len` at the end of the file.
+    fn read_range(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>>;
+
+    /// Runs a program and keeps its output. The program gets no input and is
+    /// stopped at the time limit.
+    fn run(&self, request: &RunRequest) -> io::Result<RunOutput>;
+    /// Runs a program attached to the terminal, so the user sees its output
+    /// and can answer its questions. Returns its exit code.
+    fn run_attached(&self, program: &str, args: &[String]) -> io::Result<Option<i32>>;
+
+    /// One web GET. With `follow` false a redirect is returned, not followed.
+    fn web_get(&self, url: &str, time_limit: Duration, follow: bool) -> Result<WebAnswer, WebError>;
+
+    fn processes(&self) -> Vec<ProcessInfo>;
+    /// Seconds since 1970.
+    fn now(&self) -> i64;
+
+    // Changes. Only `actions` uses these.
+    fn create_folder(&self, path: &str) -> io::Result<()>;
+    fn move_file(&self, from: &str, to: &str) -> io::Result<()>;
+    fn write(&self, path: &str, content: &[u8]) -> io::Result<()>;
+    fn append(&self, path: &str, content: &[u8]) -> io::Result<()>;
+    fn remove_file(&self, path: &str) -> io::Result<()>;
+    fn remove_empty_folder(&self, path: &str) -> io::Result<()>;
+    /// Whether the user can create files in this folder.
+    fn can_write(&self, folder: &str) -> bool;
+}
+
+/// Why a link could not be followed to a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrokenLink {
+    /// The last path that was reached.
+    pub at: String,
+    pub reason: String,
+}
+
+/// Follows links from `path` to the real file or folder and returns its path
+/// and details.
+pub fn resolve(sys: &dyn System, path: &str) -> Result<(String, FileInfo), BrokenLink> {
+    let kind = sys.kind();
+    let mut current = kind.clean(path);
+    for _ in 0..16 {
+        let info = sys.info(&current).map_err(|error| BrokenLink {
+            at: current.clone(),
+            reason: if error.kind() == io::ErrorKind::NotFound {
+                "the link's target is missing".to_string()
+            } else {
+                format!("could not be read: {error}")
+            },
+        })?;
+        if info.kind != FileKind::Link {
+            return Ok((current, info));
+        }
+        let Some(target) = &info.link_target else {
+            return Err(BrokenLink { at: current, reason: "the link could not be read".to_string() });
+        };
+        let folder = kind.parent(&current).unwrap_or_else(|| current.clone());
+        current = kind.join(&folder, target);
+    }
+    Err(BrokenLink { at: current, reason: "the links form a loop".to_string() })
+}
+
+/// True when something exists at `path`.
+pub fn exists(sys: &dyn System, path: &str) -> bool {
+    sys.info(path).is_ok()
+}

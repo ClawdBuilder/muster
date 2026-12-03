@@ -1,0 +1,180 @@
+# Agent CLIs muster knows.
+#
+# An entry never names a shell line. It may only say which arguments muster
+# passes to the agent's own file. See docs/catalog.md for every field.
+
+format = 1
+
+[[agent]]
+id = "claude"
+name = "Claude Code"
+commands = ["claude"]
+homepage = "https://claude.com/product/claude-code"
+settings = ["~/.claude"]
+
+  [[agent.install]]
+  kind = "file"
+  system = "linux"
+  path = "~/.local/bin/claude"
+  link_into = "~/.local/share/claude/versions/{version}"
+  version_args = ["--version"]
+  version_pattern = '^(\S+) \(Claude Code\)'
+  update = ["update"]
+
+  [[agent.install]]
+  kind = "file"
+  system = "windows"
+  path = "~/.local/bin/claude.exe"
+  version_args = ["--version"]
+  version_pattern = '^(\S+) \(Claude Code\)'
+  update = ["update"]
+  leftovers = ["claude.exe.old.*"]
+
+  [[agent.install]]
+  kind = "npm"
+  package = "@anthropic-ai/claude-code"
+
+  [agent.latest]
+  source = "text"
+  url = "https://downloads.claude.ai/claude-code-releases/{channel}"
+  channel_file = "~/.claude/settings.json"
+  channel_key = "autoUpdatesChannel"
+  channel_default = "latest"
+
+[[agent]]
+id = "codex"
+name = "Codex CLI"
+commands = ["codex"]
+homepage = "https://github.com/openai/codex"
+settings = ["~/.codex"]
+
+  [[agent.install]]
+  kind = "npm"
+  package = "@openai/codex"
+
+  [agent.latest]
+  source = "npm"
+  package = "@openai/codex"
+
+[[agent]]
+id = "pi"
+name = "Pi"
+commands = ["pi"]
+homepage = "https://www.npmjs.com/package/@earendil-works/pi-coding-agent"
+settings = ["~/.pi"]
+
+  [[agent.install]]
+  kind = "npm"
+  package = "@earendil-works/pi-coding-agent"
+
+  # Pi's own managed install. Its update command has not been checked, so
+  # muster offers none.
+  [[agent.install]]
+  kind = "folder"
+  system = "windows"
+  path = "~/.pi/agent/bin/pi.cmd"
+  version_file = "~/.pi/agent/install/current-version"
+  bundled = ["fd", "rg"]
+
+  [[agent.install]]
+  kind = "folder"
+  system = "linux"
+  path = "~/.pi/agent/bin/pi"
+  version_file = "~/.pi/agent/install/current-version"
+  bundled = ["fd", "rg"]
+
+  [agent.latest]
+  source = "npm"
+  package = "@earendil-works/pi-coding-agent"
+
+[[agent]]
+id = "droid"
+name = "Droid"
+commands = ["droid"]
+homepage = "https://www.npmjs.com/package/droid"
+
+  [[agent.install]]
+  kind = "npm"
+  package = "droid"
+
+  [agent.latest]
+  source = "npm"
+  package = "droid"
+
+[[agent]]
+id = "agy"
+name = "Antigravity"
+commands = ["agy"]
+
+  [[agent.install]]
+  kind = "file"
+  system = "windows"
+  path = "{localappdata}/agy/bin/agy.exe"
+  version_args = ["--version"]
+  version_pattern = '^(\d+\.\d+\.\d+\S*)'
+  update = ["update"]
+  leftovers = ["agy.exe.*.old"]
+
+  [[agent.install]]
+  kind = "file"
+  system = "linux"
+  path = "~/.local/bin/agy"
+  contains = "antigravity"
+  version_args = ["--version"]
+  version_pattern = '^(\d+\.\d+\.\d+\S*)'
+  update = ["update"]
+  leftovers = ["agy.*.old"]
+
+  # No place that publishes the latest version has been found.
+  [agent.latest]
+  source = "none"
+
+[[agent]]
+id = "hermes"
+name = "Hermes Agent"
+commands = ["hermes"]
+homepage = "https://github.com/NousResearch/hermes-agent"
+
+  [[agent.install]]
+  kind = "git"
+  system = "windows"
+  path = "{localappdata}/hermes/bin/hermes.exe"
+  version_args = ["--version"]
+  version_pattern = 'Hermes Agent v(\S+)'
+  # It starts Python and looks for an update before it prints: about 5
+  # seconds on a busy machine.
+  version_seconds = 15
+  update = ["update"]
+  bundled = ["hermes-acp"]
+
+  [agent.latest]
+  source = "github"
+  repo = "NousResearch/hermes-agent"
+
+[[agent]]
+id = "opencode"
+name = "opencode"
+commands = ["opencode"]
+homepage = "https://www.npmjs.com/package/@opencode/cli"
+
+  [[agent.install]]
+  kind = "npm"
+  package = "@opencode/cli"
+
+  [agent.latest]
+  source = "npm"
+  package = "@opencode/cli"
+
+[[agent]]
+id = "dsh"
+name = "dsh"
+commands = ["dsh"]
+homepage = "https://www.npmjs.com/package/@deepseek-ai/dsh"
+
+  [[agent.install]]
+  kind = "npm"
+  package = "@deepseek-ai/dsh"
+
+  [agent.latest]
+  source = "npm"
+  package = "@deepseek-ai/dsh"

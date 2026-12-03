@@ -1,0 +1,185 @@
+# Hand-installed programs muster knows.
+#
+# Each is identified by a text found inside its file, so a different program
+# with the same name is not mistaken for it (two programs here are both
+# called "fly").
+
+format = 1
+
+[[program]]
+id = "gh"
+name = "GitHub CLI"
+commands = ["gh"]
+homepage = "https://github.com/cli/cli/releases"
+
+  [[program.install]]
+  kind = "file"
+  contains = "github.com/cli/cli"
+  version_args = ["--version"]
+  version_pattern = '^gh version (\S+)'
+
+  [program.latest]
+  source = "github"
+  repo = "cli/cli"
+
+[[program]]
+id = "helm"
+name = "Helm"
+commands = ["helm"]
+homepage = "https://github.com/helm/helm/releases"
+
+  [[program.install]]
+  kind = "file"
+  contains = "helm.sh/helm/v"
+  version_args = ["version", "--short"]
+  version_pattern = '^v?(\d+\.\d+\.\d+)'
+
+  [program.latest]
+  source = "github"
+  repo = "helm/helm"
+
+[[program]]
+id = "kubectl"
+name = "kubectl"
+commands = ["kubectl"]
+homepage = "https://kubernetes.io/releases/"
+
+  [[program.install]]
+  kind = "file"
+  contains = "k8s.io/kubectl"
+  version_args = ["version", "--client"]
+  version_pattern = '^Client Version: v?(\S+)'
+
+  [program.latest]
+  source = "text"
+  url = "https://dl.k8s.io/release/stable.txt"
+
+[[program]]
+id = "skaffold"
+name = "Skaffold"
+commands = ["skaffold"]
+homepage = "https://github.com/GoogleContainerTools/skaffold/releases"
+
+  [[program.install]]
+  kind = "file"
+  contains = "github.com/GoogleContainerTools/skaffold"
+  version_args = ["version"]
+  version_pattern = '^v?(\d+\.\d+\.\d+\S*)'
+
+  [program.latest]
+  source = "github"
+  repo = "GoogleContainerTools/skaffold"
+
+[[program]]
+id = "flyctl"
+name = "flyctl"
+commands = ["fly", "flyctl"]
+homepage = "https://github.com/superfly/flyctl/releases"
+
+  [[program.install]]
+  kind = "file"
+  contains = "github.com/superfly/flyctl"
+  version_args = ["version"]
+  version_pattern = 'v(\d+\.\d+\.\d+\S*)'
+
+  [program.latest]
+  source = "github"
+  repo = "superfly/flyctl"
+
+[[program]]
+id = "concourse-fly"
+name = "Concourse fly"
+commands = ["fly"]
+homepage = "https://github.com/concourse/concourse/releases"
+
+  [[program.install]]
+  kind = "file"
+  contains = "github.com/concourse/concourse"
+  version_args = ["--version"]
+  version_pattern = '^v?(\d+\.\d+\.\d+\S*)'
+
+  [program.latest]
+  source = "github"
+  repo = "concourse/concourse"
+
+[[program]]
+id = "yt-dlp"
+name = "yt-dlp"
+commands = ["yt-dlp"]
+homepage = "https://github.com/yt-dlp/yt-dlp/releases"
+
+  [[program.install]]
+  kind = "file"
+  contains = "yt_dlp/"
+  version_args = ["--version"]
+  version_pattern = '^(\d{4}\.\d+\.\d+\S*)'
+  update = ["-U"]
+
+  [program.latest]
+  source = "github"
+  repo = "yt-dlp/yt-dlp"
+
+[[program]]
+id = "uv"
+name = "uv"
+commands = ["uv"]
+homepage = "https://github.com/astral-sh/uv/releases"
+
+  [[program.install]]
+  kind = "file"
+  contains = "astral-sh/uv"
+  version_args = ["--version"]
+  version_pattern = '^uv (\S+)'
+  update = ["self", "update"]
+  bundled = ["uvx", "uvw"]
+
+  [program.latest]
+  source = "github"
+  repo = "astral-sh/uv"
+
+[[program]]
+id = "mongosh"
+name = "MongoDB Shell"
+commands = ["mongosh"]
+homepage = "https://github.com/mongodb-js/mongosh/releases"
+
+  [[program.install]]
+  kind = "file"
+  contains = "@mongosh/cli-repl"
+  version_args = ["--version"]
+  version_pattern = '^(\d+\.\d+\.\d+\S*)'
+
+  [program.latest]
+  source = "github"
+  repo = "mongodb-js/mongosh"
+
+[[program]]
+id = "pandoc"
+name = "pandoc"
+commands = ["pandoc"]
+homepage = "https://github.com/jgm/pandoc/releases"
+
+  [[program.install]]
+  kind = "file"
+  contains = "pandoc.org"
+  version_args = ["--version"]
+  version_pattern = '^pandoc (\S+)'
+
+  [program.latest]
+  source = "github"
+  repo = "jgm/pandoc"
+
+# muster itself, so it does not list its own file as unknown.
+[[program]]
+id = "muster"
+name = "muster"
+commands = ["muster"]
+
+  [[program.install]]
+  kind = "file"
+  contains = "muster-json-begin"
+  version_args = ["--version"]
+  version_pattern = '^muster (\S+)'
+
+  [program.latest]
+  source = "none"

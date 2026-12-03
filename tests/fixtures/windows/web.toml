@@ -1,0 +1,40 @@
+# What each address answers. A request that is not listed here fails the test.
+
+# The publisher's "latest" is 0.173.0. Another tag is numbered higher and must
+# not be chosen.
+[[web]]
+url = "https://registry.npmjs.org/-/package/@openai%2fcodex/dist-tags"
+body = '{"latest": "0.173.0", "alpha": "0.174.0-alpha.2", "beta": "0.1.2505172116"}'
+
+[[web]]
+url = "https://registry.npmjs.org/-/package/droid/dist-tags"
+body = '{"latest": "1.26.0"}'
+
+[[web]]
+url = "https://registry.npmjs.org/-/package/@earendil-works%2fpi-coding-agent/dist-tags"
+body = '{"legacy-node20": "0.74.2", "latest": "1.7.0"}'
+
+# claude publishes one version per channel. This machine is on "stable".
+[[web]]
+url = "https://downloads.claude.ai/claude-code-releases/stable"
+body = "2.1.331\n"
+
+[[web]]
+url = "https://downloads.claude.ai/claude-code-releases/latest"
+body = "2.1.334"
+
+[[web]]
+url = "https://github.com/NousResearch/hermes-agent/releases/latest"
+location = "https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.6"
+
+[[web]]
+url = "https://github.com/cli/cli/releases/latest"
+location = "https://github.com/cli/cli/releases/tag/v2.106.0"
+
+[[web]]
+url = "https://github.com/helm/helm/releases/latest"
+location = "https://github.com/helm/helm/releases/tag/v4.3.2"
+
+[[web]]
+url = "https://github.com/yt-dlp/yt-dlp/releases/latest"
+location = "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23"
