@@ -36,7 +36,9 @@ dir="${MUSTER_INSTALL_DIR:-$HOME/.local/bin}"
 
 fetch() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$1" -o "$2"
+        # The timeout moves curl on to the host's next address when one does
+        # not answer.
+        curl -fsSL --connect-timeout 10 --retry 2 "$1" -o "$2"
     elif command -v wget >/dev/null 2>&1; then
         wget -q "$1" -O "$2"
     else
