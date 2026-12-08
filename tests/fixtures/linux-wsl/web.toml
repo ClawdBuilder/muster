@@ -32,3 +32,7 @@ location = "https://github.com/concourse/concourse/releases"
 [[web]]
 url = "https://github.com/astral-sh/uv/releases/latest"
 error = "timeout"
+
+[[web]]
+url = "https://github.com/google-antigravity/antigravity-cli/releases/latest"
+location = "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.22"

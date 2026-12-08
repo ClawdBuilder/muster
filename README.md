@@ -64,6 +64,7 @@ Two options work with every command: `--offline` makes no web requests, and `--w
 | Key | What it does |
 | --- | --- |
 | up, down, `k`, `j`, page up, page down, home, end | Move |
+| tab, shift+tab | Go to the next group, or the one before |
 | `/` | Filter by name, status, owner, system or path |
 | enter | Open or close the detail of the row |
 | `u` | Update the row: shows the command and asks first |
@@ -77,6 +78,10 @@ Two options work with every command: `--offline` makes no web requests, and `--w
 ### Colours
 
 The screen uses the palette in `docs/design-reference.md` on a terminal with 24-bit colour, the nearest of 256 colours where that is all there is, and the terminal's own 16 colours otherwise. `NO_COLOR` turns colour off. `MUSTER_THEME=light` or `MUSTER_THEME=dark` sets the background when muster guesses it wrong.
+
+Colour means something needs you. A row that is current is plain text, a row with an update or an unfinished check is amber, and a broken row is coral. Lime marks the row you have open and nothing else. A box with a dashed edge is waiting: the confirmation before an action, or a list with nothing in it yet.
+
+In a window of 132 columns or more a sidebar lists the groups with their counts. In a window of 192 columns or more the record of the open row is beside the list. In a narrower window it is under the list.
 
 ## Where muster keeps its files
 

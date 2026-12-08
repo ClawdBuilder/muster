@@ -39,15 +39,15 @@
         "reason": null
       },
       "latest": {
-        "state": "no_source",
-        "version": null,
+        "state": "read",
+        "version": "1.5.24",
         "channel": null,
-        "source": null,
+        "source": "github.com/google-antigravity/antigravity-cli",
         "reason": null
       },
       "status": {
-        "word": "cannot tell",
-        "reason": "no published latest version; update with `agy update`"
+        "word": "update available",
+        "reason": "1.5.23 to 1.5.24"
       },
       "evidence": [
         {
@@ -69,6 +69,11 @@
           "fact": "installed version",
           "value": "1.5.23",
           "source": "ran `agy.exe --version`"
+        },
+        {
+          "fact": "latest version",
+          "value": "1.5.24",
+          "source": "from https://github.com/google-antigravity/antigravity-cli/releases/latest"
         }
       ],
       "actions": [
@@ -525,7 +530,7 @@
         {
           "fact": "owner",
           "value": "itself",
-          "source": "it keeps its own managed folder"
+          "source": "it has its own update command"
         },
         {
           "fact": "installed version",
@@ -541,9 +546,13 @@
       "actions": [
         {
           "verb": "update",
-          "how": "hint",
-          "command": [],
-          "text": "muster has no update command for this install. See https://www.npmjs.com/package/@earendil-works/pi-coding-agent"
+          "how": "run",
+          "command": [
+            "C:\\Users\\sam\\.pi\\agent\\bin\\pi.cmd",
+            "update",
+            "--self"
+          ],
+          "text": null
         }
       ]
     },
@@ -1606,9 +1615,9 @@
   "summary": {
     "items": 23,
     "current": 2,
-    "update_available": 6,
+    "update_available": 7,
     "not_checked": 0,
-    "cannot_tell": 1,
+    "cannot_tell": 0,
     "broken": 0,
     "no_version": 14,
     "all_current": false

@@ -109,12 +109,17 @@ Three facts make a simple list wrong:
 
 ## Open Questions
 
-*   **Latest version of agy.** No published place was found. Until one is, the
-    row shows "cannot tell" with its own update command. (hermes is answered:
-    its latest version is the newest release of its GitHub repository.)
-*   **pi's managed install on Windows.** Its update command has not been tried.
-*   **The Jig workbench screens.** Only its "cannot open" page and stylesheet
-    were seen. The real screens are needed before the screen layout is fixed.
+*   **Latest version of agy.** Answered 2026-12-05: the newest release of
+    `google-antigravity/antigravity-cli` on GitHub, tagged with the plain
+    version. (hermes reads its latest version the same way from its own
+    repository.)
+*   **pi's managed install.** Answered 2026-12-05: `pi update --self` updates
+    pi and leaves its extensions alone. muster offers that command. It was run
+    through muster on a copy of the owner's install and then, with the owner's
+    yes, on the install itself (0.99.1 to 1.8.0).
+*   **The Jig workbench screens.** Answered 2026-12-05: the screens and the
+    workbench's own design notes were seen, and the screen was reworked to
+    follow them. See "The screen" and `docs/design-reference.md`.
 *   **Removing hand-copied programs in this stage.** Proposed above (moved
     aside, restorable). The owner has not confirmed it.
 *   **Licence.** Answered 2026-12-03: MIT.
@@ -131,9 +136,8 @@ Three facts make a simple list wrong:
 *   **Then**: Rows appear within 1 second with installed versions and paths.
     The latest versions fill in as checks finish. codex shows "update available,
     0.166.0 to 0.173.0, managed by npm". claude shows "current (channel:
-    latest)". agy shows "cannot tell: no published latest version; update with
-    `agy update`". The summary counts each status and does not say "all
-    current".
+    latest)". agy shows its installed version beside the newest release on
+    GitHub. The summary counts each status and does not say "all current".
 
 ### CUJ 2: Update one item
 
@@ -458,19 +462,41 @@ hand-installed programs found there, and the list of managers' folders.
 
 ### The screen
 
-The layout waits for the Jig workbench screens (see Open Questions). The parts
-are fixed:
+The layout follows the Jig workbench screens. Its parts:
 
 *   **A list** of rows, grouped by kind, with name, system, installed, latest
-    and status.
-*   **A detail pane** for the selected row: paths, owner, evidence, and the
-    exact command of each action.
-*   **A summary line** with the count of each status and the keys.
-*   **A confirmation** that shows the full command before anything runs.
+    and status. Each group has a label in capitals with its count.
+*   **A record** of the selected row: paths, owner, the exact command of each
+    action, and the evidence. It has the row's name on a lime tab. The
+    evidence is a line with a node for each fact. A reading that stopped is a
+    bar across that line.
+*   **A sidebar** in a window of 132 columns or more: each group with its
+    count and, under it, how many of its rows need the user. With two systems
+    on the screen it also counts the rows of each.
+*   **A status bar**: a square and a word for the state of the reading
+    ("Reading", "Ready", "Offline"), the count of each status, the number of
+    notes and muster's version. Under it, the keys.
+*   **A confirmation** that shows the full command before anything runs. Its
+    box has a dashed amber edge, the mark of something that waits.
+
+The record is under the list. In a window of 192 columns or more it is beside
+the list. In a window too short for both, the list stays and enter opens the
+record.
+
+Three rules of the workbench decide the colours:
+
+*   **Normal states are quiet.** "current" and "no version" are plain text.
+    Only a row that needs the user is amber, and only a row that fails is
+    coral.
+*   **Lime marks the open row** and nothing else: its mark in the list, its tab
+    and the rule under the tab. A key or a status is never lime.
+*   **A solid edge means present and a dashed edge means waiting.** The
+    confirmation, a reading still to come and an empty list are dashed.
 
 Colours come from `docs/design-reference.md`. muster uses 24-bit colour where
 the terminal has it, falls back to 256 or 16 colours, and prints no colour when
-`NO_COLOR` is set or the output is not a terminal.
+`NO_COLOR` is set or the output is not a terminal. With no colour the open row
+is marked with `>` and reverse video.
 
 ### Where muster keeps its files
 
@@ -610,7 +636,6 @@ answers.
 *   **Switch how a program is installed** (for example from npm to winget),
     with the guards recorded in the brief.
 *   **Signed catalogs delivered over the network.**
-*   **A latest-version source for agy and hermes.**
 *   **Release notes** beside an available update.
 *   **macOS.**
 *   **A Herdr panel** built on the JSON output.
@@ -704,8 +729,9 @@ Each step ends with something that can be run and checked.
 *   **Proposed Changes**: `format = 1` and one `[[agent]]` entry for each of
     claude, codex, pi, droid, agy, hermes, opencode and dsh. Each entry has
     `id`, `name`, `commands`, one `[[agent.install]]` per known way of
-    installing it on each system, and one `[agent.latest]`. agy and hermes get
-    `source = "none"`. Leftover patterns sit on the install they belong to
+    installing it on each system, and one `[agent.latest]`. agy and hermes
+    read theirs from GitHub releases. Leftover patterns sit on the install
+    they belong to
     (`leftovers = ["agy.*.old"]`).
 
 #### 7. `catalog/programs.toml` (Create)
@@ -908,9 +934,8 @@ Each step ends with something that can be run and checked.
 #### 31. `src/ui/view.rs` (Create)
 
 *   **Type / Scope**: Screen drawing.
-*   **Proposed Changes**: The list, the detail pane, the summary line and the
-    confirmation, as named in "The screen". The exact layout is decided after
-    the Jig workbench screens are seen.
+*   **Proposed Changes**: The list, the record, the sidebar, the status bar
+    and the confirmation, as named in "The screen".
 
 #### 32. `src/ui/theme.rs` (Create)
 
@@ -1040,7 +1065,7 @@ Each step ends with something that can be run and checked.
     *   One real update (codex through npm) and one move aside with restore.
     *   `muster list` with the network off shows "not checked" on every row.
 
-## What was built (2026-12-03)
+## What was built (2026-12-03, screen reworked 2026-12-05)
 
 Build-order steps 1 to 7 are done. For step 7 the source is on GitHub under
 the MIT licence. The release workflow builds both programs for a version tag
@@ -1050,7 +1075,7 @@ owner publishes the draft.
 ### Checked
 
 *   `cargo test`, `cargo fmt --check` and `cargo clippy --all-targets -- -D
-    warnings` pass on Windows and in WSL. The same 126 tests run on both.
+    warnings` pass on Windows and in WSL. The same 129 tests run on both.
 *   The same checks pass on GitHub's Linux and Windows machines. The Windows
     one uses the standard `msvc` toolchain, which could not be installed
     locally.
@@ -1063,6 +1088,24 @@ owner publishes the draft.
     screen, and one move aside with restore were done on each system. They
     used a small public npm package and a copy of `gh` in a throwaway folder,
     so the owner's other installs were not changed.
+*   The real move aside of the plan: `muster remove skaffold` in WSL moved
+    the owner's hand-installed file to the restore folder, the row left the
+    list, and `muster restore` put it back. Its SHA-256, mode, size and
+    change time were the same before and after. On Windows, with the owner's
+    yes, `muster remove agy` moved the real `agy.exe` aside while it was
+    running, and `muster restore` put it back with the same SHA-256, size and
+    change time. Windows lets a running file be renamed, so the running
+    program kept working. muster warned first that it was running.
+*   pi's update command, run for real: `muster update pi` on a copy of the
+    owner's managed Windows install in a throwaway home folder ran `pi update
+    --self`. pi went from 0.99.1 to 1.8.0, the row read "current", and the
+    action is in the log. The owner's own install was the same before and
+    after. pi keeps the earlier release beside the new one. Then, with the
+    owner's yes, the same command on the owner's own install: 0.99.1 to
+    1.8.0, and the row read "current".
+*   The reworked screen was driven in a pseudo-terminal on both systems: at
+    200, 120 and 100 columns, with 24-bit colour and with no colour, with
+    the tab key, the confirmation and a notice.
 *   No network: `--offline` on both systems, a dead proxy on Windows, and a
     network-less namespace (`unshare -rn`) in WSL. Rows show "not checked".
 
@@ -1086,7 +1129,7 @@ program. The screen does not wait: each row fills in when its answer comes.
 *   **musl.** `musl-tools` needs sudo, so the musl file was built in WSL
     with zig as the C compiler: `uvx --with ziglang --from cargo-zigbuild
     cargo-zigbuild zigbuild --release --target x86_64-unknown-linux-musl`.
-    The result is one statically linked file of 3.0 MB. All 126 tests also
+    The result is one statically linked file of 3.0 MB. All 129 tests also
     pass on that target. The release workflow uses `musl-tools`.
 *   **Libraries added.** `regex-lite` for version patterns and `unicode-width`
     for column widths.
@@ -1126,14 +1169,18 @@ program. The screen does not wait: each row fills in when its answer comes.
     `hermes --version` starts Python and looks for an update first; on the
     owner's Windows system it took 4.8 to 6.7 seconds, so its entry gives it
     15. The row then fills in later than the others; nothing waits for it.
-*   **The screen layout was chosen without the Jig workbench screens.** It
-    uses the palette in `docs/design-reference.md`. The open question stays.
+*   **The screen was built twice.** The first layout was chosen before the
+    Jig workbench screens could be opened. Once they were seen it was
+    reworked to follow them, as "The screen" describes. Three things changed
+    most: "current" is no longer green, lime is kept for the open row, and
+    the confirmation is a dashed amber box.
+*   **The tab key** moves to the next group, and shift+tab to the one before.
+*   **agy has a latest version.** Its entry reads the newest GitHub release,
+    so its row shows "current" or "update available" like the others.
+*   **pi's managed install has an update command:** `pi update --self`.
 
 ### Left open
 
-*   The latest version of agy.
-*   The update command of pi's managed install. muster offers none for it.
-*   Whether the screen should follow the Jig workbench screens more closely.
 *   How muster itself is installed and updated.
 
 --------------------------------------------------------------------------------

@@ -63,9 +63,12 @@ fn each_install_kind_gets_its_command() {
     // A hand-copied program is moved aside, not deleted.
     assert_eq!(helm.action(Verb::Remove).map(|action| action.how), Some(How::MoveAside));
 
-    // Its own managed folder with no checked update command: a hint only.
+    // Its own managed folder: its own update command, and no removal.
     let pi = row(&report, "Pi");
-    assert_eq!(pi.action(Verb::Update).map(|action| action.how), Some(How::Hint));
+    assert_eq!(
+        pi.action(Verb::Update).map(|action| action.command.clone()),
+        Some(vec![r"C:\Users\sam\.pi\agent\bin\pi.cmd".to_string(), "update".to_string(), "--self".to_string()])
+    );
     assert!(pi.action(Verb::Remove).is_none());
 }
 

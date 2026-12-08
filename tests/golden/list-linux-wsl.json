@@ -39,15 +39,15 @@
         "reason": null
       },
       "latest": {
-        "state": "no_source",
-        "version": null,
+        "state": "read",
+        "version": "1.5.22",
         "channel": null,
-        "source": null,
+        "source": "github.com/google-antigravity/antigravity-cli",
         "reason": null
       },
       "status": {
-        "word": "cannot tell",
-        "reason": "no published latest version; update with `agy update`"
+        "word": "current",
+        "reason": ""
       },
       "evidence": [
         {
@@ -69,6 +69,11 @@
           "fact": "installed version",
           "value": "1.5.22",
           "source": "ran `agy --version`"
+        },
+        {
+          "fact": "latest version",
+          "value": "1.5.22",
+          "source": "from https://github.com/google-antigravity/antigravity-cli/releases/latest"
         }
       ],
       "actions": [
@@ -1723,10 +1728,10 @@
   ],
   "summary": {
     "items": 25,
-    "current": 2,
+    "current": 3,
     "update_available": 2,
     "not_checked": 1,
-    "cannot_tell": 3,
+    "cannot_tell": 2,
     "broken": 3,
     "no_version": 14,
     "all_current": false

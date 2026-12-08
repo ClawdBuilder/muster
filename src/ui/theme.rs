@@ -1,9 +1,15 @@
-//! Colours: the palette of `docs/design-reference.md` and its fallbacks.
+//! Colours: the palette of the Jig workbench (`docs/design-reference.md`) and
+//! its fallbacks.
 //!
 //! The palette is used as it is on a terminal with 24-bit colour, mapped to
 //! the nearest of 256 colours where that is all there is, and replaced by the
 //! terminal's own named colours on a 16-colour terminal. With `NO_COLOR` set
-//! nothing is coloured: selection and headings use bold and reverse video.
+//! nothing is coloured: selection and tabs use bold and reverse video.
+//!
+//! Two rules of that design decide where colour goes. Normal states are
+//! quiet: a row that is current is plain text, and only a row that needs the
+//! user (amber) or fails (coral) is coloured. The lime accent marks the open
+//! row and its line, and is never the colour of a state or of a key.
 
 use ratatui::style::{Color, Modifier, Style};
 
@@ -40,58 +46,71 @@ const fn tone(rgb: u32, basic: Option<Color>) -> Tone {
 
 struct Palette {
     background: Tone,
+    /// The sidebar and the panels.
     surface: Tone,
+    /// The boxes that hold a count.
+    raised: Tone,
+    selected: Tone,
     line: Tone,
+    line_strong: Tone,
     text: Tone,
     second: Tone,
     muted: Tone,
-    /// The accent as a text colour.
-    accent: Tone,
     /// The accent as a fill, and the text that goes on it.
     accent_fill: Tone,
     on_accent: Tone,
-    selected: Tone,
+    /// The accent as a thin line and as a small mark.
+    accent_line: Tone,
+    /// A state that needs the user: its text, its fill and its edge.
     ask: Tone,
+    ask_bg: Tone,
+    ask_line: Tone,
+    /// A state that failed.
     deny: Tone,
-    allow: Tone,
-    info: Tone,
+    deny_bg: Tone,
 }
 
-/// The dark theme, as measured from the Jig workbench stylesheet.
+/// The dark theme of the Jig workbench.
 const DARK: Palette = Palette {
     background: tone(0x131311, None),
-    surface: tone(0x1b1b18, None),
-    line: tone(0x4a4a43, Some(Color::DarkGray)),
+    surface: tone(0x161614, None),
+    raised: tone(0x1b1b18, None),
+    selected: tone(0x23241b, None),
+    line: tone(0x2c2d28, Some(Color::DarkGray)),
+    line_strong: tone(0x4a4a43, Some(Color::DarkGray)),
     text: tone(0xf0efe9, None),
     second: tone(0xd9d8d0, None),
     muted: tone(0x9e9d95, Some(Color::DarkGray)),
-    accent: tone(0xe6f438, Some(Color::Yellow)),
-    accent_fill: tone(0xe6f438, Some(Color::Yellow)),
+    accent_fill: tone(0xe6f438, Some(Color::LightGreen)),
     on_accent: tone(0x131311, Some(Color::Black)),
-    selected: tone(0x23241b, None),
+    accent_line: tone(0xe6f438, Some(Color::LightGreen)),
     ask: tone(0xf2dc6d, Some(Color::Yellow)),
-    deny: tone(0xf49c92, Some(Color::Red)),
-    allow: tone(0x8fe3a8, Some(Color::Green)),
-    info: tone(0xd9d8d0, Some(Color::Cyan)),
+    ask_bg: tone(0x322c14, None),
+    ask_line: tone(0x6b5e26, Some(Color::Yellow)),
+    deny: tone(0xf49c92, Some(Color::LightRed)),
+    deny_bg: tone(0x351c19, None),
 };
 
-/// The light theme. The stylesheet gives its background, text and accent
-/// text. The other values are chosen here to keep the same contrast steps.
+/// Its light theme. Lime on paper cannot be read, so there it is a fill only
+/// and its lines are olive.
 const LIGHT: Palette = Palette {
     background: tone(0xefefe9, None),
-    surface: tone(0xe5e5dd, None),
-    line: tone(0xa9a89f, Some(Color::DarkGray)),
+    surface: tone(0xe8e8e1, None),
+    raised: tone(0xf7f7f2, None),
+    selected: tone(0xe3e7c2, None),
+    line: tone(0xd3d2c8, Some(Color::Gray)),
+    line_strong: tone(0xa3a297, Some(Color::DarkGray)),
     text: tone(0x131311, None),
-    second: tone(0x3a3a35, None),
-    muted: tone(0x6a6962, Some(Color::DarkGray)),
-    accent: tone(0x4f5500, Some(Color::Blue)),
-    accent_fill: tone(0xe6f438, Some(Color::Blue)),
-    on_accent: tone(0x131311, Some(Color::White)),
-    selected: tone(0xdcdeca, None),
-    ask: tone(0x7a5a00, Some(Color::Magenta)),
-    deny: tone(0xa32a1e, Some(Color::Red)),
-    allow: tone(0x1d6b36, Some(Color::Green)),
-    info: tone(0x3a3a35, Some(Color::Cyan)),
+    second: tone(0x2a2a26, None),
+    muted: tone(0x56554f, Some(Color::DarkGray)),
+    accent_fill: tone(0xe6f438, Some(Color::LightGreen)),
+    on_accent: tone(0x131311, Some(Color::Black)),
+    accent_line: tone(0x6b7300, Some(Color::Green)),
+    ask: tone(0x6b5500, Some(Color::Magenta)),
+    ask_bg: tone(0xf6edbf, None),
+    ask_line: tone(0xc9b048, Some(Color::Magenta)),
+    deny: tone(0x9a2a1f, Some(Color::Red)),
+    deny_bg: tone(0xf8dcd6, None),
 };
 
 /// The nearest of the 256 terminal colours: the 6 by 6 by 6 cube or the
@@ -191,9 +210,14 @@ impl Theme {
         self.on(self.fg(self.palette().text), self.palette().background)
     }
 
-    /// Text on a raised panel.
-    pub fn surface(&self) -> Style {
+    /// Text on a panel: the sidebar, the record beside the list, a notice.
+    pub fn panel(&self) -> Style {
         self.on(self.fg(self.palette().text), self.palette().surface)
+    }
+
+    /// Names and key names.
+    pub fn strong(&self) -> Style {
+        self.fg(self.palette().text).add_modifier(Modifier::BOLD)
     }
 
     pub fn second(&self) -> Style {
@@ -204,25 +228,28 @@ impl Theme {
         self.fg(self.palette().muted)
     }
 
+    /// The name of a group or of a column.
+    pub fn label(&self) -> Style {
+        self.fg(self.palette().muted).add_modifier(Modifier::BOLD)
+    }
+
+    /// A rule between rows.
     pub fn line(&self) -> Style {
         self.fg(self.palette().line)
     }
 
-    pub fn heading(&self) -> Style {
-        self.fg(self.palette().second).add_modifier(Modifier::BOLD)
+    /// A rule between parts of the screen, and the edge of a panel.
+    pub fn line_strong(&self) -> Style {
+        self.fg(self.palette().line_strong)
     }
 
-    /// The accent as text: titles and the selection mark.
-    pub fn accent(&self) -> Style {
-        self.fg(self.palette().accent).add_modifier(Modifier::BOLD)
+    /// The accent as a line or a small mark: under the tab, the mark of the
+    /// selected row, the nodes of a row's evidence.
+    pub fn accent_line(&self) -> Style {
+        self.fg(self.palette().accent_line)
     }
 
-    /// The thin accent line under the label tab, and key names.
-    pub fn rule(&self) -> Style {
-        self.fg(self.palette().accent)
-    }
-
-    /// The label tab: dark text on the accent.
+    /// The tab of the open row: dark text on the accent.
     pub fn tab(&self) -> Style {
         let palette = self.palette();
         match self.depth {
@@ -240,16 +267,62 @@ impl Theme {
         }
     }
 
-    /// A status word: fine, needs you, refused, or neither.
+    /// The box that holds a count.
+    pub fn count(&self) -> Style {
+        self.on(self.fg(self.palette().muted), self.palette().raised)
+    }
+
+    /// Text that says the user is needed.
+    pub fn ask(&self) -> Style {
+        self.fg(self.palette().ask)
+    }
+
+    /// Text that says something failed.
+    pub fn deny(&self) -> Style {
+        self.fg(self.palette().deny)
+    }
+
+    /// True for a state that needs the user or failed.
+    fn loud(word: StatusWord) -> bool {
+        !matches!(word, StatusWord::Current | StatusWord::NoVersion)
+    }
+
+    /// A status word. A normal state is plain. Only a state that needs the
+    /// user or failed has a colour.
     pub fn status(&self, word: StatusWord) -> Style {
-        let palette = self.palette();
         match word {
-            StatusWord::Current => self.fg(palette.allow),
-            StatusWord::UpdateAvailable => self.fg(palette.ask),
-            StatusWord::Broken => self.fg(palette.deny),
-            StatusWord::NotChecked | StatusWord::CannotTell => self.fg(palette.info),
-            StatusWord::NoVersion => self.fg(palette.muted),
+            StatusWord::Current => self.second(),
+            StatusWord::NoVersion => self.muted(),
+            StatusWord::Broken => self.deny(),
+            StatusWord::UpdateAvailable | StatusWord::NotChecked | StatusWord::CannotTell => self.ask(),
         }
+    }
+
+    /// The same word as a chip, where the terminal can fill it: the state's
+    /// text on the state's own fill. None for a normal state.
+    pub fn chip(&self, word: StatusWord) -> Option<Style> {
+        if !self.fills() || !Theme::loud(word) {
+            return None;
+        }
+        let palette = self.palette();
+        let fill = if word == StatusWord::Broken { palette.deny_bg } else { palette.ask_bg };
+        Some(self.on(self.status(word), fill))
+    }
+
+    /// The inside of a gate: the box that waits for the user's answer.
+    pub fn gate(&self) -> Style {
+        self.on(self.fg(self.palette().text), self.palette().ask_bg)
+    }
+
+    /// The dashed edge of a gate.
+    pub fn gate_line(&self) -> Style {
+        self.on(self.fg(self.palette().ask_line), self.palette().ask_bg)
+    }
+
+    /// A reading that stopped, on the line of a row's evidence.
+    pub fn stopped(&self, failed: bool) -> Style {
+        let palette = self.palette();
+        if failed { self.on(self.deny(), palette.deny_bg) } else { self.on(self.ask(), palette.ask_bg) }
     }
 }
 

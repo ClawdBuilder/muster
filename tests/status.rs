@@ -2,8 +2,11 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::{fixture, gather, gather_with, row, row_at};
-use muster::checks::Options;
+use muster::catalog::Catalog;
+use muster::checks::{self, Options};
 use muster::model::{Installed, Item, Latest, LatestState, StatusWord, Summary, status_of};
 use muster::system::fake::FakeRun;
 
@@ -103,7 +106,7 @@ fn offline_every_latest_version_is_not_checked() {
     }
     assert_eq!(report.summary.current, 0);
     assert!(!report.summary.all_current);
-    assert!(report.summary.line().contains("8 not checked"), "{}", report.summary.line());
+    assert!(report.summary.line().contains("9 not checked"), "{}", report.summary.line());
 }
 
 #[test]
@@ -118,7 +121,32 @@ fn with_checks_turned_off_no_request_is_made() {
 
 #[test]
 fn an_item_with_no_published_latest_cannot_be_told() {
-    let (_, report) = gather(fixture("windows"));
+    // A user's entry replaces the built-in one: this one publishes nothing.
+    let mut catalog = Catalog::built_in();
+    let own = r#"
+format = 1
+
+[[agent]]
+id = "agy"
+name = "Antigravity"
+commands = ["agy"]
+
+  [[agent.install]]
+  kind = "file"
+  system = "windows"
+  path = "{localappdata}/agy/bin/agy.exe"
+  version_args = ["--version"]
+  update = ["update"]
+
+  [agent.latest]
+  source = "none"
+"#;
+    catalog.add_file("own.toml", own, false);
+    assert_eq!(catalog.problems(), Vec::<(&str, &str)>::new());
+    let sys = Arc::new(fixture("windows"));
+    let report = checks::gather(sys.clone(), Arc::new(catalog), Options::default());
+    sys.assert_clean();
+    assert!(!sys.fetched().iter().any(|url| url.contains("antigravity")), "nothing is asked for it");
     let agy = row(&report, "Antigravity");
     assert_eq!(agy.status.word, StatusWord::CannotTell);
     assert_eq!(agy.status.reason, "no published latest version; update with `agy update`");
@@ -147,6 +175,7 @@ fn version_output_that_cannot_be_read_cannot_be_told() {
     let agy = row(&report, "Antigravity");
     assert_eq!(agy.status.word, StatusWord::CannotTell);
     assert_eq!(agy.status.reason, "the output of `agy.exe --version` was not understood");
+    assert_eq!(agy.latest.version.as_deref(), Some("1.5.24"), "the latest side is still shown");
     let gh = row(&report, "GitHub CLI");
     assert_eq!(gh.status.word, StatusWord::CannotTell);
     assert_eq!(gh.status.reason, "`gh.exe --version` did not answer within 5 seconds");

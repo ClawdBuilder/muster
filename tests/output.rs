@@ -117,7 +117,7 @@ fn kind_narrows_the_list() {
 
     // The table's summary counts the rows it shows.
     let (text, _, _) = run(fixture("linux-wsl"), &["list", "--kind", "agents"]);
-    assert!(text.ends_with("7 rows: 2 current, 1 update available, 2 cannot tell, 2 broken.\n"), "{text}");
+    assert!(text.ends_with("7 rows: 3 current, 1 update available, 1 cannot tell, 2 broken.\n"), "{text}");
 
     let (text, _, _) = run(fixture("linux-wsl"), &["list", "--kind", "programs"]);
     assert!(text.contains("Programs (") && !text.contains("Agents ("), "{text}");
@@ -140,7 +140,7 @@ fn offline_makes_no_request_and_says_so_on_every_row() {
     let text = String::from_utf8(out).expect("UTF-8");
     assert_eq!(sys.fetched(), Vec::<String>::new());
     assert!(text.contains("offline: checks were turned off"), "{text}");
-    assert!(text.contains("8 not checked"), "{text}");
+    assert!(text.contains("9 not checked"), "{text}");
     assert!(!text.contains(" current"), "{text}");
 }
 
@@ -181,7 +181,8 @@ fn the_table_groups_rows_and_ends_with_notes_and_the_summary() {
         ]
     );
     assert!(text.contains("2.1.331 (stable)"), "the channel is shown beside the version:\n{text}");
-    assert!(text.contains("      no published latest version; update with `agy update`"), "{text}");
+    let agy = text.lines().find(|line| line.contains("Antigravity")).expect("the agy row");
+    assert!(agy.contains("1.5.23") && agy.contains("1.5.24") && agy.contains("update available"), "{agy}");
     assert!(text.contains("likely kubectl, not confirmed"), "{text}");
     assert!(text.ends_with(&format!("{}\n", report.summary.line())));
     assert!(!text.contains('\u{1b}'), "no colour codes unless asked");

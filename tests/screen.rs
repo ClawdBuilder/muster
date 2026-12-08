@@ -82,20 +82,22 @@ fn find(screen: &mut Screen, name: &str) {
 #[test]
 fn the_list_the_detail_and_the_summary_are_drawn() {
     let (_, _, mut screen) = loaded("windows");
-    let seen = text(&mut screen, 140, 44);
+    let seen = text(&mut screen, 130, 44);
     for part in [
         " muster ",
         "NAME",
         "INSTALLED",
         "LATEST",
         "STATUS",
-        "Agents (6)",
-        "Programs (",
-        "Your scripts (1)",
-        "Leftovers (2)",
-        "Unknown programs (2)",
-        "Managed by something else (",
+        "AGENTS  6",
+        "PROGRAMS  ",
+        "YOUR SCRIPTS  1",
+        "LEFTOVERS  2",
+        "UNKNOWN PROGRAMS  2",
+        "MANAGED BY SOMETHING ELSE  ",
         "m lists them",
+        "Ready",
+        "tab group",
         "1 of ",
         "q quit",
         "u update",
@@ -115,7 +117,12 @@ fn the_list_the_detail_and_the_summary_are_drawn() {
     assert!(seen.contains("> Antigravity"), "{seen}");
     assert!(seen.contains(r"Path       C:\Users\sam\AppData\Local\agy\bin\agy.exe"), "{seen}");
     assert!(seen.contains(r"Update     C:\Users\sam\AppData\Local\agy\bin\agy.exe update  (u)"), "{seen}");
-    assert!(seen.contains("Status     cannot tell  no published latest version"), "{seen}");
+    assert!(seen.contains("Status     update available  1.5.23 to 1.5.24"), "{seen}");
+    // The open row has its tab, with what it is beside it, on a rule.
+    let tab = seen.lines().position(|line| line.starts_with(" Antigravity   agent on windows")).expect("the tab");
+    assert!(seen.lines().nth(tab + 1).is_some_and(|line| line.starts_with("─────")), "{seen}");
+    // A window this wide has no sidebar.
+    assert!(!seen.contains("GROUPS"), "{seen}");
     // The summary is the same sentence the table ends with.
     assert!(seen.contains(&screen.summary().line()), "{seen}");
     assert!(!seen.contains("All "), "the summary must not overclaim:\n{seen}");
@@ -128,7 +135,7 @@ fn keys_move_the_selection() {
     assert_eq!(selected_name(&screen), "Claude Code");
     press(&mut screen, KeyCode::Char('j'));
     assert_eq!(selected_name(&screen), "Codex CLI");
-    let seen = text(&mut screen, 140, 44);
+    let seen = text(&mut screen, 130, 44);
     assert!(seen.contains("> Codex CLI"), "{seen}");
     assert!(
         seen.contains(r#"Update     "C:\Program Files\nodejs\npm.cmd" install -g @openai/codex@latest  (u)"#),
@@ -162,7 +169,7 @@ fn a_short_window_scrolls_to_keep_the_selection_in_sight() {
     press(&mut screen, KeyCode::Home);
     let seen = text(&mut screen, 100, 14);
     assert!(
-        seen.contains("Agents (6)") && seen.contains("> Antigravity"),
+        seen.contains("AGENTS  6") && seen.contains("> Antigravity"),
         "the heading comes back with the first row:\n{seen}"
     );
 }
@@ -199,7 +206,7 @@ fn the_filter_narrows_the_list() {
     press(&mut screen, KeyCode::Char('/'));
     type_text(&mut screen, "update available");
     press(&mut screen, KeyCode::Enter);
-    assert_eq!(screen.visible().len(), 6);
+    assert_eq!(screen.visible().len(), 7);
     press(&mut screen, KeyCode::Esc);
     press(&mut screen, KeyCode::Char('/'));
     type_text(&mut screen, "prettier");
@@ -211,7 +218,7 @@ fn managed_rows_are_counted_until_asked_for() {
     let (_, _, mut screen) = loaded("linux-wsl");
     let before = screen.visible().len();
     let seen = text(&mut screen, 120, 50);
-    assert!(seen.contains("Managed by something else (8)") && !seen.contains("rustc"), "{seen}");
+    assert!(seen.contains("MANAGED BY SOMETHING ELSE  8") && !seen.contains("rustc"), "{seen}");
     press(&mut screen, KeyCode::Char('m'));
     assert_eq!(screen.visible().len(), before + 8);
     let seen = text(&mut screen, 170, 70);
@@ -237,8 +244,9 @@ fn enter_opens_the_full_detail() {
         "Managed by itself (install: single file)",
         "Path       /home/sam/.local/bin/claude",
         "Real file  /home/sam/.local/share/claude/versions/2.1.334",
-        "Evidence",
-        "installed version: 2.1.334",
+        "EVIDENCE",
+        "■ installed version: 2.1.334",
+        "□ found: /home/sam/.local/bin/claude",
         "back to the list",
     ] {
         assert!(seen.contains(part), "{part:?} is not in the detail:\n{seen}");
@@ -404,7 +412,7 @@ fn the_list_is_shown_at_once_and_filled_in_as_readings_arrive() {
     screen.absorb(Msg::Closed);
     assert_eq!(screen.loading(), None);
     let seen = text(&mut screen, 120, 40);
-    assert!(seen.contains("23 rows: 2 current, 6 update available, 1 cannot tell, 14 no version."), "{seen}");
+    assert!(seen.contains("23 rows: 2 current, 7 update available, 14 no version."), "{seen}");
 }
 
 #[test]
@@ -424,6 +432,128 @@ fn notes_and_help_open_and_close() {
     let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
     press(&mut screen, KeyCode::Char('/'));
     assert!(matches!(screen.on_key(ctrl_c), Some(Request::Quit)), "ctrl-c quits from anywhere");
+}
+
+/// The cell where this text starts, in a drawn screen.
+fn cell_at<'a>(buffer: &'a Buffer, wanted: &str) -> &'a ratatui::buffer::Cell {
+    let area = buffer.area;
+    for y in 0..area.height {
+        let line: Vec<&str> = (0..area.width).map(|x| buffer[(x, y)].symbol()).collect();
+        let text: String = line.concat();
+        if let Some(at) = text.find(wanted) {
+            let x = text[..at].chars().count() as u16;
+            return &buffer[(x, y)];
+        }
+    }
+    panic!("{wanted:?} is not on the screen")
+}
+
+#[test]
+fn normal_states_are_quiet_and_only_what_needs_the_user_is_coloured() {
+    let (_, _, mut screen) = loaded("windows");
+    let dark = Theme { depth: Depth::Full, ground: Ground::Dark };
+    let buffer = drawn(&mut screen, &dark, 130, 44);
+    let (ink, second, muted) =
+        (Color::Rgb(0xf0, 0xef, 0xe9), Color::Rgb(0xd9, 0xd8, 0xd0), Color::Rgb(0x9e, 0x9d, 0x95));
+    let (lime, ask, ask_fill) =
+        (Color::Rgb(0xe6, 0xf4, 0x38), Color::Rgb(0xf2, 0xdc, 0x6d), Color::Rgb(0x32, 0x2c, 0x14));
+    // "current" is plain text. "update available" is an amber chip.
+    let current = cell_at(&buffer, "current           itself");
+    assert_eq!(current.fg, second);
+    let behind = cell_at(&buffer, "update available  npm");
+    assert_eq!((behind.fg, behind.bg), (ask, ask_fill));
+    assert_eq!(cell_at(&buffer, "no version").fg, muted);
+    // Lime is spent on the open row: its mark, its tab and the rule under it.
+    let mark = cell_at(&buffer, "■ Antigravity");
+    assert_eq!((mark.fg, mark.bg), (lime, Color::Rgb(0x23, 0x24, 0x1b)));
+    let tab = cell_at(&buffer, " Antigravity ◣");
+    assert_eq!((tab.fg, tab.bg), (Color::Rgb(0x13, 0x13, 0x11), lime));
+    // Keys and the name of the program are ink, not lime.
+    assert_eq!(cell_at(&buffer, "muster").fg, ink);
+    assert_eq!(cell_at(&buffer, "q quit").fg, ink);
+    assert_eq!(cell_at(&buffer, "AGENTS").fg, muted);
+    // The counts at the bottom: only the one that needs the user is coloured.
+    assert_eq!(cell_at(&buffer, "7 update available").fg, ask);
+    assert_eq!(cell_at(&buffer, " current, ").fg, muted);
+    assert_eq!(cell_at(&buffer, "■ Ready").fg, lime);
+
+    // On the light theme lime is a fill only: its lines are olive.
+    let light = drawn(&mut screen, &Theme { depth: Depth::Full, ground: Ground::Light }, 130, 44);
+    let tab = cell_at(&light, " Antigravity ◣");
+    assert_eq!((tab.fg, tab.bg), (Color::Rgb(0x13, 0x13, 0x11), lime));
+    assert_eq!(cell_at(&light, "■ Antigravity").fg, Color::Rgb(0x6b, 0x73, 0x00));
+    assert_eq!(cell_at(&light, "update available  npm").fg, Color::Rgb(0x6b, 0x55, 0x00));
+}
+
+#[test]
+fn a_wide_window_lists_the_groups_and_puts_the_record_beside_the_list() {
+    let (_, _, mut screen) = loaded("windows");
+    let seen = text(&mut screen, 200, 40);
+    let lines: Vec<&str> = seen.lines().collect();
+    // The sidebar: each group with its count, and what needs the user in it.
+    assert!(lines[2].starts_with("  GROUPS"), "{seen}");
+    let side: String = lines[3].chars().take(27).collect();
+    assert!(side.starts_with("> Agents") && side.trim_end().ends_with('6'), "{seen}");
+    assert!(lines[4].trim_start().starts_with("4 update available"), "{seen}");
+    assert!(seen.contains("  Managed elsewhere") && seen.contains("  Unknown programs"), "{seen}");
+    assert!(!seen.contains("SYSTEMS"), "one system needs no list of systems:\n{seen}");
+    // The list is in the middle and the record is beside it, not under it.
+    let head = lines[2];
+    assert!(
+        head.contains("NAME") && head.contains("STATUS") && head.contains(" Antigravity   agent on windows"),
+        "{head}"
+    );
+    assert!(head.find("NAME") < head.find(" Antigravity "), "{head}");
+    let codex =
+        lines.iter().find(|line| line.contains("Codex CLI") && line.contains("0.173.0")).expect("the codex row");
+    assert!(codex.contains('│'), "the record has an edge:\n{codex}");
+    assert!(seen.contains("EVIDENCE") && seen.contains("□ found: "), "{seen}");
+
+    // Tab goes to the first row of the next group, and round to the first.
+    assert!(press(&mut screen, KeyCode::Tab).is_none());
+    assert_eq!(selected_name(&screen), "GitHub CLI");
+    let seen = text(&mut screen, 200, 40);
+    assert!(seen.lines().any(|line| line.starts_with("> Programs")), "{seen}");
+    press(&mut screen, KeyCode::BackTab);
+    assert_eq!(selected_name(&screen), "Antigravity");
+    press(&mut screen, KeyCode::BackTab);
+    assert_eq!(selected_name(&screen), "birdtool", "before the first group comes the last one that is listed");
+    press(&mut screen, KeyCode::Tab);
+    assert_eq!(selected_name(&screen), "Antigravity");
+}
+
+#[test]
+fn a_reading_that_stopped_is_a_bar_on_the_rows_line_and_the_question_is_a_dashed_box() {
+    let mut sys = fixture("windows");
+    sys.go_offline();
+    let sys = Arc::new(sys);
+    let mut session = Session::new(sys.clone(), false, false);
+    let mut screen = Screen::new(false, false);
+    let inbox = session.load();
+    while let Ok(msg) = inbox.recv_timeout(Duration::from_secs(60)) {
+        session.absorb(&mut screen, msg);
+    }
+    find(&mut screen, "codex");
+    press(&mut screen, KeyCode::Enter);
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("■ installed version: 0.166.0"), "{seen}");
+    assert!(seen.contains("━ latest version: not checked, offline"), "{seen}");
+    let buffer = drawn(&mut screen, &Theme { depth: Depth::Full, ground: Ground::Dark }, 120, 40);
+    let stopped = cell_at(&buffer, "latest version: not checked");
+    assert_eq!((stopped.fg, stopped.bg), (Color::Rgb(0xf2, 0xdc, 0x6d), Color::Rgb(0x32, 0x2c, 0x14)));
+
+    // The confirmation waits for an answer: its edge is dashed.
+    let (_, session, mut screen) = loaded("windows");
+    find(&mut screen, "codex");
+    session.open_plan(&mut screen, Verb::Update);
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("┌ Confirm ╌╌") && seen.contains("╎ Update Codex CLI 0.166.0"), "{seen}");
+    // A notice does not wait: its edge is solid.
+    assert!(press(&mut screen, KeyCode::Char('n')).is_none());
+    find(&mut screen, "helm");
+    session.open_plan(&mut screen, Verb::Update);
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("┌ Update Helm ──") && !seen.contains('╌'), "{seen}");
 }
 
 fn theme_of(vars: &[(&str, &str)], windows: bool) -> Theme {
@@ -496,7 +626,8 @@ fn each_colour_depth_uses_only_its_own_colours() {
         assert!(sixteen.contains(&Color::Yellow) && sixteen.contains(&Color::DarkGray));
     }
     let sixteen = drawn(&mut screens[0], &Theme { depth: Depth::Sixteen, ground: Ground::Dark }, 120, 40);
-    assert!(sixteen.content.iter().any(|cell| cell.fg == Color::Green), "current is green");
+    assert!(!sixteen.content.iter().any(|cell| cell.fg == Color::Green), "a normal state has no colour of its own");
+    assert!(sixteen.content.iter().any(|cell| cell.fg == Color::LightGreen), "the accent marks the open row");
 }
 
 #[test]

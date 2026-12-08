@@ -38,3 +38,7 @@ location = "https://github.com/helm/helm/releases/tag/v4.3.2"
 [[web]]
 url = "https://github.com/yt-dlp/yt-dlp/releases/latest"
 location = "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23"
+
+[[web]]
+url = "https://github.com/google-antigravity/antigravity-cli/releases/latest"
+location = "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.24"

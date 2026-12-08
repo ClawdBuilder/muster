@@ -67,13 +67,14 @@ settings = ["~/.pi"]
   kind = "npm"
   package = "@earendil-works/pi-coding-agent"
 
-  # Pi's own managed install. Its update command has not been checked, so
-  # muster offers none.
+  # Pi's own managed install. `pi update --self` updates pi and leaves its
+  # extensions alone. It keeps the earlier release in its own folder.
   [[agent.install]]
   kind = "folder"
   system = "windows"
   path = "~/.pi/agent/bin/pi.cmd"
   version_file = "~/.pi/agent/install/current-version"
+  update = ["update", "--self"]
   bundled = ["fd", "rg"]
 
   [[agent.install]]
@@ -81,6 +82,7 @@ settings = ["~/.pi"]
   system = "linux"
   path = "~/.pi/agent/bin/pi"
   version_file = "~/.pi/agent/install/current-version"
+  update = ["update", "--self"]
   bundled = ["fd", "rg"]
 
   [agent.latest]
@@ -125,9 +127,10 @@ commands = ["agy"]
   update = ["update"]
   leftovers = ["agy.*.old"]
 
-  # No place that publishes the latest version has been found.
+  # Its releases are on GitHub, tagged with the plain version.
   [agent.latest]
-  source = "none"
+  source = "github"
+  repo = "google-antigravity/antigravity-cli"
 
 [[agent]]
 id = "hermes"

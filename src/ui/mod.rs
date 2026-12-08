@@ -55,6 +55,15 @@ pub enum Line {
     Gap,
 }
 
+/// One group of rows: its heading, and whether its rows are listed one by
+/// one or only counted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub title: String,
+    pub rows: Vec<usize>,
+    pub listed: bool,
+}
+
 /// What is drawn over the list.
 #[derive(Clone, Debug, Default)]
 pub enum Overlay {
@@ -182,21 +191,31 @@ impl Screen {
         self.show_managed || !self.filter.trim().is_empty()
     }
 
+    /// The groups that have rows, in the order shown.
+    pub fn groups(&self) -> Vec<Group> {
+        let kinds = Kind::ALL.iter().map(|kind| Group {
+            title: kind.heading().to_string(),
+            rows: self.group(Some(*kind)),
+            listed: true,
+        });
+        let managed = std::iter::once(Group {
+            title: MANAGED.to_string(),
+            rows: self.group(None),
+            listed: self.managed_listed(),
+        });
+        kinds.chain(managed).filter(|group| !group.rows.is_empty()).collect()
+    }
+
     /// The list from top to bottom: a heading for each group that has rows.
     pub fn lines(&self) -> Vec<Line> {
         let mut lines = Vec::new();
-        let kinds = Kind::ALL.iter().map(|kind| (kind.heading().to_string(), self.group(Some(*kind)), true));
-        let managed = std::iter::once((MANAGED.to_string(), self.group(None), self.managed_listed()));
-        for (title, rows, listed) in kinds.chain(managed) {
-            if rows.is_empty() {
-                continue;
-            }
+        for group in self.groups() {
             if !lines.is_empty() {
                 lines.push(Line::Gap);
             }
-            lines.push(Line::Heading { title, count: rows.len() });
-            if listed {
-                lines.extend(rows.into_iter().map(Line::Row));
+            lines.push(Line::Heading { title: group.title, count: group.rows.len() });
+            if group.listed {
+                lines.extend(group.rows.into_iter().map(Line::Row));
             }
         }
         lines
@@ -223,6 +242,25 @@ impl Screen {
     pub fn selected(&self) -> Option<&Item> {
         let visible = self.visible();
         self.position().and_then(|position| visible.get(position)).map(|&index| &self.items[index])
+    }
+
+    /// The item of the selected row.
+    pub fn selected_index(&self) -> Option<usize> {
+        let visible = self.visible();
+        self.position().and_then(|position| visible.get(position).copied())
+    }
+
+    /// Moves to the first row of the next group, or of the one before. The
+    /// last group is followed by the first.
+    fn jump(&mut self, forward: bool) {
+        let groups: Vec<Group> = self.groups().into_iter().filter(|group| group.listed).collect();
+        let visible = self.visible();
+        let Some(chosen) = self.selected_index() else { return };
+        let Some(at) = groups.iter().position(|group| group.rows.contains(&chosen)) else { return };
+        let next = if forward { (at + 1) % groups.len() } else { (at + groups.len() - 1) % groups.len() };
+        if let Some(position) = visible.iter().position(|&index| index == groups[next].rows[0]) {
+            self.select(position);
+        }
     }
 
     /// Selects the row at this place, or the nearest one.
@@ -366,6 +404,8 @@ impl Screen {
             KeyCode::PageDown => self.step(page),
             KeyCode::Home | KeyCode::Char('g') => self.select(0),
             KeyCode::End | KeyCode::Char('G') => self.select(usize::MAX),
+            KeyCode::Tab if !self.expanded => self.jump(true),
+            KeyCode::BackTab if !self.expanded => self.jump(false),
             KeyCode::Char('/') => {
                 self.expanded = false;
                 self.typing = true;
