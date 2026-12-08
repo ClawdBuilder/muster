@@ -63,5 +63,5 @@ jobs:
           --repo "${{ github.repository }}"
           --draft
           --title "${{ github.ref_name }}"
-          --notes "The Windows file is not signed. Windows may warn before running it."
+          --notes "Install it with the lines in https://github.com/${{ github.repository }}#install. The Windows file is not signed, so Windows may warn before running a copy that a browser downloaded."
           muster-windows-x86_64.exe muster-linux-x86_64 SHA256SUMS

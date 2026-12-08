@@ -169,11 +169,13 @@ homepage = "https://github.com/jgm/pandoc/releases"
   source = "github"
   repo = "jgm/pandoc"
 
-# muster itself, so it does not list its own file as unknown.
+# muster itself, so it does not list its own file as unknown. Its latest
+# version is the newest release of its own repository.
 [[program]]
 id = "muster"
 name = "muster"
 commands = ["muster"]
+homepage = "https://github.com/ClawdBuilder/muster/releases"
 
   [[program.install]]
   kind = "file"
@@ -182,4 +184,5 @@ commands = ["muster"]
   version_pattern = '^muster (\S+)'
 
   [program.latest]
-  source = "none"
+  source = "github"
+  repo = "ClawdBuilder/muster"

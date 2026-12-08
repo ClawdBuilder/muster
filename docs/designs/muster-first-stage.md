@@ -123,7 +123,12 @@ Three facts make a simple list wrong:
 *   **Removing hand-copied programs in this stage.** Proposed above (moved
     aside, restorable). The owner has not confirmed it.
 *   **Licence.** Answered 2026-12-03: MIT.
-*   **How muster itself is installed and updated** on each system.
+*   **How muster itself is installed and updated.** Answered 2026-12-08: an
+    install script for each system (`install.ps1`, `install.sh`) downloads the
+    newest release, checks it against `SHA256SUMS` and puts it in
+    `~/.local/bin`. Running the script again updates. muster lists itself and
+    reads its latest version from its own releases. There is no setup window:
+    muster is one file.
 
 ## Critical User Journeys (CUJs)
 
@@ -1065,7 +1070,7 @@ Each step ends with something that can be run and checked.
     *   One real update (codex through npm) and one move aside with restore.
     *   `muster list` with the network off shows "not checked" on every row.
 
-## What was built (2026-12-03, screen reworked 2026-12-05)
+## What was built (2026-12-03, screen reworked 2026-12-05, install scripts 2026-12-08)
 
 Build-order steps 1 to 7 are done. For step 7 the source is on GitHub under
 the MIT licence. The release workflow builds both programs for a version tag
@@ -1108,6 +1113,12 @@ owner publishes the draft.
     the tab key, the confirmation and a notice.
 *   No network: `--offline` on both systems, a dead proxy on Windows, and a
     network-less namespace (`unshare -rn`) in WSL. Rows show "not checked".
+*   The install scripts were run against a web server on the same machine:
+    `install.ps1` in Windows PowerShell 5.1 and PowerShell 7, `install.sh`
+    with `sh` and `bash` in WSL. The cases were a first install, an update,
+    an update while the old program was running, a wrong checksum and a
+    missing file. The PATH step was run on a scratch registry key, so the
+    owner's PATH was not changed.
 
 ### Measured on the owner's systems (release builds)
 
@@ -1181,7 +1192,10 @@ program. The screen does not wait: each row fills in when its answer comes.
 
 ### Left open
 
-*   How muster itself is installed and updated.
+*   Signing the Windows file. Until then Windows may warn before running a
+    copy that a browser downloaded. The install script's download carries no
+    such mark.
+*   A winget package.
 
 --------------------------------------------------------------------------------
 

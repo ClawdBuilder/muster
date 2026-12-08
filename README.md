@@ -10,7 +10,7 @@ It reads what already exists. Nothing has to be installed through it.
 
 The first stage is built: agent CLIs and hand-installed programs, on Windows and on Linux. Skills, plugins and system packages are later stages.
 
-Ready-made programs for Windows and Linux are attached to the releases of this repository, with their SHA-256 checksums. The Windows file is not signed, so Windows may warn before running it. Or build it from this folder.
+Ready-made programs for Windows and Linux are attached to the releases of this repository, with their SHA-256 checksums. See Install. Or build it from this folder.
 
 The licence is MIT; see `LICENSE`.
 
@@ -24,6 +24,29 @@ The licence is MIT; see `LICENSE`.
 *   Prints the same facts as JSON.
 
 What it does not do: it never runs a file it has not identified, never acts without asking, never asks for administrator or sudo rights, and never acts on what another manager owns.
+
+## Install
+
+Windows, in PowerShell:
+
+```
+irm https://raw.githubusercontent.com/ClawdBuilder/muster/main/install.ps1 | iex
+```
+
+Linux, and inside WSL:
+
+```
+curl -fsSL https://raw.githubusercontent.com/ClawdBuilder/muster/main/install.sh | sh
+```
+
+Each script downloads the newest release, checks the file against `SHA256SUMS` and puts it in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows). It uses no administrator or sudo rights. On Windows it adds that folder to your user PATH when it is missing. On Linux it prints the line to add. Then open a new terminal and run `muster`.
+
+There is no setup window. muster is one file and has nothing else to set up.
+
+*   **Update:** run the same line again. muster lists itself under Programs and shows when a newer release exists.
+*   **Remove:** delete the file. The folders muster writes to are listed under "Where muster keeps its files".
+*   **By hand:** download `muster-windows-x86_64.exe` or `muster-linux-x86_64` from the [releases](https://github.com/ClawdBuilder/muster/releases), check it against `SHA256SUMS`, name it `muster.exe` or `muster` and copy it to a folder on your PATH. The Windows file is not signed, so Windows may warn before running a copy that a browser downloaded.
+*   **Settings:** `MUSTER_INSTALL_DIR` names another folder, `MUSTER_VERSION` names a release tag such as `v0.1.1`, and `MUSTER_NO_MODIFY_PATH=1` (Windows) leaves PATH alone.
 
 ## Build
 
@@ -57,7 +80,7 @@ On Windows the build needs a C compiler for one dependency: either the Visual St
 
 `<id>` is a row's id from `muster list --json`, its path, or its catalog id or name when that names one row (`muster update codex`).
 
-Two options work with every command: `--offline` makes no web requests, and `--wsl` (on Windows) adds the rows of the WSL system. For `--wsl` the Linux muster must be on PATH inside WSL, for example at `~/.local/bin/muster`.
+Two options work with every command: `--offline` makes no web requests, and `--wsl` (on Windows) adds the rows of the WSL system. For `--wsl` the Linux muster must be on PATH inside WSL: run the Linux install line there.
 
 ### Keys in the screen
 
