@@ -32,6 +32,88 @@
         return $true
     }
 
+    # One line that is drawn again and again while a download runs, so the
+    # person watching sees it move. Nothing is drawn when the output is not a
+    # console (a log, a pipe).
+    $state = @{ Drawn = 0; Frame = 0 }
+    $live = $false
+    try { $live = ($Host.Name -eq 'ConsoleHost') -and -not [Console]::IsOutputRedirected } catch { $live = $false }
+
+    function Show-MusterLine([string]$Text) {
+        if (-not $live) { return }
+        $room = [Math]::Max(20, [Console]::WindowWidth - 1)
+        if ($Text.Length -gt $room) { $Text = $Text.Substring(0, $room) }
+        $pad = ' ' * [Math]::Max(0, $state.Drawn - $Text.Length)
+        Write-Host -NoNewline ([char]13 + $Text + $pad)
+        $state.Drawn = $Text.Length
+    }
+
+    function Clear-MusterLine {
+        if ($live -and $state.Drawn -gt 0) { Write-Host -NoNewline ([char]13 + (' ' * $state.Drawn) + [char]13) }
+        $state.Drawn = 0
+    }
+
+    function Get-MusterSpin {
+        $state.Frame = ($state.Frame + 1) % 4
+        return '|/-\'[$state.Frame]
+    }
+
+    function Format-MusterProgress([long]$Got, $Total) {
+        if (-not $Total) { return ('  {0} {1:N1} MB' -f (Get-MusterSpin), ($Got / 1MB)) }
+        $width = 24
+        $done = [int][Math]::Floor($width * $Got / $Total)
+        $bar = ([string][char]0x2588) * $done + ([string][char]0x2591) * ($width - $done)
+        return ('  {0}  {1,3}%  {2:N1} of {3:N1} MB' -f $bar, [int][Math]::Floor(100 * $Got / $Total), ($Got / 1MB), ($Total / 1MB))
+    }
+
+    # Waits for a task. While it waits it draws the line that $Line gives, and
+    # it gives up when the server is silent for a minute.
+    function Wait-MusterTask($Task, [scriptblock]$Line) {
+        $until = [DateTime]::UtcNow.AddSeconds(60)
+        while (-not ([IAsyncResult]$Task).AsyncWaitHandle.WaitOne(80)) {
+            Show-MusterLine (& $Line)
+            if ([DateTime]::UtcNow -gt $until) { throw 'the server did not answer for 60 seconds' }
+        }
+        return $Task.GetAwaiter().GetResult()
+    }
+
+    # Downloads one file and returns its size in bytes.
+    function Get-MusterFile($Client, [string]$Url, [string]$Path) {
+        $response = $null; $in = $null; $out = $null
+        try {
+            $site = ([Uri]$Url).Host
+            $response = Wait-MusterTask ($Client.GetAsync($Url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead)) { '  ' + (Get-MusterSpin) + ' Connecting to ' + $site }
+            if (-not $response.IsSuccessStatusCode) { throw ('the server answered {0}' -f [int]$response.StatusCode) }
+            $total = $response.Content.Headers.ContentLength
+            $in = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+            $out = [IO.File]::Create($Path)
+            $buffer = New-Object byte[] 81920
+            $got = [long]0
+            $drawnAt = [DateTime]::MinValue
+            while ($true) {
+                $count = Wait-MusterTask ($in.ReadAsync($buffer, 0, $buffer.Length)) { Format-MusterProgress $got $total }
+                if ($count -le 0) { break }
+                $out.Write($buffer, 0, $count)
+                $got += $count
+                if (([DateTime]::UtcNow - $drawnAt).TotalMilliseconds -ge 80) {
+                    Show-MusterLine (Format-MusterProgress $got $total)
+                    $drawnAt = [DateTime]::UtcNow
+                }
+            }
+            if ($total -and $got -ne $total) { throw ('it stopped after {0} of {1} bytes' -f $got, $total) }
+            return $got
+        } catch {
+            $reason = $_.Exception
+            while ($reason.InnerException) { $reason = $reason.InnerException }
+            throw ('Could not download {0}: {1}. Nothing was installed.' -f $Url, $reason.Message.TrimEnd('.'))
+        } finally {
+            Clear-MusterLine
+            if ($out) { $out.Dispose() }
+            if ($in) { $in.Dispose() }
+            if ($response) { $response.Dispose() }
+        }
+    }
+
     $repo = 'ClawdBuilder/muster'
     $asset = 'muster-windows-x86_64.exe'
 
@@ -52,9 +134,17 @@
     try {
         $new = Join-Path $tmp $asset
         $sums = Join-Path $tmp 'SHA256SUMS'
-        Write-Host "Downloading $base/$asset"
-        Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile $new
-        Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $sums
+        Add-Type -AssemblyName System.Net.Http
+        $client = New-Object System.Net.Http.HttpClient
+        $client.DefaultRequestHeaders.UserAgent.ParseAdd('muster-install')
+        try {
+            Write-Host "Downloading $base/$asset"
+            $size = Get-MusterFile $client "$base/$asset" $new
+            Write-Host ('  Downloaded {0:N1} MB.' -f ($size / 1MB))
+            $null = Get-MusterFile $client "$base/SHA256SUMS" $sums
+        } finally {
+            $client.Dispose()
+        }
 
         $want = $null
         foreach ($line in (Get-Content -LiteralPath $sums)) {
@@ -63,6 +153,7 @@
         if (-not $want) { throw "SHA256SUMS has no line for $asset. Nothing was installed." }
         $got = (Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash
         if ($got -ne $want) { throw "The checksum of $asset does not match SHA256SUMS (got $got, expected $want). Nothing was installed." }
+        Write-Host '  Checked against SHA256SUMS.'
 
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $dir = (Resolve-Path -LiteralPath $dir).ProviderPath
