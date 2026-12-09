@@ -11,7 +11,7 @@ use crate::catalog::{Catalog, Entry, InstallSpec, SpecKind};
 use crate::checks::{self, Options};
 use crate::model::{Action, How, InstallKind, Item, Kind, Owner, StatusWord, Verb};
 use crate::platform::{Dirs, SystemKind};
-use crate::system::{FileKind, RunRequest, System, exists};
+use crate::system::{FileKind, RunOutput, RunRequest, System, exists};
 
 pub mod log;
 pub mod restore;
@@ -97,6 +97,43 @@ pub struct Plan {
     pub warnings: Vec<String>,
     /// Why muster will not run it. The command is still shown.
     pub blocked: Option<String>,
+}
+
+impl Plan {
+    /// True when the action asks the user nothing while it runs: npm, or a
+    /// move that muster does itself. The screen stays open for these.
+    pub fn asks_nothing(&self) -> bool {
+        match self.action.how {
+            How::MoveAside => true,
+            How::Run => self.item.install.kind == InstallKind::Npm,
+            How::Hint => false,
+        }
+    }
+}
+
+/// Where the output of a command goes while it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    /// To the terminal: the command's output and questions are seen as they
+    /// are.
+    Terminal,
+    /// muster keeps it and reports its last lines when the command fails.
+    /// Only for a command that asks nothing.
+    Kept,
+}
+
+/// The longest a command may run when muster keeps its output.
+pub const KEPT_RUN_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+/// The last lines a command printed, for the report of a failure.
+fn last_lines(ran: &RunOutput) -> Vec<String> {
+    let text = format!("{}\n{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| line.chars().filter(|letter| !letter.is_control()).take(200).collect::<String>().trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(8)..].to_vec()
 }
 
 /// Finds the item the user means: by its full id, or by a catalog id, name or
@@ -363,12 +400,13 @@ pub struct Outcome {
 
 /// Runs a planned action and reads the item again. The new state comes from
 /// that reading, not from the exit code alone. Call only after the user has
-/// confirmed.
+/// confirmed. `output` says where the command's output goes.
 pub fn carry_out(
     sys: Arc<dyn System>,
     catalog: Arc<Catalog>,
     plan: &Plan,
     options: Options,
+    output: Output,
 ) -> Result<Outcome, String> {
     if let Some(blocked) = &plan.blocked {
         return Err(blocked.clone());
@@ -376,13 +414,26 @@ pub fn carry_out(
     let dirs = Dirs::read(sys.as_ref());
     let before = plan.item.clone();
     let mut exit = None;
+    let mut stopped = false;
+    let mut said = Vec::new();
     let mut lines = Vec::new();
     let command = plan.action.command.clone();
     match plan.action.how {
         How::Run => {
             let (program, args) = command.split_first().ok_or("The action has no command.")?;
-            match sys.run_attached(program, args) {
-                Ok(code) => exit = code,
+            let ran = match output {
+                Output::Terminal => sys.run_attached(program, args).map(|code| (code, false, Vec::new())),
+                Output::Kept => {
+                    let request = RunRequest { program, args, time_limit: KEPT_RUN_LIMIT, output_cap: 64 * 1024 };
+                    sys.run(&request).map(|ran| (ran.code, ran.timed_out, last_lines(&ran)))
+                }
+            };
+            match ran {
+                Ok((code, timed_out, tail)) => {
+                    exit = code;
+                    stopped = timed_out;
+                    said = tail;
+                }
                 Err(error) => {
                     let message = format!("{program} could not be started: {error}");
                     log::append(sys.as_ref(), &dirs, &log::Entry::new(sys.now(), plan, None, None, Some(&message)));
@@ -414,9 +465,16 @@ pub fn carry_out(
 
     let name = &before.name;
     let was = before.installed.version.clone().unwrap_or_else(|| "an unknown version".to_string());
-    let failed = exit.is_some_and(|code| code != 0);
-    if failed {
+    let failed = stopped || exit.is_some_and(|code| code != 0);
+    if stopped {
+        let minutes = KEPT_RUN_LIMIT.as_secs() / 60;
+        lines.push(format!("The command did not end within {minutes} minutes and was stopped."));
+    } else if failed {
         lines.push(format!("The command ended with exit code {}.", exit.unwrap_or_default()));
+    }
+    if failed && !said.is_empty() {
+        lines.push("Its last lines:".to_string());
+        lines.extend(said.iter().map(|line| format!("  {line}")));
     }
     match (&after, plan.verb) {
         (Some(after), Verb::Update) => {
@@ -468,7 +526,7 @@ pub fn act(
         prompter.say("Nothing was changed.");
         return Ok(());
     }
-    let outcome = carry_out(sys, catalog, &plan, options)?;
+    let outcome = carry_out(sys, catalog, &plan, options, Output::Terminal)?;
     prompter.say("");
     prompter.say(&outcome.message);
     Ok(())

@@ -362,10 +362,16 @@ The catalog names one source per item:
     of the program that will run, and what it will change. If a process is
     running from the item's file, muster says so first: on Windows a running
     program cannot be replaced.
-*   **Running.** muster leaves its screen, runs the command attached to the
-    terminal so that its prompts and output are visible, then returns and reads
-    the item again. The new state comes from that reading, not from the exit
-    code alone.
+*   **Running.** npm and a move by muster ask the user nothing. For these the
+    screen stays open and shows the command, a bar that moves and a clock.
+    muster keeps npm's output and shows its last lines when npm fails. No key
+    ends muster while the action runs, and a command that has not ended
+    after 30 minutes is stopped. An item's own update command may ask a
+    question, so for it muster leaves its screen and runs the command
+    attached to the terminal, then returns. Either way muster reads the item
+    again afterwards. The new state comes from that reading, not from the
+    exit code alone. `muster update` and `muster remove` on the command line
+    always run attached.
 *   **Remove.** Through the manager's command where there is one (`npm
     uninstall -g`). An identified hand-copied program is moved to muster's
     restore folder with a note of where it came from. Settings folders are left
@@ -483,6 +489,9 @@ The layout follows the Jig workbench screens. Its parts:
     notes and muster's version. Under it, the keys.
 *   **A confirmation** that shows the full command before anything runs. Its
     box has a dashed amber edge, the mark of something that waits.
+*   **A running panel** while npm or a move runs: the command, a track with
+    an amber run that moves from side to side, and the time so far. When the
+    action ends, the panel gives the result and how long it took.
 
 The record is under the list. In a window of 192 columns or more it is beside
 the list. In a window too short for both, the list stays and enter opens the
@@ -1070,7 +1079,7 @@ Each step ends with something that can be run and checked.
     *   One real update (codex through npm) and one move aside with restore.
     *   `muster list` with the network off shows "not checked" on every row.
 
-## What was built (2026-12-03, screen reworked 2026-12-05, install scripts 2026-12-08)
+## What was built (2026-12-03, screen reworked 2026-12-05, install scripts 2026-12-08, running panel 2026-12-09)
 
 Build-order steps 1 to 7 are done. For step 7 the source is on GitHub under
 the MIT licence. The release workflow builds both programs for a version tag
@@ -1080,7 +1089,7 @@ owner publishes the draft.
 ### Checked
 
 *   `cargo test`, `cargo fmt --check` and `cargo clippy --all-targets -- -D
-    warnings` pass on Windows and in WSL. The same 129 tests run on both.
+    warnings` pass on Windows and in WSL. The same 133 tests run on both.
 *   The same checks pass on GitHub's Linux and Windows machines. The Windows
     one uses the standard `msvc` toolchain, which could not be installed
     locally.
@@ -1119,6 +1128,14 @@ owner publishes the draft.
     an update while the old program was running, a wrong checksum and a
     missing file. The PATH step was run on a scratch registry key, so the
     owner's PATH was not changed.
+*   The install scripts show the download as it goes: in PowerShell a
+    spinner while connecting and then a bar with the percentage and the
+    size, on Linux curl's own bar. Both were watched in a pseudo-terminal
+    against a slow web server.
+*   The running panel was watched in a pseudo-terminal on both systems with
+    a real npm update of a small public package in a throwaway folder: the
+    bar moved, the clock ran, `q` and ctrl+c did nothing, and the result
+    and the log entry were right.
 
 ### Measured on the owner's systems (release builds)
 

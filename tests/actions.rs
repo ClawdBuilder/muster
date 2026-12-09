@@ -5,7 +5,7 @@ mod common;
 use std::sync::Arc;
 
 use common::{Scripted, catalog, fixture, gather, row, row_at};
-use muster::actions::{self, find_item, plan, restore};
+use muster::actions::{self, Output, find_item, plan, restore};
 use muster::checks::Options;
 use muster::model::{How, Report, StatusWord, Verb};
 use muster::platform::Dirs;
@@ -171,6 +171,56 @@ fn a_failed_command_leaves_the_row_unchanged_and_is_logged() {
     assert_eq!(log[0]["after"]["version"], "0.233.0");
 }
 
+#[test]
+fn a_command_whose_output_muster_keeps_reports_its_last_lines_when_it_fails() {
+    let (sys, report) = windows();
+    let dirs = Dirs::read(sys.as_ref());
+    let droid = plan(sys.as_ref(), &catalog(), &dirs, row(&report, "Droid"), Verb::Update).expect("a plan");
+    assert!(droid.asks_nothing(), "npm asks nothing, so its output can be kept");
+    let outcome = actions::carry_out(sys.clone(), catalog(), &droid, Options::default(), Output::Kept)
+        .expect("a failed command is reported, not a crash");
+    assert_eq!(
+        outcome.message,
+        "The command ended with exit code 1.\nIts last lines:\n  npm error code EPERM\nDroid is still 0.233.0 (update available)."
+    );
+    assert_eq!(log_lines(&sys, LOG)[0]["exit"], 1);
+
+    // A command that works says nothing more than before.
+    let codex = plan(sys.as_ref(), &catalog(), &dirs, row(&report, "Codex CLI"), Verb::Update).expect("a plan");
+    let outcome =
+        actions::carry_out(sys.clone(), catalog(), &codex, Options::default(), Output::Kept).expect("it runs");
+    assert_eq!(outcome.message, "Codex CLI: 0.166.0 to 0.173.0. Now current.");
+
+    // A move by muster asks nothing. An item's own updater may ask, so it
+    // keeps the terminal.
+    let helm = plan(sys.as_ref(), &catalog(), &dirs, row(&report, "Helm"), Verb::Remove).expect("a plan");
+    assert!(helm.asks_nothing());
+    let agy = plan(sys.as_ref(), &catalog(), &dirs, row(&report, "Antigravity"), Verb::Update).expect("a plan");
+    assert_eq!(agy.action.how, How::Run);
+    assert!(!agy.asks_nothing());
+}
+
+#[test]
+fn a_kept_command_that_never_ends_is_stopped_and_said_so() {
+    let mut sys = fixture("windows");
+    sys.add_run(FakeRun {
+        program: NPM.to_string(),
+        args: ["install", "-g", "@openai/codex@latest"].map(String::from).to_vec(),
+        stdout: "idealTree: timing\n".to_string(),
+        times_out: true,
+        ..FakeRun::default()
+    });
+    let (sys, report) = gather(sys);
+    let codex = plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), row(&report, "Codex CLI"), Verb::Update)
+        .expect("a plan");
+    let outcome =
+        actions::carry_out(sys.clone(), catalog(), &codex, Options::default(), Output::Kept).expect("reported");
+    assert_eq!(
+        outcome.message,
+        "The command did not end within 30 minutes and was stopped.\nIts last lines:\n  idealTree: timing\nCodex CLI is still 0.166.0 (update available)."
+    );
+}
+
 /// Reads the machine again after an action changed it.
 fn gather_again(sys: &Arc<FakeSystem>) -> (Arc<FakeSystem>, Report) {
     let report = muster::checks::gather(sys.clone(), catalog(), Options::default());
@@ -195,7 +245,7 @@ fn the_npm_prefix_check_stops_an_npm_that_does_not_own_the_folder() {
     assert!(prompter.text().contains("Command:  npm install -g @openai/codex@latest"));
     assert!(prompter.asked.is_empty());
     assert!(!sys.ran().iter().any(|line| line.contains("install -g")));
-    assert!(actions::carry_out(sys.clone(), catalog(), &plan, Options::default()).is_err());
+    assert!(actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Terminal).is_err());
 }
 
 #[test]

@@ -9,14 +9,14 @@ pub mod view;
 
 use std::io::{self, Write};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::actions::{self, Plan};
+use crate::actions::{self, Outcome, Output, Plan};
 use crate::catalog::Catalog;
 use crate::checks::{self, Event, Options};
 use crate::latest;
@@ -75,6 +75,16 @@ pub enum Overlay {
     Notice {
         title: String,
         text: String,
+    },
+    /// An action is running. No key closes it.
+    Running {
+        title: String,
+        /// The command, or what muster itself is doing.
+        what: String,
+        /// What to expect while it runs.
+        note: String,
+        /// How long it has run. The loop keeps this up to date.
+        elapsed: Duration,
     },
     Help,
 }
@@ -351,9 +361,29 @@ impl Screen {
         }
     }
 
+    /// Tells the panel of a running action how long it has run.
+    pub fn set_elapsed(&mut self, now: Duration) {
+        if let Overlay::Running { elapsed, .. } = &mut self.overlay {
+            *elapsed = now;
+        }
+    }
+
+    /// Puts what an action reported in place of its running panel.
+    pub fn done(&mut self, text: &str, elapsed: Duration) {
+        let title = match &self.overlay {
+            Overlay::Running { title, .. } => title.clone(),
+            _ => "Done".to_string(),
+        };
+        self.overlay = Overlay::Notice { title, text: format!("{text}\n\nTook {}.", took(elapsed)) };
+    }
+
     /// Acts on one key. Returns what the loop has to do, when the key asks
     /// for more than a change of the screen.
     pub fn on_key(&mut self, key: KeyEvent) -> Option<Request> {
+        // A running action is not left half done: no key ends it or muster.
+        if matches!(self.overlay, Overlay::Running { .. }) {
+            return None;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Some(Request::Quit);
         }
@@ -373,7 +403,7 @@ impl Screen {
                 };
             }
             // Any key closes these.
-            Overlay::Notice { .. } | Overlay::Help => return None,
+            Overlay::Notice { .. } | Overlay::Help | Overlay::Running { .. } => return None,
             Overlay::None => {}
         }
         if self.typing {
@@ -515,10 +545,46 @@ impl Session {
         };
     }
 
-    /// Carries out a plan the user said yes to, and puts the row as read
-    /// afterwards into the list. Returns the lines for the user.
+    /// Starts a plan the user said yes to on a thread of its own, and shows
+    /// on the screen that it is running. Only for an action that asks
+    /// nothing. The result arrives on the channel; give it to `finish`.
+    pub fn start(&self, screen: &mut Screen, plan: &Plan) -> Receiver<Result<Outcome, String>> {
+        let name = &plan.item.name;
+        let (title, what, note) = match (plan.action.how, plan.verb) {
+            (How::MoveAside, _) => (
+                format!("Remove {name}"),
+                format!("Moving {} to muster's restore folder", plan.item.paths.found),
+                "muster then reads the row again.".to_string(),
+            ),
+            (_, verb) => (
+                format!("{} {name}", if verb == Verb::Update { "Update" } else { "Remove" }),
+                plan.action.short_command().unwrap_or_default(),
+                "npm prints nothing until it ends. A large package can take a few minutes.".to_string(),
+            ),
+        };
+        screen.overlay = Overlay::Running { title, what, note, elapsed: Duration::ZERO };
+        let (sender, receiver) = mpsc::channel();
+        let (sys, catalog, options, plan) =
+            (Arc::clone(&self.sys), Arc::clone(&self.catalog), self.options, plan.clone());
+        thread::spawn(move || {
+            let _ = sender.send(actions::carry_out(sys, catalog, &plan, options, Output::Kept));
+        });
+        receiver
+    }
+
+    /// Carries out a plan the user said yes to with the terminal handed to
+    /// the command, and puts the row as read afterwards into the list.
+    /// Returns the lines for the user.
     pub fn carry_out(&self, screen: &mut Screen, plan: &Plan) -> String {
-        let text = match actions::carry_out(Arc::clone(&self.sys), Arc::clone(&self.catalog), plan, self.options) {
+        let result =
+            actions::carry_out(Arc::clone(&self.sys), Arc::clone(&self.catalog), plan, self.options, Output::Terminal);
+        self.finish(screen, result)
+    }
+
+    /// Puts the row as read after an action into the list. Returns the
+    /// lines for the user.
+    pub fn finish(&self, screen: &mut Screen, result: Result<Outcome, String>) -> String {
+        let text = match result {
             Ok(outcome) => {
                 screen.replace(&outcome.before.id, outcome.after);
                 outcome.message
@@ -527,6 +593,15 @@ impl Session {
         };
         screen.message = text.lines().last().map(str::to_string);
         text
+    }
+}
+
+/// A length of time in words: "8 s", "1 min 12 s".
+pub fn took(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs();
+    match (seconds / 60, seconds % 60) {
+        (0, seconds) => format!("{seconds} s"),
+        (minutes, seconds) => format!("{minutes} min {seconds} s"),
     }
 }
 
@@ -550,9 +625,32 @@ fn event_loop(
     let failed = |error: io::Error| format!("the terminal failed: {error}");
     let mut inbox = session.load();
     let mut stale = true;
+    // The action that is running inside the screen: when it started, and
+    // where its result arrives.
+    let mut job: Option<(Instant, Receiver<Result<Outcome, String>>)> = None;
     loop {
         while let Ok(msg) = inbox.try_recv() {
             session.absorb(screen, msg);
+            stale = true;
+        }
+        if let Some((started, done)) = job.take() {
+            match done.try_recv() {
+                Ok(result) => {
+                    let text = session.finish(screen, result);
+                    screen.done(&text, started.elapsed());
+                }
+                Err(TryRecvError::Empty) => {
+                    screen.set_elapsed(started.elapsed());
+                    job = Some((started, done));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    screen.done(
+                        "The action stopped without a result. Press r to read the rows again.",
+                        started.elapsed(),
+                    );
+                }
+            }
+            // Drawn again on every turn, so the bar moves and the clock runs.
             stale = true;
         }
         if stale {
@@ -582,13 +680,21 @@ fn event_loop(
                 inbox = session.load();
             }
             Some(Request::Plan(verb)) => session.open_plan(screen, verb),
+            // npm and a move ask nothing, so the screen stays open and shows
+            // that the action is running.
+            Some(Request::Run(plan)) if plan.asks_nothing() => {
+                job = Some((Instant::now(), session.start(screen, &plan)));
+            }
             Some(Request::Run(plan)) => {
-                // The command runs on the plain terminal, so its own output
-                // and questions are seen as they are.
+                // An item's own updater may ask a question, so it runs on the
+                // plain terminal: its output and questions are seen as they
+                // are.
                 ratatui::restore();
                 println!("{}\n", actions::describe(&plan));
+                println!("Running it now. What follows is the command's own output.\n");
+                let started = Instant::now();
                 let text = session.carry_out(screen, &plan);
-                println!("\n{text}\n");
+                println!("\n{text}\nTook {}.\n", took(started.elapsed()));
                 print!("Press Enter to return to muster. ");
                 let _ = io::stdout().flush();
                 let _ = io::stdin().read_line(&mut String::new());

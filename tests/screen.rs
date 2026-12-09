@@ -306,6 +306,72 @@ fn an_update_shows_the_exact_command_and_waits_for_yes() {
 }
 
 #[test]
+fn an_npm_update_runs_inside_the_screen_which_shows_that_it_is_running() {
+    let (sys, session, mut screen) = loaded("windows");
+    find(&mut screen, "codex");
+    session.open_plan(&mut screen, Verb::Update);
+    let Some(Request::Run(plan)) = press(&mut screen, KeyCode::Char('y')) else {
+        panic!("yes hands the plan to the loop")
+    };
+    assert!(plan.asks_nothing(), "npm asks nothing, so the screen stays open");
+    let done = session.start(&mut screen, &plan);
+
+    // While it runs: the command, a bar that moves and a clock.
+    screen.set_elapsed(Duration::from_secs(72));
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains(" Update Codex CLI "), "{seen}");
+    assert!(seen.contains("npm install -g @openai/codex@latest"), "{seen}");
+    assert!(seen.contains("Running for 1:12. npm prints nothing until it ends."), "{seen}");
+    assert!(seen.contains("Wait for it to end."), "{seen}");
+    let bar = |seen: &str| seen.lines().find(|line| line.contains('━')).map(str::to_string).expect("a bar");
+    screen.set_elapsed(Duration::from_millis(72_600));
+    assert_ne!(bar(&seen), bar(&text(&mut screen, 120, 40)), "the bar moves");
+    // It also fits a small window.
+    let small = text(&mut screen, 62, 12);
+    assert!(small.contains("Running for 1:12.") && small.contains('━'), "{small}");
+
+    // No key ends the action or muster while it runs.
+    assert!(press(&mut screen, KeyCode::Char('q')).is_none());
+    assert!(press(&mut screen, KeyCode::Esc).is_none());
+    assert!(screen.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)).is_none());
+    assert!(matches!(screen.overlay, Overlay::Running { .. }));
+
+    // When it ends, the row is read again and the result waits for a key.
+    let result = done.recv_timeout(Duration::from_secs(60)).expect("the action reports");
+    let said = session.finish(&mut screen, result);
+    assert_eq!(said, "Codex CLI: 0.166.0 to 0.173.0. Now current.");
+    screen.done(&said, Duration::from_secs(75));
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("Codex CLI: 0.166.0 to 0.173.0. Now current."), "{seen}");
+    assert!(seen.contains("Took 1 min 15 s.") && seen.contains("Press any key."), "{seen}");
+    assert!(sys.ran().contains(&r"C:\Program Files\nodejs\npm.cmd install -g @openai/codex@latest".to_string()));
+    let codex = screen.selected().expect("codex is still selected");
+    assert_eq!((codex.installed.version.as_deref(), codex.status.word), (Some("0.173.0"), StatusWord::Current));
+    assert!(press(&mut screen, KeyCode::Enter).is_none());
+    assert!(matches!(screen.overlay, Overlay::None));
+    sys.assert_clean();
+}
+
+#[test]
+fn a_failed_npm_update_shows_what_npm_said() {
+    let (sys, session, mut screen) = loaded("windows");
+    find(&mut screen, "droid");
+    session.open_plan(&mut screen, Verb::Update);
+    let Some(Request::Run(plan)) = press(&mut screen, KeyCode::Char('y')) else {
+        panic!("yes hands the plan to the loop")
+    };
+    let done = session.start(&mut screen, &plan);
+    let result = done.recv_timeout(Duration::from_secs(60)).expect("the action reports");
+    let said = session.finish(&mut screen, result);
+    screen.done(&said, Duration::from_secs(8));
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("The command ended with exit code 1."), "{seen}");
+    assert!(seen.contains("npm error code EPERM"), "{seen}");
+    assert!(seen.contains("Droid is still 0.233.0 (update available).") && seen.contains("Took 8 s."), "{seen}");
+    sys.assert_clean();
+}
+
+#[test]
 fn a_removal_moves_the_file_aside_and_the_row_leaves_the_list() {
     let (sys, session, mut screen) = loaded("windows");
     find(&mut screen, "helm");

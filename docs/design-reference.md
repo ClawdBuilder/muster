@@ -13,7 +13,7 @@ activity screens were read before muster's screen was reworked on 2026-12-05.
 | **On a light background lime is a fill only.** Lines and text that would be lime are olive. | The tab keeps its lime fill under dark text. The mark, the rule and the nodes are olive. |
 | **A label names a group.** Small capitals in the muted colour, with a count. | `AGENTS  6`, `PROGRAMS  3`, `EVIDENCE`, the column names, `GROUPS` in the sidebar. |
 | **A rule, not a shadow.** Depth is a one-pixel line or a step in tone. Corners are square. | Single-line rules. The sidebar, the record beside the list and a notice are one tone above the background. |
-| **A solid edge means present. A dashed edge means waiting.** | The confirmation, an empty list and a reading still to come are dashed. A notice is solid. |
+| **A solid edge means present. A dashed edge means waiting.** | The confirmation, an empty list and a reading still to come are dashed. A notice and the panel of a running action are solid. The run that moves along that panel's track is amber, like the "Reading" square. |
 | **No filled main button.** The action is set apart by weight. | In the confirmation the keys `y` and `n` are bold. Nothing is filled with lime. |
 
 The workbench draws a ticket as a line of stages with a node for each, and a hold as a bar across that

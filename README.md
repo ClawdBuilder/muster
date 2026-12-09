@@ -18,7 +18,7 @@ The licence is MIT; see `LICENSE`.
 
 *   Lists every program in your own PATH folders in one of these groups: agents, programs, your scripts, leftovers of updates, unknown programs, and programs that something else manages.
 *   Shows the installed version, the latest version and a status for each agent and program it identifies.
-*   Updates an item through the item's own command or through npm, after showing the exact command and getting a "yes".
+*   Updates an item through the item's own command or through npm, after showing the exact command and getting a "yes". An npm command runs inside the screen, which shows a moving bar and the time so far.
 *   Removes an npm package through npm. Moves a hand-copied program to a restore folder instead of deleting it.
 *   On Windows, adds the rows of the WSL system with `--wsl`.
 *   Prints the same facts as JSON.

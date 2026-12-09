@@ -7,6 +7,7 @@
 //! waiting. Nothing has a shadow: depth is a line or a step in tone.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -917,11 +918,7 @@ fn popup(
     gate: bool,
     theme: &Theme,
 ) {
-    let width = area.width.saturating_sub(4).min(96);
-    if width < 12 || area.height < 5 {
-        return;
-    }
-    let inside = usize::from(width - 4);
+    let inside = panel_inside(area);
     // A run of empty lines is shown as one.
     let mut lines: Vec<String> = Vec::new();
     for line in text.lines() {
@@ -929,6 +926,29 @@ fn popup(
             continue;
         }
         lines.extend(wrap(line.trim_end(), inside));
+    }
+    let lines: Vec<TextLine<'static>> = lines.into_iter().map(TextLine::from).collect();
+    panel(frame, area, title, lines, foot, gate, theme);
+}
+
+/// How wide the text inside a panel can be in this window.
+fn panel_inside(area: Rect) -> usize {
+    usize::from(area.width.saturating_sub(4).min(96).saturating_sub(4))
+}
+
+/// The panel itself, around lines that already fit.
+fn panel(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    lines: Vec<TextLine<'static>>,
+    foot: Option<TextLine<'static>>,
+    gate: bool,
+    theme: &Theme,
+) {
+    let width = area.width.saturating_sub(4).min(96);
+    if width < 12 || area.height < 5 {
+        return;
     }
     let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX).min(area.height - 2);
     let rect = Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
@@ -949,8 +969,33 @@ fn popup(
     if let Some(foot) = foot {
         block = block.title_bottom(foot);
     }
-    let lines: Vec<TextLine<'static>> = lines.into_iter().map(TextLine::from).collect();
     frame.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// A track with a lit run that moves from side to side: something is going
+/// on, and how much is left is not known.
+fn moving_bar(width: usize, elapsed: Duration, theme: &Theme) -> TextLine<'static> {
+    let run = (width / 5).clamp(3, 10).min(width);
+    let room = width - run;
+    let step = usize::try_from(elapsed.as_millis() / 60).unwrap_or(0);
+    let at = match room {
+        0 => 0,
+        room => {
+            let turn = step % (2 * room);
+            if turn <= room { turn } else { 2 * room - turn }
+        }
+    };
+    TextLine::from(vec![
+        Span::styled("─".repeat(at), theme.line()),
+        Span::styled("━".repeat(run), theme.ask()),
+        Span::styled("─".repeat(room - at), theme.line()),
+    ])
+}
+
+/// Minutes and seconds, as a clock shows them.
+fn clock(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs();
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 fn overlay(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
@@ -970,6 +1015,18 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
         Overlay::Notice { title, text } => {
             let foot = TextLine::from(Span::styled(" Press any key. ", theme.muted()));
             popup(frame, area, title, text, Some(foot), false, theme);
+        }
+        Overlay::Running { title, what, note, elapsed } => {
+            let inside = panel_inside(area);
+            let mut lines: Vec<TextLine<'static>> = Vec::new();
+            lines.extend(wrap(what, inside).into_iter().map(|line| TextLine::from(Span::styled(line, theme.strong()))));
+            lines.push(TextLine::default());
+            lines.push(moving_bar(inside.min(48), *elapsed, theme));
+            lines.push(TextLine::default());
+            let said = format!("Running for {}. {note}", clock(*elapsed));
+            lines.extend(wrap(&said, inside).into_iter().map(TextLine::from));
+            let foot = TextLine::from(Span::styled(" Wait for it to end. ", theme.muted()));
+            panel(frame, area, title, lines, Some(foot), false, theme);
         }
         Overlay::Help => {
             let foot = TextLine::from(Span::styled(" Press any key. ", theme.muted()));
