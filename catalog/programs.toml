@@ -87,6 +87,9 @@ homepage = "https://github.com/superfly/flyctl/releases"
   source = "github"
   repo = "superfly/flyctl"
 
+# Concourse fly. Its own update takes the version of the Concourse server
+# behind a target, so the command needs a target's name. ~/.flyrc lists the
+# targets: each name is on a line of its own, two spaces in.
 [[program]]
 id = "concourse-fly"
 name = "Concourse fly"
@@ -98,6 +101,9 @@ homepage = "https://github.com/concourse/concourse/releases"
   contains = "github.com/concourse/concourse"
   version_args = ["--version"]
   version_pattern = '^v?(\d+\.\d+\.\d+\S*)'
+  update = ["-t", "{target}", "sync"]
+  update_value = { name = "target", file = "~/.flyrc", pattern = '^  "?([^\s":]+)"?:\s*$' }
+  update_note = "fly takes the version of the Concourse server behind the target, so that the two match. That version can be older than the newest release."
 
   [program.latest]
   source = "github"
@@ -170,6 +176,50 @@ winget = "JohnMacFarlane.Pandoc"
   [program.latest]
   source = "github"
   repo = "jgm/pandoc"
+
+# Postman CLI. It comes from npm, or from Postman's own install script. The
+# script copies one file: among the app aliases on Windows, and to
+# ~/.local/bin or /usr/local/bin on Linux. `postman update` updates such a
+# copy the way it was installed. npm's "latest" tag is the newest release of
+# both.
+[[program]]
+id = "postman"
+name = "Postman CLI"
+commands = ["postman"]
+homepage = "https://learning.postman.com/docs/postman-cli/postman-cli-installation/"
+settings = ["~/.postman"]
+
+  [[program.install]]
+  kind = "npm"
+  package = "postman-cli"
+
+  [[program.install]]
+  kind = "file"
+  system = "windows"
+  path = "{localappdata}/Microsoft/WindowsApps/postman.exe"
+  version_args = ["--version"]
+  version_seconds = 15
+  update = ["update"]
+
+  [[program.install]]
+  kind = "file"
+  system = "linux"
+  path = "~/.local/bin/postman"
+  version_args = ["--version"]
+  version_seconds = 15
+  update = ["update"]
+
+  [[program.install]]
+  kind = "file"
+  system = "linux"
+  path = "/usr/local/bin/postman"
+  version_args = ["--version"]
+  version_seconds = 15
+  update = ["update"]
+
+  [program.latest]
+  source = "npm"
+  package = "postman-cli"
 
 # muster itself, so it does not list its own file as unknown. Its latest
 # version is the newest release of its own repository, and it updates itself

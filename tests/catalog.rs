@@ -208,6 +208,39 @@ fn other_mistakes_are_named() {
 }
 
 #[test]
+fn a_value_for_the_update_command_must_fit_the_command() {
+    let with = |lines: &str| {
+        GOOD.replace("  version_args = [\"--version\"]", &format!("  version_args = [\"--version\"]\n{lines}"))
+    };
+    let value = |name: &str, pattern: &str| {
+        format!("  update_value = {{ name = \"{name}\", file = \"~/.rgrc\", pattern = '{pattern}' }}")
+    };
+
+    let good = with(&format!(
+        "  update = [\"--to\", \"{{profile}}\"]\n{}\n  update_note = \"It follows the profile.\"",
+        value("profile", r"^(\S+):$")
+    ));
+    let mut catalog = Catalog::default();
+    catalog.add_file("test.toml", &good, false);
+    assert_eq!(catalog.problems(), Vec::<(&str, &str)>::new());
+
+    let unused = problem_of(&with(&format!("  update = [\"self-update\"]\n{}", value("profile", r"^(\S+):$"))));
+    assert!(unused.contains("no argument of `update` has {profile}"), "{unused}");
+
+    let no_update = problem_of(&with(&value("profile", r"^(\S+):$")));
+    assert!(no_update.contains("no argument of `update` has {profile}"), "{no_update}");
+
+    let name = problem_of(&with(&format!("  update = [\"{{My Profile}}\"]\n{}", value("My Profile", r"^(\S+):$"))));
+    assert!(name.contains("must be one lower-case word"), "{name}");
+
+    let no_group = problem_of(&with(&format!("  update = [\"{{profile}}\"]\n{}", value("profile", r"^\S+:$"))));
+    assert!(no_group.contains("needs a group in brackets around the value"), "{no_group}");
+
+    let note = problem_of(&with("  update_note = \" \""));
+    assert!(note.contains("`update_note` must be one line of text"), "{note}");
+}
+
+#[test]
 fn a_bad_file_is_skipped_and_the_others_are_still_read() {
     let mut sys = FakeSystem::new(SystemKind::Linux);
     sys.set_env("HOME", "/home/sam");

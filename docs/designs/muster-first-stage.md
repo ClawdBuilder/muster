@@ -780,7 +780,7 @@ Each step ends with something that can be run and checked.
 *   **Type / Scope**: Built-in catalog data.
 *   **Proposed Changes**: One `[[program]]` entry for each hand-installed
     program found on the owner's systems that is public (for example gh, helm,
-    kubectl, skaffold, fly, yt-dlp, uv, mongosh, pandoc). Each has `commands`,
+    kubectl, skaffold, fly, yt-dlp, uv, mongosh, pandoc, and since 2026-12-10 Postman CLI). Each has `commands`,
     at least one identifying sign, the version arguments and pattern, and a
     latest source. Programs that are not public are left out; the owner adds
     them in his own catalog file.
@@ -1116,7 +1116,7 @@ owner publishes the draft.
 ### Checked
 
 *   `cargo test`, `cargo fmt --check` and `cargo clippy --all-targets -- -D
-    warnings` pass on Windows and in WSL. The same 154 tests run on both.
+    warnings` pass on Windows and in WSL. The same 158 tests run on both.
 *   The same checks pass on GitHub's Linux and Windows machines. The Windows
     one uses the standard `msvc` toolchain, which could not be installed
     locally.
@@ -1246,6 +1246,14 @@ program. The screen does not wait: each row fills in when its answer comes.
 *   **Leftovers can be removed.** The plan listed leftovers and offered
     nothing for them. The owner asked to remove them, so their rows now
     offer a deletion; see "Removing a leftover" under "Actions".
+*   **An update command can take a value from the program's settings.**
+    Concourse fly has one update command, `fly -t TARGET sync`. It takes the
+    version of the Concourse server behind the target, so that the two
+    match, and that version can be older than the newest release. The
+    catalog fields `update_value` and `update_note` say where the target's
+    name is read from (`~/.flyrc`) and what the update does. With exactly one
+    target muster offers the command. With none or several it shows the
+    command for the user to fill in.
 *   **The winget command is shown, not run.** See "No extra rights" under
     "Actions". The catalog field `winget` holds the id.
 *   **npm hides part of a path.** npm prints `***` in place of a path part
@@ -1282,9 +1290,13 @@ program. The screen does not wait: each row fills in when its answer comes.
     users. winget brings up the Windows administrator prompt, and asking for
     administrator rights is a non-goal, so muster only shows the command.
 *   An update for a hand-copied program that has no update command of its
-    own, such as a GitHub CLI or Helm file in a home folder. muster would
-    have to download and unpack the publisher's release, as it now does for
-    itself.
+    own, such as a GitHub CLI or Helm file in a home folder. Two ways are
+    open. muster could download and unpack the publisher's release, as it
+    now does for itself; the catalog would then need a download address and
+    a checksum address for every program. Or muster could hand the program
+    to a general manager that already knows where each program is published
+    (the owner's suggestion, 2026-12-10) and update it through that
+    manager, as it does through npm.
 
 --------------------------------------------------------------------------------
 

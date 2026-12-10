@@ -687,7 +687,7 @@
         "prefix": null
       },
       "owner": {
-        "type": "nobody"
+        "type": "itself"
       },
       "installed": {
         "state": "read",
@@ -718,8 +718,13 @@
         },
         {
           "fact": "owner",
-          "value": "nobody",
-          "source": "a single file in your home folder with no updater"
+          "value": "itself",
+          "source": "it has its own update command"
+        },
+        {
+          "fact": "update target",
+          "value": "none",
+          "source": "read from ~/.flyrc"
         },
         {
           "fact": "installed version",
@@ -732,7 +737,7 @@
           "verb": "update",
           "how": "hint",
           "command": [],
-          "text": "muster has no update command for this install. See https://github.com/concourse/concourse/releases"
+          "text": "fly takes the version of the Concourse server behind the target, so that the two match. That version can be older than the newest release. ~/.flyrc names no target yet, so muster cannot fill in the command: fly -t TARGET sync"
         },
         {
           "verb": "remove",

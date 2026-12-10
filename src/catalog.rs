@@ -44,6 +44,31 @@ pub enum SpecKind {
     Git,
 }
 
+/// A value that an update command needs and that the program's own settings
+/// file holds. muster fills it in only when the file holds exactly one.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValueSpec {
+    /// What the value is called: "target". In `update` it is written in curly
+    /// brackets.
+    pub name: String,
+    /// The settings file that holds the values.
+    pub file: String,
+    /// A pattern whose first group is one value. Each match is one value.
+    pub pattern: String,
+}
+
+impl ValueSpec {
+    /// The place in an `update` argument that the value goes to.
+    pub fn hole(&self) -> String {
+        format!("{{{}}}", self.name)
+    }
+
+    pub fn regex(&self) -> Option<Regex> {
+        Regex::new(&format!("(?m){}", self.pattern)).ok()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstallSpec {
@@ -80,6 +105,14 @@ pub struct InstallSpec {
     /// The arguments of the program's own update command.
     #[serde(default)]
     pub update: Option<Vec<String>>,
+    /// A value the update command needs, which the program's own settings
+    /// hold: a target, a profile.
+    #[serde(default)]
+    pub update_value: Option<ValueSpec>,
+    /// A line shown with the update, for a program whose update does not
+    /// simply fetch the newest release.
+    #[serde(default)]
+    pub update_note: Option<String>,
     /// Names of files an updater leaves beside the program.
     #[serde(default)]
     pub leftovers: Vec<String>,
@@ -501,6 +534,35 @@ fn check_entry(entry: &Entry, problems: &mut Vec<String>) {
         }
         if install.update.as_ref().is_some_and(Vec::is_empty) {
             problem(format!("{place}: `update` is an empty list"));
+        }
+        if let Some(value) = &install.update_value {
+            let hole = value.hole();
+            if value.name.is_empty() || !value.name.chars().all(|c| c.is_ascii_lowercase()) {
+                problem(format!("{place}: the name of `update_value` must be one lower-case word, such as \"target\""));
+            } else if !install.update.iter().flatten().any(|arg| arg.contains(&hole)) {
+                problem(format!(
+                    "{place}: `update_value` is named {:?}, and no argument of `update` has {hole}",
+                    value.name
+                ));
+            }
+            if value.file.trim().is_empty() {
+                problem(format!("{place}: `update_value` needs the `file` that holds the value"));
+            }
+            match Regex::new(&value.pattern) {
+                Ok(regex) if regex.captures_len() < 2 => {
+                    problem(format!(
+                        "{place}: the pattern of `update_value` needs a group in brackets around the value"
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    problem(format!("{place}: the pattern of `update_value` is not a valid pattern: {error}"));
+                }
+            }
+        }
+        if install.update_note.as_ref().is_some_and(|note| note.trim().is_empty() || note.chars().any(char::is_control))
+        {
+            problem(format!("{place}: `update_note` must be one line of text"));
         }
         if let Some(pattern) = &install.version_pattern {
             match Regex::new(pattern) {

@@ -133,6 +133,8 @@ group the row is listed under.
 | `version_pattern` | A pattern whose first group is the version in that output. When left out, the first thing that looks like a version is taken. |
 | `version_seconds` | How many seconds the program gets to print its version, from 1 to 30. 5 when left out. For a program that is slow to start. |
 | `update` | The arguments of the program's own update command, as a list. |
+| `update_value` | A value the update command needs and the program's own settings file holds, such as the name of a target: `{ name = "target", file = "~/.flyrc", pattern = '...' }`. `name` is one lower-case word; write it in curly brackets in `update` where the value goes (`["-t", "{target}", "sync"]`). Each match of the first group of `pattern` in `file` is one value. With exactly one value muster offers the command. With none or several it shows the command for you to fill in. |
+| `update_note` | One line shown with the update, for a program whose update does not simply fetch the newest release. |
 | `leftovers` | Names of files an updater leaves beside the program. `*` stands for any text. |
 | `bundled` | Other commands the install puts in the same folder. They are listed as "comes with X". |
 
@@ -187,6 +189,7 @@ programs are counted and not listed.
 | `contains` shorter than 6 characters | "at least 6 characters" |
 | An id used twice in one file | "the id ... is used twice" |
 | A pattern without a group | "needs a group" |
+| An `update_value` whose name is not in curly brackets in any argument of `update` | "no argument of `update` has {name}" |
 | `version_seconds` below 1 or above 30 | "must be from 1 to 30" |
 | A field muster does not know | The field is named. |
 
@@ -199,3 +202,6 @@ programs are counted and not listed.
     carry public package names and nothing about the machine.
 *   It runs `update` and removal commands only after showing the exact
     command and getting a "yes".
+*   It reads at most 256 KB of the `file` of an `update_value` and keeps
+    only the values the pattern matches. A value that starts with `-` is
+    left out, so that the program cannot read it as an option.

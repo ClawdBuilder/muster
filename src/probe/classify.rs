@@ -14,7 +14,7 @@ use super::path_scan::{Found, Scan, Zone};
 use super::version::{RUN_LIMIT, VersionJob};
 use super::{LatestJob, Probe};
 use crate::actions::{Offer, offered, offered_for_leftover};
-use crate::catalog::{Catalog, DEFAULT_VERSION_PATTERN, Entry, EntryKind, Source, SpecKind};
+use crate::catalog::{Catalog, DEFAULT_VERSION_PATTERN, Entry, EntryKind, InstallSpec, Source, SpecKind};
 use crate::model::{
     Evidence, FileFacts, Install, InstallKind, Installed, Item, Kind, Latest, Owner, Paths, Status, StatusWord,
     SystemRef,
@@ -139,7 +139,7 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
 
     for (found, identity) in scan.found.iter().zip(&identities) {
         if let Identity::Identified(identified) = identity {
-            let (item, job) = identified_item(&system, dirs, found, identified, npm.as_deref());
+            let (item, job) = identified_item(sys, &system, dirs, found, identified, npm.as_deref());
             if item.latest.state == crate::model::LatestState::Pending {
                 latest_jobs.push(LatestJob { id: item.id.clone(), entry: identified.entry.id.clone() });
             }
@@ -227,7 +227,27 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
     Probe { system, items, notes: scan.notes.clone(), version_jobs, latest_jobs }
 }
 
+/// The values the program's settings file holds for its update command: one
+/// for each match of the catalog's pattern. A value that would be read as an
+/// option is left out.
+fn update_values(sys: &dyn System, dirs: &Dirs, spec: &InstallSpec) -> Vec<String> {
+    let Some(value) = &spec.update_value else { return Vec::new() };
+    let (Some(path), Some(pattern)) = (dirs.expand(&value.file), value.regex()) else { return Vec::new() };
+    let Ok(content) = sys.read(&path, 256 * 1024) else { return Vec::new() };
+    let text = String::from_utf8_lossy(&content);
+    let mut values: Vec<String> = Vec::new();
+    for found in pattern.captures_iter(&text).filter_map(|captures| captures.get(1)) {
+        let found = found.as_str();
+        let plain = !found.is_empty() && !found.starts_with('-') && !found.chars().any(char::is_control);
+        if plain && !values.iter().any(|value| value == found) {
+            values.push(found.to_string());
+        }
+    }
+    values
+}
+
 fn identified_item(
+    sys: &dyn System,
     system: &SystemRef,
     dirs: &Dirs,
     found: &Found,
@@ -291,8 +311,21 @@ fn identified_item(
         Source::None => Latest::no_source(),
         _ => Latest::pending(),
     };
-    item.actions =
-        offered(&Offer { kind: system.kind, entry, spec, path: &found.path, is_link: found.is_link, in_home, npm });
+    let values = update_values(sys, dirs, spec);
+    if let Some(value) = &spec.update_value {
+        let held = if values.is_empty() { "none".to_string() } else { values.join(", ") };
+        item.evidence.push(Evidence::new(format!("update {}", value.name), held, format!("read from {}", value.file)));
+    }
+    item.actions = offered(&Offer {
+        kind: system.kind,
+        entry,
+        spec,
+        path: &found.path,
+        is_link: found.is_link,
+        in_home,
+        npm,
+        values: &values,
+    });
     item.refresh_status();
     (item, job)
 }

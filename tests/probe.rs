@@ -225,6 +225,54 @@ fn an_identified_program_outside_the_home_folder_gets_a_version_and_no_removal()
 }
 
 #[test]
+fn postman_cli_is_identified_from_npm_and_from_its_own_installer() {
+    use muster::model::Verb;
+    use muster::system::fake::FakeWeb;
+    let published = || FakeWeb {
+        url: "https://registry.npmjs.org/-/package/postman-cli/dist-tags".to_string(),
+        body: r#"{"canary": "1.98.0-canary-1", "latest": "1.97.2"}"#.to_string(),
+        ..FakeWeb::default()
+    };
+
+    // From npm, under nvm.
+    let node = "/home/sam/.nvm/versions/node/v26.1.0";
+    let mut sys = fixture("linux-wsl");
+    sys.add_file(
+        &format!("{node}/lib/node_modules/postman-cli/package.json"),
+        r#"{"name": "postman-cli", "version": "1.69.0"}"#,
+    );
+    sys.add_file_with(
+        &format!("{node}/lib/node_modules/postman-cli/bin/postman.js"),
+        "#!/usr/bin/env node\n",
+        1183,
+        true,
+    );
+    sys.add_link(&format!("{node}/bin/postman"), "../lib/node_modules/postman-cli/bin/postman.js");
+    sys.add_web(published());
+    let (_, report) = gather(sys);
+    let postman = row(&report, "Postman CLI");
+    assert_eq!((postman.kind, postman.install.kind), (Kind::Program, InstallKind::Npm));
+    assert_eq!((installed(postman), postman.status.word), ("1.69.0", StatusWord::UpdateAvailable));
+    assert_eq!(postman.status.reason, "1.69.0 to 1.97.2");
+    let update = postman.action(Verb::Update).expect("npm updates it");
+    assert_eq!(update.command[1..], ["install", "-g", "postman-cli@latest"]);
+
+    // From Postman's own installer on Windows: one file among the app
+    // aliases, which muster otherwise leaves to Windows.
+    let exe = r"C:\Users\sam\AppData\Local\Microsoft\WindowsApps\postman.exe";
+    let mut sys = fixture("windows");
+    sys.add_file_with(exe, "MZ", 204_072_272, false);
+    sys.add_simple_run(exe, &["--version"], "1.74.0\n");
+    sys.add_web(published());
+    let (_, report) = gather(sys);
+    let postman = row(&report, "Postman CLI");
+    assert_eq!(postman.paths.found, exe);
+    assert_eq!((installed(postman), postman.status.word), ("1.74.0", StatusWord::UpdateAvailable));
+    let update = postman.action(Verb::Update).expect("its own command updates it");
+    assert_eq!(update.command, [exe, "update"]);
+}
+
+#[test]
 fn files_that_come_with_an_item_are_tied_to_it() {
     let (_, report) = gather(fixture("windows"));
     for name in ["fd", "rg"] {
@@ -267,6 +315,46 @@ fn two_programs_with_one_name_are_told_apart_by_the_sign() {
     let fly = row_at(&report, "/home/sam/.local/bin/fly");
     assert_eq!(fly.catalog.as_deref(), Some("concourse-fly"));
     assert_eq!(installed(fly), "7.11.2");
+}
+
+#[test]
+fn fly_gets_its_update_command_from_the_one_target_its_settings_name() {
+    use muster::model::{How, Verb};
+    let fly = "/home/sam/.local/bin/fly";
+    let target = |name: &str| format!("  {name}:\n    api: https://ci.example.com\n    token:\n      type: bearer\n");
+    let update_of = |sys| {
+        let (_, report) = gather(sys);
+        let item = row_at(&report, fly).clone();
+        let update = item.action(Verb::Update).cloned().expect("an update is offered");
+        (item, update)
+    };
+
+    // No settings file: the command is shown with the place to fill in.
+    let (_, update) = update_of(fixture("linux-wsl"));
+    let text = update.text.unwrap_or_default();
+    assert_eq!(update.how, How::Hint);
+    assert!(text.contains("~/.flyrc names no target yet"), "{text}");
+    assert!(text.ends_with("fly -t TARGET sync"), "{text}");
+
+    // One target: the command is whole, and muster can run it.
+    let mut sys = fixture("linux-wsl");
+    sys.add_file("/home/sam/.flyrc", &format!("targets:\n{}", target("ci")));
+    let (item, update) = update_of(sys);
+    assert_eq!(item.owner, Owner::Itself);
+    assert_eq!((update.how, update.command), (How::Run, [fly, "-t", "ci", "sync"].map(String::from).to_vec()));
+    assert!(update.text.unwrap_or_default().contains("the Concourse server behind the target"));
+    let read = item.evidence.iter().find(|evidence| evidence.fact == "update target").expect("the target is shown");
+    assert_eq!((read.value.as_str(), read.source.as_str()), ("ci", "read from ~/.flyrc"));
+
+    // Several targets, one with a name that YAML puts in quotes, and one
+    // that fly would read as an option: muster does not choose.
+    let mut sys = fixture("linux-wsl");
+    sys.add_file("/home/sam/.flyrc", &format!("targets:\n{}{}{}", target("ci"), target("\"2\""), target("--force")));
+    let (_, update) = update_of(sys);
+    let text = update.text.unwrap_or_default();
+    assert_eq!((update.how, update.command.len()), (How::Hint, 0));
+    assert!(text.contains("~/.flyrc names 2 targets (ci, 2), and muster does not choose between them"), "{text}");
+    assert!(text.ends_with("fly -t TARGET sync"), "{text}");
 }
 
 #[test]

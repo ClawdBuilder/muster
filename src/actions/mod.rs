@@ -30,6 +30,9 @@ pub struct Offer<'a> {
     pub in_home: bool,
     /// The npm that PATH leads to.
     pub npm: Option<&'a str>,
+    /// The values the program's settings hold for its update command, when
+    /// the catalog names such a file.
+    pub values: &'a [String],
 }
 
 /// The actions muster offers for an identified item, each with its exact
@@ -56,15 +59,42 @@ pub fn offered(offer: &Offer) -> Vec<Action> {
         return actions;
     }
 
-    match &offer.spec.update {
-        Some(args) => {
-            let mut command = vec![offer.path.to_string()];
-            command.extend(args.iter().cloned());
-            actions.push(run(Verb::Update, command));
+    let note = offer.spec.update_note.clone();
+    let own_command = |args: Vec<String>| {
+        let mut command = vec![offer.path.to_string()];
+        command.extend(args);
+        Action { verb: Verb::Update, how: How::Run, command, text: note.clone() }
+    };
+    match (&offer.spec.update, &offer.spec.update_value) {
+        (Some(args), None) => actions.push(own_command(args.clone())),
+        (Some(args), Some(value)) => {
+            let fill = |with: &str| args.iter().map(|arg| arg.replace(&value.hole(), with)).collect::<Vec<_>>();
+            match offer.values {
+                [only] => actions.push(own_command(fill(only))),
+                values => {
+                    let (name, file) = (&value.name, &value.file);
+                    let first = note.as_ref().map(|note| format!("{note} ")).unwrap_or_default();
+                    // The command goes last, so that it is easy to copy.
+                    let command =
+                        format!("{} {}", offer.kind.file_name(offer.path), fill(&name.to_uppercase()).join(" "));
+                    let text = if values.is_empty() {
+                        format!("{first}{file} names no {name} yet, so muster cannot fill in the command: {command}")
+                    } else {
+                        format!(
+                            "{first}{file} names {} {name}s ({}), and muster does not choose between them. Run the \
+                             command yourself with the one you want: {command}",
+                            values.len(),
+                            values.join(", ")
+                        )
+                    };
+                    actions.push(hint(Verb::Update, text));
+                }
+            }
         }
-        None => {
+        (None, _) => {
+            let note = note.as_ref().map(|note| format!(" {note}")).unwrap_or_default();
             let text = match (offer.in_home, offer.kind, &offer.entry.winget) {
-                (true, _, _) => format!("muster has no update command for this install.{see}"),
+                (true, _, _) => format!("muster has no update command for this install.{note}{see}"),
                 // The command goes last, so that it is easy to copy.
                 (false, SystemKind::Windows, Some(id)) => format!(
                     "It is installed for all users. Updating it needs administrator rights, which muster does \
@@ -391,6 +421,8 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
             } else {
                 format!("{name} updates itself. muster only starts it.")
             });
+            // What the catalog says about this program's update.
+            plan.changes.extend(plan.action.text.clone());
             kind.parent(&item.paths.real).unwrap_or_default()
         }
     };

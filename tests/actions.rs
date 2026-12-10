@@ -738,6 +738,31 @@ fn a_command_that_cannot_be_started_is_an_error_and_is_logged() {
 }
 
 #[test]
+fn fly_is_updated_through_its_target_and_the_plan_says_whose_version_it_takes() {
+    let fly = "/home/sam/.local/bin/fly";
+    let run = |args: &[&str], stdout: &str| FakeRun {
+        program: fly.to_string(),
+        args: args.iter().map(|arg| arg.to_string()).collect(),
+        stdout: stdout.to_string(),
+        ..FakeRun::default()
+    };
+    let mut sys = fixture("linux-wsl");
+    sys.add_file("/home/sam/.flyrc", "targets:\n  ci:\n    api: https://ci.example.com\n");
+    sys.add_run(FakeRun { then: vec![run(&["--version"], "7.14.3\n")], ..run(&["-t", "ci", "sync"], "done\n") });
+    let (sys, _) = gather(sys);
+
+    let mut prompter = Scripted::new(true);
+    actions::act(sys.clone(), catalog(), "concourse-fly", Verb::Update, Options::default(), &mut prompter)
+        .expect("the update runs");
+    let text = prompter.text();
+    assert!(text.contains("Command:  fly -t ci sync"), "{text}");
+    assert!(text.contains("Concourse fly updates itself. muster only starts it."), "{text}");
+    assert!(text.contains("fly takes the version of the Concourse server behind the target"), "{text}");
+    assert!(text.contains("Concourse fly: 7.11.2 to 7.14.3."), "{text}");
+    assert!(sys.ran().contains(&format!("{fly} -t ci sync")));
+}
+
+#[test]
 fn the_linux_update_runs_through_the_npm_under_nvm() {
     let (sys, _) = gather(fixture("linux-wsl"));
     let mut prompter = Scripted::new(true);
