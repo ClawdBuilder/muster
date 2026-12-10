@@ -23,6 +23,9 @@ use crate::wsl;
     about = "Shows what is installed, what has an update, and lets you update or remove it.",
     long_about = "Shows what is installed on this machine, what has an update, and lets you update or remove it.\n\n\
                   With no command, muster opens its screen. When the output is not a terminal it prints the list.\n\
+                  It updates and removes through each item's own command or the manager that installed it (mise, npm,\n\
+                  uv tool, cargo install). It can hand a program copied by hand to mise (adopt), hold a row at its\n\
+                  version (hold, unhold, holds), put back what it moved aside (restore), and update itself (self-update).\n\n\
                   muster reads what already exists. It runs only programs it has identified, and it asks before every action."
 )]
 pub struct Cli {

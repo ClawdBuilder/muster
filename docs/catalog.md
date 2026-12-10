@@ -184,6 +184,13 @@ name = "Scoop"
   windows = ["~/scoop/shims"]
 ```
 
+A manager whose commands are links into its own folders, such as pipx, uses
+`link_into` instead of, or beside, `folders`: a link on PATH that leads into
+one of those folders is "managed by" it. Both take a list per system
+(`windows`, `linux`). A folder whose last part is `shims` holds launchers
+that all lead to one program; its files are never merged into one row by the
+target of their links.
+
 `[system_folders]` lists folders owned by the operating system. Their
 programs are counted and not listed.
 
@@ -192,7 +199,7 @@ Four managers are read from their own records, and need no entry:
 | Manager | What muster reads | Update and removal |
 | --- | --- | --- |
 | mise | `mise ls --global --json`, once, and only when the `mise` entry identifies the file. Each shim is the tool that provides the command. Latest versions come from one `mise outdated --global --json`, which keeps to the version the config asks for. | `mise upgrade --global <tool>`; `mise unuse --global --no-prune <tool>`, then `mise uninstall --all <tool>` |
-| npm | The `package.json` of a global package a command leads into. `npm`, `npx` and `corepack` are left to whatever installed Node.js. | `npm install -g <package>@latest`; `npm uninstall -g <package>` |
+| npm | The `package.json` of a global package a command leads into. Latest versions come from the npm registry, or from the registry its `publishConfig.registry` names. A package marked `"private": true` with no `publishConfig.registry` is never asked about on the public registry: it gets no latest version and no update, only removal. `npm`, `npx` and `corepack` are left to whatever installed Node.js. | `npm install -g <package>@latest`; `npm uninstall -g <package>` |
 | uv tool | `uv-receipt.toml` and the package's `METADATA` in uv's tools folder (`UV_TOOL_DIR`). Latest versions come from PyPI. | `uv tool upgrade <package>`; `uv tool uninstall <package>` |
 | cargo | `.crates2.json` in cargo's home (`CARGO_HOME`). rustup's commands are not in it and are left alone. Latest versions come from the crates.io index. | `cargo install <crate>` (crates.io only); `cargo uninstall <crate>` |
 

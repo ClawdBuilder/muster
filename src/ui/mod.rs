@@ -759,8 +759,9 @@ fn event_loop(
             }
             Some(Request::Plan(verb)) => session.open_plan(screen, verb),
             Some(Request::Hold) => session.toggle_hold(screen),
-            // npm and a move ask nothing, so the screen stays open and shows
-            // that the action is running.
+            // A manager's command (npm, mise, uv, cargo), muster's own update,
+            // an adoption, and a move or deletion muster does itself ask
+            // nothing, so the screen stays open and shows that it is running.
             Some(Request::Run(plan)) if plan.asks_nothing() => {
                 job = Some((Instant::now(), session.start(screen, &plan)));
             }

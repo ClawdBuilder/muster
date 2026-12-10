@@ -16,17 +16,35 @@ reader must ignore fields it does not know.
 | `format` | number | 1 |
 | `system` | object | The system muster ran on: `kind` (`"windows"` or `"linux"`) and `wsl` (the distribution name inside WSL, else `null`). |
 | `items` | list | One object for each row. |
-| `notes` | list | Things about the machine that are not rows: `code` and `text`. For mise: `mise-shims-not-on-path` and `mise-list-failed`. `holds-unreadable` when `holds.toml` could not be read; then no row is held. |
+| `notes` | list | Things about the machine that are not rows: `code` and `text`. See "Notes" below. |
 | `summary` | object | The count of each status. See below. |
 
 With `--wsl` on Windows the items of the WSL system are added to `items`.
 Each item says which system it is on.
 
+### Notes
+
+| `code` | When |
+| --- | --- |
+| `path-empty` | PATH is empty. |
+| `path-missing` | Folders on PATH do not exist. |
+| `path-duplicate` | Folders are on PATH more than once. |
+| `system-folders` | How many system folders and programs were counted and not listed. |
+| `windows-folders` | Inside WSL: how many Windows folders are on PATH. Their files are not listed. |
+| `catalog` | A catalog file was skipped, with the reason. |
+| `holds-unreadable` | `holds.toml` could not be read. Then no row is held. |
+| `mise-list-failed` | `mise ls --global --json` failed. mise's shims are then listed as managed by mise. |
+| `mise-shims-not-on-path` | mise has global tools and its shims folder is not on PATH. |
+| `wsl-not-windows`, `wsl-missing`, `wsl-failed`, `wsl-muster-missing` | With `--wsl`: not on Windows, no WSL or no distribution, WSL did not start or answer, or muster is not installed inside WSL. |
+
+With `--wsl`, the notes of the WSL system are added too, with the text
+starting `WSL (<distribution>):`. New codes may be added.
+
 ## An item
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `id` | text | Names the row: system, kind, catalog id or name, and the path found on PATH. Stable while the file stays where it is. Accepted by `muster update` and `muster remove`. |
+| `id` | text | Names the row: system, kind, catalog id or name, and the path found on PATH. Stable while the file stays where it is. Accepted by `muster update`, `muster remove`, `muster adopt`, `muster hold` and `muster unhold`, and the key of a hold in `holds.toml`. |
 | `kind` | text | `agent`, `program`, `script`, `leftover` or `unknown`. |
 | `name` | text | The catalog's name for an identified item, else the command name. |
 | `catalog` | text or null | The catalog id when the item is identified, or when a mise tool's row takes a catalog entry's name. |
@@ -35,13 +53,13 @@ Each item says which system it is on.
 | `paths` | object | `found`: the first match on PATH. `real`: the file after following links. `also`: other names that lead to the same program. `shadowed_by`: an earlier file on PATH with the same name, or `null`. |
 | `file` | object | `size` in bytes and `modified` as a UTC time, or `null`. |
 | `install` | object | `kind`: `file`, `npm`, `folder`, `git`, `mise` (a tool of mise's global config), `uv_tool` (a tool of `uv tool install`), `cargo` (a crate of `cargo install`) or `unknown`. `package`: the npm package, the mise tool, the Python package of a uv tool, or the crate. `prefix`: the npm folder of an npm package. `requested`: for a mise tool, the version its global config asks for, such as `latest` or `3`; left out for other kinds. |
-| `owner` | object | `type`: `itself`, `npm`, `manager`, `user`, `nobody` or `unknown`. A `manager` also has `id` and `name`, such as `mise`, `uv-tools` or `cargo`. |
+| `owner` | object | `type`: `itself`, `npm`, `manager`, `user`, `nobody` or `unknown`. A `manager` also has `id` and `name`: a manager adapter (`mise`, `uv-tools`, `cargo`), a manager the catalog lists (such as `winget` or `scoop`), `system` for a program outside the home folder, or, for a leftover, the catalog entry whose updater left it. |
 | `installed` | object | `state`: `read`, `cannot_tell`, `broken` or `none`. `version` when read. `reason` otherwise. |
 | `latest` | object | `state`: `read`, `not_checked`, `cannot_tell`, `no_source` or `none`. `version`, `channel` and `source` when read. `reason` otherwise. For a mise tool `source` is `mise`, and `channel` is the version its config asks for unless that is `latest`. |
 | `status` | object | `word` and `reason`. See below. |
 | `evidence` | list | How each fact was learned: `fact`, `value`, `source`. For an unknown Go program, read without running it: `go module`, `go toolchain`, `embedded version`, and `adopt hint` (a `mise use --global github:owner/repo` line) when the module is on GitHub. |
-| `held` | object | Only on a held row: `version` (the version when it was held), `reason` and `since` (a date), each text or null. Left out when the row is not held. |
 | `actions` | list | What muster offers for the row. Empty when it offers nothing. |
+| `held` | object | Only on a held row: `reason`, `version` (the version when it was held) and `since` (when it was held), each text or null. Left out when the row is not held. |
 
 ### Status words
 

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::catalog::{Catalog, Entry, InstallSpec, SpecKind};
 use crate::checks::{self, Options};
-use crate::managers::mise;
+use crate::managers::{mise, npm};
 use crate::model::{Action, How, InstallKind, Item, Kind, Owner, StatusWord, Verb};
 use crate::output::table::human_size;
 use crate::platform::{Dirs, SystemKind};
@@ -47,26 +47,14 @@ pub struct Offer<'a> {
 /// The actions muster offers for an identified item, each with its exact
 /// command. Nothing is checked or run here.
 pub fn offered(offer: &Offer) -> Vec<Action> {
+    if let (SpecKind::Npm, Some(package)) = (offer.spec.kind, &offer.spec.package) {
+        // An npm package gets npm's own commands and nothing else.
+        return npm::actions(offer.npm, package, offer.entry.latest.npm_tag(), true);
+    }
+
     let mut actions = Vec::new();
-    let run = |verb, command: Vec<String>| Action { verb, how: How::Run, command, text: None };
     let hint = |verb, text: String| Action { verb, how: How::Hint, command: Vec::new(), text: Some(text) };
     let see = offer.entry.homepage.as_ref().map(|url| format!(" See {url}")).unwrap_or_default();
-
-    if let (SpecKind::Npm, Some(package)) = (offer.spec.kind, &offer.spec.package) {
-        let target = format!("{package}@{}", offer.entry.latest.npm_tag());
-        match offer.npm {
-            Some(npm) => {
-                actions.push(run(Verb::Update, vec![npm.to_string(), "install".into(), "-g".into(), target]));
-                actions
-                    .push(run(Verb::Remove, vec![npm.to_string(), "uninstall".into(), "-g".into(), package.clone()]));
-            }
-            None => {
-                let text = format!("npm was not found on PATH. With npm, the command is: npm install -g {target}");
-                actions.push(hint(Verb::Update, text));
-            }
-        }
-        return actions;
-    }
 
     let note = offer.spec.update_note.clone();
     let own_command = |args: Vec<String>| {

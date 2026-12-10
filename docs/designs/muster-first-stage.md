@@ -1106,9 +1106,17 @@ Each step ends with something that can be run and checked.
     *   One real update (codex through npm) and one move aside with restore.
     *   `muster list` with the network off shows "not checked" on every row.
 
-## What was built (2026-12-03, screen reworked 2026-12-05, install scripts 2026-12-08, running panel 2026-12-09, self-update and leftovers 2026-12-10)
+## What was built (2026-12-03, screen reworked 2026-12-05, install scripts 2026-12-08, running panel 2026-12-09, self-update and leftovers 2026-12-10, managers and holds in v0.2.0)
 
-Build-order steps 1 to 7 are done. For step 7 the source is on GitHub under
+Build-order steps 1 to 7 are done.
+
+v0.2.0 went past this plan. It reads the records of mise, npm, `uv tool`
+and `cargo install`, so their programs need no catalog entry; it reads the
+build information of unknown Go programs without running them; it hands
+programs copied by hand to mise (`muster adopt`); and it holds a row at its
+version (`muster hold`). That work has its own design document:
+`./scalable-cli-management.md`. The test count below is the one of the first
+stage. For step 7 the source is on GitHub under
 the MIT licence. The release workflow builds both programs for a version tag
 and attaches them, with their SHA-256 checksums, to a draft release. The
 owner publishes the draft.
@@ -1290,13 +1298,13 @@ program. The screen does not wait: each row fills in when its answer comes.
     users. winget brings up the Windows administrator prompt, and asking for
     administrator rights is a non-goal, so muster only shows the command.
 *   An update for a hand-copied program that has no update command of its
-    own, such as a GitHub CLI or Helm file in a home folder. Two ways are
-    open. muster could download and unpack the publisher's release, as it
-    now does for itself; the catalog would then need a download address and
-    a checksum address for every program. Or muster could hand the program
-    to a general manager that already knows where each program is published
-    (the owner's suggestion, 2026-12-10) and update it through that
-    manager, as it does through npm.
+    own, such as a GitHub CLI or Helm file in a home folder, is no longer
+    open. It was built in v0.2.0 through a general manager, as the owner
+    suggested on 2026-12-10:
+    `muster adopt` hands the program to mise, which updates it from then on.
+    The same release added the mise, npm, `uv tool` and `cargo install`
+    adapters, holds, and the reading of Go build information. See
+    `./scalable-cli-management.md`.
 
 --------------------------------------------------------------------------------
 

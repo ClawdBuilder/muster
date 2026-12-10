@@ -38,15 +38,6 @@ pub fn looks_like_version(text: &str) -> bool {
         && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
 }
 
-/// The `name` and `version` of a `package.json`.
-pub fn read_package_json(sys: &dyn System, path: &str) -> Option<(String, String)> {
-    let content = sys.read(path, 1024 * 1024).ok()?;
-    let json: serde_json::Value = serde_json::from_slice(&content).ok()?;
-    let name = json.get("name")?.as_str()?.to_string();
-    let version = json.get("version")?.as_str()?.to_string();
-    Some((name, version))
-}
-
 /// A file that holds the version and nothing else.
 pub fn read_version_file(sys: &dyn System, path: &str) -> Result<String, String> {
     let content = sys.read(path, 256).map_err(|error| format!("{path} could not be read: {error}"))?;

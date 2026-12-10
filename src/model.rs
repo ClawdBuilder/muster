@@ -1,6 +1,7 @@
 //! The item: one row of muster's list, with its status, owner and evidence.
 //!
-//! Later stages (skills, packages) add kinds. They do not change these fields.
+//! New kinds of rows, such as skills, are added as kinds. New facts are added
+//! as new fields. Neither changes the fields here, so JSON format 1 holds.
 
 use serde::{Deserialize, Serialize};
 

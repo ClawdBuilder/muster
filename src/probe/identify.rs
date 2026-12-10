@@ -7,8 +7,9 @@
 use memchr::memmem;
 
 use super::path_scan::Found;
-use super::version::{read_package_json, read_version_file};
+use super::version::read_version_file;
 use crate::catalog::{Catalog, Entry, InstallSpec, SpecKind};
+use crate::managers::npm;
 use crate::model::Evidence;
 use crate::platform::{Dirs, SystemKind};
 use crate::system::{FileKind, System, resolve};
@@ -71,55 +72,20 @@ pub fn find_in_file(sys: &dyn System, path: &str, size: u64, needle: &[u8], from
     }
 }
 
-/// For a file inside `.../node_modules/<package>/...`: the package's folder
-/// and the npm folder it is installed under.
-pub fn package_folder(kind: SystemKind, real: &str, package: &str) -> Option<(String, String)> {
-    let sep = kind.sep();
-    let package = package.replace('/', &sep.to_string());
-    let marker = format!("{sep}node_modules{sep}{package}{sep}");
-    let position = kind.name_key(real).find(&kind.name_key(&marker))?;
-    let root = real[..position + marker.len() - 1].to_string();
-    let above = &real[..position];
-    let prefix = match kind.file_name(above).as_str() {
-        "lib" => kind.parent(above)?,
-        _ => above.to_string(),
-    };
-    Some((root, prefix))
-}
-
+/// An entry that names its npm package: the command must lead into that
+/// package, and the package's `package.json` gives the version. The reading
+/// itself is [`npm::locate`], shared with the npm adapter.
 fn identify_npm<'a>(
     sys: &dyn System,
     entry: &'a Entry,
     spec: &'a InstallSpec,
     found: &Found,
 ) -> Option<Identified<'a>> {
-    let kind = sys.kind();
     let package = spec.package.as_deref()?;
-    // A link (or the file itself) inside the package's folder.
-    let by_link = found.real.as_ref().ok().and_then(|real| package_folder(kind, real, package));
-    // On Windows npm writes a launcher beside a node_modules folder.
-    let by_launcher = || {
-        let root = kind.join(&found.folder, &format!("node_modules/{package}"));
-        let launcher = sys.read(&found.path, 16 * 1024).ok()?;
-        let text = String::from_utf8_lossy(&launcher).to_lowercase().replace('/', "\\");
-        let wanted = format!("node_modules\\{}\\", package.replace('/', "\\"));
-        text.contains(&wanted).then(|| (root, found.folder.clone()))
-    };
-    let (root, prefix) = by_link.or_else(by_launcher)?;
-    let record = kind.join(&root, "package.json");
-    let (name, version) = read_package_json(sys, &record)?;
-    if name != package {
-        return None;
-    }
-    let evidence = vec![Evidence::new("identified", format!("npm package {package}"), format!("read from {record}"))];
-    let version = Evidence::new("installed version", version.clone(), format!("read from {record}"));
-    Some(Identified {
-        entry,
-        spec,
-        evidence,
-        version: Some(Ok((version.value.clone(), version))),
-        prefix: Some(prefix),
-    })
+    let npm::Located { file, prefix, record, .. } = npm::locate(sys, found, Some(package))?;
+    let evidence = vec![Evidence::new("identified", format!("npm package {package}"), format!("read from {file}"))];
+    let version = Evidence::new("installed version", record.version.clone(), format!("read from {file}"));
+    Some(Identified { entry, spec, evidence, version: Some(Ok((record.version, version))), prefix: Some(prefix) })
 }
 
 fn identify_file<'a>(
@@ -252,34 +218,5 @@ mod tests {
         assert!(file_contains(&sys, "/bin/gh", content.len() as u64, "github.com/cli/cli"));
         assert!(!file_contains(&sys, "/bin/gh", content.len() as u64, "github.com/cli/clj"));
         assert!(!file_contains(&sys, "/bin/missing", 100, "github.com/cli/cli"));
-    }
-
-    #[test]
-    fn finds_the_package_folder_on_both_systems() {
-        let linux = package_folder(
-            SystemKind::Linux,
-            "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@openai/codex/bin/codex.js",
-            "@openai/codex",
-        );
-        assert_eq!(
-            linux,
-            Some((
-                "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/@openai/codex".to_string(),
-                "/home/sam/.nvm/versions/node/v26.1.0".to_string()
-            ))
-        );
-        let windows = package_folder(
-            SystemKind::Windows,
-            r"C:\Users\sam\AppData\Roaming\npm\node_modules\droid\bin\droid.js",
-            "droid",
-        );
-        assert_eq!(
-            windows,
-            Some((
-                r"C:\Users\sam\AppData\Roaming\npm\node_modules\droid".to_string(),
-                r"C:\Users\sam\AppData\Roaming\npm".to_string()
-            ))
-        );
-        assert_eq!(package_folder(SystemKind::Linux, "/usr/lib/node_modules/droid-extra/x.js", "droid"), None);
     }
 }
