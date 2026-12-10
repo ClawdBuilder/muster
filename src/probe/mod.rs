@@ -1,10 +1,13 @@
 //! Finding items: scans PATH, sorts each file into a group and reads the
 //! installed versions that a file holds.
 //!
-//! Nothing here runs a program. Versions that need a program to be run, and
-//! every latest version, are returned as jobs for [`crate::checks`].
+//! The only program run here is mise, once, for the list of its global tools,
+//! and only when the catalog identifies its file. Versions that need a
+//! program to be run, and every latest version, are returned as jobs for
+//! [`crate::checks`].
 
 use crate::catalog::Catalog;
+use crate::managers::mise::LatestBatch;
 use crate::model::{Item, Note, SystemRef};
 use crate::platform::Dirs;
 use crate::system::System;
@@ -21,8 +24,20 @@ pub use version::VersionJob;
 pub struct LatestJob {
     /// The item's id.
     pub id: String,
-    /// The catalog entry whose `latest` says where to read.
-    pub entry: String,
+    pub kind: LatestJobKind,
+}
+
+/// Where a latest version is read from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LatestJobKind {
+    /// The place the catalog entry's `latest` names.
+    Catalog { entry: String },
+    /// The `latest` tag of an npm package that no catalog entry names.
+    Npm { package: String, registry: Option<String> },
+    /// The newest release of a package on PyPI.
+    PyPi { package: String },
+    /// The newest release of a crate on crates.io.
+    CratesIo { crate_name: String },
 }
 
 /// What a scan of the machine found, before the slow readings.
@@ -33,6 +48,16 @@ pub struct Probe {
     pub notes: Vec<Note>,
     pub version_jobs: Vec<VersionJob>,
     pub latest_jobs: Vec<LatestJob>,
+    /// The latest versions of mise's tools, read in one call.
+    pub mise_job: Option<LatestBatch>,
+}
+
+impl Probe {
+    /// How many readings are still to come: one for each job, and one for
+    /// each tool of the mise call.
+    pub fn readings(&self) -> usize {
+        self.version_jobs.len() + self.latest_jobs.len() + self.mise_job.as_ref().map_or(0, |job| job.tools.len())
+    }
 }
 
 pub fn probe(sys: &dyn System, catalog: &Catalog, dirs: &Dirs) -> Probe {

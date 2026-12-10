@@ -11,7 +11,7 @@ use super::version::{read_package_json, read_version_file};
 use crate::catalog::{Catalog, Entry, InstallSpec, SpecKind};
 use crate::model::Evidence;
 use crate::platform::{Dirs, SystemKind};
-use crate::system::{FileKind, System};
+use crate::system::{FileKind, System, resolve};
 
 /// A catalog entry confirmed for a file, and what was learned on the way.
 pub struct Identified<'a> {
@@ -66,7 +66,7 @@ pub fn file_contains(sys: &dyn System, path: &str, size: u64, text: &str) -> boo
 
 /// For a file inside `.../node_modules/<package>/...`: the package's folder
 /// and the npm folder it is installed under.
-fn package_folder(kind: SystemKind, real: &str, package: &str) -> Option<(String, String)> {
+pub fn package_folder(kind: SystemKind, real: &str, package: &str) -> Option<(String, String)> {
     let sep = kind.sep();
     let package = package.replace('/', &sep.to_string());
     let marker = format!("{sep}node_modules{sep}{package}{sep}");
@@ -171,17 +171,42 @@ pub fn identify<'a>(sys: &dyn System, catalog: &'a Catalog, dirs: &Dirs, found: 
         return Identity::None;
     }
     for entry in &entries {
-        for spec in entry.installs.iter().filter(|spec| spec.applies_to(kind)) {
-            let identified = match spec.kind {
-                SpecKind::Npm => identify_npm(sys, entry, spec, found),
-                SpecKind::File | SpecKind::Folder | SpecKind::Git => identify_file(sys, dirs, entry, spec, found),
-            };
-            if let Some(identified) = identified {
-                return Identity::Identified(Box::new(identified));
-            }
+        if let Some(identified) = identify_as(sys, dirs, entry, found) {
+            return Identity::Identified(Box::new(identified));
         }
     }
     Identity::Likely(entries)
+}
+
+/// Tests one entry's signs, each in turn.
+fn identify_as<'a>(sys: &dyn System, dirs: &Dirs, entry: &'a Entry, found: &Found) -> Option<Identified<'a>> {
+    let kind = sys.kind();
+    entry.installs.iter().filter(|spec| spec.applies_to(kind)).find_map(|spec| match spec.kind {
+        SpecKind::Npm => identify_npm(sys, entry, spec, found),
+        SpecKind::File | SpecKind::Folder | SpecKind::Git => identify_file(sys, dirs, entry, spec, found),
+    })
+}
+
+/// True when one of the entry's signs confirms the file at `path`, for a
+/// file that is not one of the scan's rows: in a system folder, say.
+pub fn confirms(sys: &dyn System, dirs: &Dirs, entry: &Entry, path: &str) -> bool {
+    let kind = sys.kind();
+    let Ok(own) = sys.info(path) else { return false };
+    let (real, info) = match resolve(sys, path) {
+        Ok((real, info)) => (Ok(real), info),
+        Err(broken) => (Err(broken), own.clone()),
+    };
+    let found = Found {
+        name: kind.command_of(&kind.file_name(path)).map(|(name, _)| name).unwrap_or_default(),
+        path: path.to_string(),
+        folder: kind.parent(path).unwrap_or_default(),
+        also: Vec::new(),
+        real,
+        info,
+        is_link: own.kind == FileKind::Link,
+        shadowed_by: None,
+    };
+    identify_as(sys, dirs, entry, &found).is_some()
 }
 
 /// The signs that would confirm an entry on this system, for the detail of a

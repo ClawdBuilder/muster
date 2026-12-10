@@ -86,7 +86,7 @@ fn find(screen: &mut Screen, name: &str) {
 #[test]
 fn the_list_the_detail_and_the_summary_are_drawn() {
     let (_, _, mut screen) = loaded("windows");
-    let seen = text(&mut screen, 130, 44);
+    let seen = text(&mut screen, 130, 46);
     for part in [
         " muster ",
         "NAME",
@@ -210,7 +210,7 @@ fn the_filter_narrows_the_list() {
     press(&mut screen, KeyCode::Char('/'));
     type_text(&mut screen, "update available");
     press(&mut screen, KeyCode::Enter);
-    assert_eq!(screen.visible().len(), 7);
+    assert_eq!(screen.visible().len(), 8);
     press(&mut screen, KeyCode::Esc);
     press(&mut screen, KeyCode::Char('/'));
     type_text(&mut screen, "prettier");
@@ -222,9 +222,9 @@ fn managed_rows_are_counted_until_asked_for() {
     let (_, _, mut screen) = loaded("linux-wsl");
     let before = screen.visible().len();
     let seen = text(&mut screen, 120, 50);
-    assert!(seen.contains("MANAGED BY SOMETHING ELSE  8") && !seen.contains("rustc"), "{seen}");
+    assert!(seen.contains("MANAGED BY SOMETHING ELSE  7") && !seen.contains("rustc"), "{seen}");
     press(&mut screen, KeyCode::Char('m'));
-    assert_eq!(screen.visible().len(), before + 8);
+    assert_eq!(screen.visible().len(), before + 7);
     let seen = text(&mut screen, 170, 70);
     assert!(seen.contains("rustc") && !seen.contains("m lists them"), "{seen}");
     // The Linux rows carry what is special about them.
@@ -475,8 +475,8 @@ fn rows_muster_cannot_act_on_say_why() {
     assert!(why.contains("does not act on files it has not identified"), "{why}");
     let (_, why) = notice(&mut screen, "kubectl", Verb::Update);
     assert!(why.contains("it is not identified"), "{why}");
-    let (_, why) = notice(&mut screen, "prettier", Verb::Remove);
-    assert!(why.contains("managed by npm"), "{why}");
+    let (_, why) = notice(&mut screen, "npx", Verb::Remove);
+    assert!(why.contains("managed by the Node.js installer"), "{why}");
     // A hint is shown, and there is nothing to confirm.
     let (_, why) = notice(&mut screen, "helm", Verb::Update);
     assert!(why.contains("See https://github.com/helm/helm/releases"), "{why}");
@@ -541,7 +541,7 @@ fn the_list_is_shown_at_once_and_filled_in_as_readings_arrive() {
     screen.absorb(Msg::Closed);
     assert_eq!(screen.loading(), None);
     let seen = text(&mut screen, 120, 40);
-    assert!(seen.contains("23 rows: 2 current, 7 update available, 14 no version."), "{seen}");
+    assert!(seen.contains("23 rows: 2 current, 8 update available, 13 no version."), "{seen}");
 }
 
 #[test]
@@ -602,7 +602,7 @@ fn normal_states_are_quiet_and_only_what_needs_the_user_is_coloured() {
     assert_eq!(cell_at(&buffer, "q quit").fg, ink);
     assert_eq!(cell_at(&buffer, "AGENTS").fg, muted);
     // The counts at the bottom: only the one that needs the user is coloured.
-    assert_eq!(cell_at(&buffer, "7 update available").fg, ask);
+    assert_eq!(cell_at(&buffer, "8 update available").fg, ask);
     assert_eq!(cell_at(&buffer, " current, ").fg, muted);
     assert_eq!(cell_at(&buffer, "■ Ready").fg, lime);
 

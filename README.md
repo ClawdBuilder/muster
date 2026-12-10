@@ -18,12 +18,13 @@ The licence is MIT; see `LICENSE`.
 
 *   Lists every program in your own PATH folders in one of these groups: agents, programs, your scripts, leftovers of updates, unknown programs, and programs that something else manages.
 *   Shows the installed version, the latest version and a status for each agent and program it identifies.
-*   Updates an item through the item's own command or through npm, after showing the exact command and getting a "yes". An npm command and muster's own update run inside the screen, which shows a moving bar and the time so far.
-*   Removes an npm package through npm. Moves a hand-copied program to a restore folder instead of deleting it. Deletes a leftover of an update (an old copy that the updater left beside the program) after a "yes".
+*   Reads the tools of mise's global config, npm global packages, `uv tool` tools and `cargo install` crates from those managers' own records, with no catalog entry needed.
+*   Updates an item through the item's own command or through the manager that installed it (npm, mise, uv, cargo), after showing the exact command and getting a "yes". A manager's command and muster's own update run inside the screen, which shows a moving bar and the time so far.
+*   Removes a package through its manager. Moves a hand-copied program to a restore folder instead of deleting it. Deletes a leftover of an update (an old copy that the updater left beside the program) after a "yes".
 *   On Windows, adds the rows of the WSL system with `--wsl`.
 *   Prints the same facts as JSON.
 
-What it does not do: it never runs a file it has not identified, never acts without asking, never asks for administrator or sudo rights, and never acts on what another manager owns.
+What it does not do: it never runs a file it has not identified, never acts without asking, never asks for administrator or sudo rights, and never acts on what another manager owns, except through that manager's own command.
 
 ## Install
 

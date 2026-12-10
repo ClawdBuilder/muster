@@ -86,7 +86,7 @@ pub struct FileFacts {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum InstallKind {
     /// A single file.
     File,
@@ -96,6 +96,12 @@ pub enum InstallKind {
     Folder,
     /// A git checkout.
     Git,
+    /// A tool in mise's global config.
+    Mise,
+    /// A tool installed with `uv tool install`.
+    UvTool,
+    /// A crate installed with `cargo install`.
+    Cargo,
     #[default]
     Unknown,
 }
@@ -107,7 +113,22 @@ impl InstallKind {
             InstallKind::Npm => "npm global package",
             InstallKind::Folder => "its own folder",
             InstallKind::Git => "git checkout",
+            InstallKind::Mise => "mise tool",
+            InstallKind::UvTool => "uv tool",
+            InstallKind::Cargo => "cargo crate",
             InstallKind::Unknown => "not known",
+        }
+    }
+
+    /// The manager whose command updates and removes this install, when
+    /// muster runs one.
+    pub fn manager(self) -> Option<&'static str> {
+        match self {
+            InstallKind::Npm => Some("npm"),
+            InstallKind::Mise => Some("mise"),
+            InstallKind::UvTool => Some("uv"),
+            InstallKind::Cargo => Some("cargo"),
+            InstallKind::File | InstallKind::Folder | InstallKind::Git | InstallKind::Unknown => None,
         }
     }
 }
@@ -115,12 +136,16 @@ impl InstallKind {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Install {
     pub kind: InstallKind,
-    /// The npm package name.
+    /// The package as its manager names it: the npm package, the mise tool,
+    /// the Python package of a uv tool, or the crate.
     #[serde(default)]
     pub package: Option<String>,
     /// The npm folder the package is installed under.
     #[serde(default)]
     pub prefix: Option<String>,
+    /// The version the manager's config asks for, such as `latest` or `3`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested: Option<String>,
 }
 
 /// What manages an item. An item has exactly one owner.

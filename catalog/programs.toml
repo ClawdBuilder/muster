@@ -11,6 +11,7 @@ id = "gh"
 name = "GitHub CLI"
 commands = ["gh"]
 homepage = "https://github.com/cli/cli/releases"
+mise = "gh"
 winget = "GitHub.cli"
 
   [[program.install]]
@@ -28,6 +29,7 @@ id = "helm"
 name = "Helm"
 commands = ["helm"]
 homepage = "https://github.com/helm/helm/releases"
+mise = "helm"
 
   [[program.install]]
   kind = "file"
@@ -44,6 +46,7 @@ id = "kubectl"
 name = "kubectl"
 commands = ["kubectl"]
 homepage = "https://kubernetes.io/releases/"
+mise = "kubectl"
 
   [[program.install]]
   kind = "file"
@@ -60,6 +63,7 @@ id = "skaffold"
 name = "Skaffold"
 commands = ["skaffold"]
 homepage = "https://github.com/GoogleContainerTools/skaffold/releases"
+mise = "skaffold"
 
   [[program.install]]
   kind = "file"
@@ -76,6 +80,7 @@ id = "flyctl"
 name = "flyctl"
 commands = ["fly", "flyctl"]
 homepage = "https://github.com/superfly/flyctl/releases"
+mise = "flyctl"
 
   [[program.install]]
   kind = "file"
@@ -149,6 +154,7 @@ id = "mongosh"
 name = "MongoDB Shell"
 commands = ["mongosh"]
 homepage = "https://github.com/mongodb-js/mongosh/releases"
+mise = "mongosh"
 
   [[program.install]]
   kind = "file"
@@ -165,6 +171,7 @@ id = "pandoc"
 name = "pandoc"
 commands = ["pandoc"]
 homepage = "https://github.com/jgm/pandoc/releases"
+mise = "pandoc"
 winget = "JohnMacFarlane.Pandoc"
 
   [[program.install]]
@@ -220,6 +227,26 @@ settings = ["~/.postman"]
   [program.latest]
   source = "npm"
   package = "postman-cli"
+
+# mise, the tool manager. muster reads its global tools from it (`mise ls`
+# and `mise outdated`), and runs it for that only when this entry identifies
+# the file. Its shims are listed as the tools they start.
+[[program]]
+id = "mise"
+name = "mise"
+commands = ["mise"]
+homepage = "https://github.com/jdx/mise/releases"
+
+  [[program.install]]
+  kind = "file"
+  contains = "mise.jdx.dev"
+  version_args = ["--version"]
+  version_pattern = '^(\d+\.\d+\.\d+\S*)'
+  update = ["self-update"]
+
+  [program.latest]
+  source = "github"
+  repo = "jdx/mise"
 
 # muster itself, so it does not list its own file as unknown. Its latest
 # version is the newest release of its own repository, and it updates itself

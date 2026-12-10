@@ -140,7 +140,7 @@ fn offline_makes_no_request_and_says_so_on_every_row() {
     let text = String::from_utf8(out).expect("UTF-8");
     assert_eq!(sys.fetched(), Vec::<String>::new());
     assert!(text.contains("offline: checks were turned off"), "{text}");
-    assert!(text.contains("9 not checked"), "{text}");
+    assert!(text.contains("10 not checked"), "{text}");
     assert!(!text.contains(" current"), "{text}");
 }
 

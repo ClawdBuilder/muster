@@ -1,26 +1,38 @@
 //! Step 6 of finding items: each file goes into one group, first match wins.
 //!
-//! 1. Identified by the catalog: an agent or a program.
-//! 2. In a folder that belongs to a manager the catalog lists.
-//! 3. Outside the user's home folder, or a link that leads outside it.
-//! 4. A text script that no manager put there: the user's own.
-//! 5. A file left behind by the updater of an identified item.
-//! 6. Otherwise unknown.
+//! 1. A shim of mise, or a file in a tool folder of mise: mise's tool.
+//! 2. Identified by the catalog: an agent or a program.
+//! 3. Claimed by a manager from its own records: a crate of `cargo install`,
+//!    a tool of `uv tool`, an npm global package.
+//! 4. In a folder that belongs to a manager the catalog lists.
+//! 5. Outside the user's home folder, or a link that leads outside it.
+//! 6. A text script that no manager put there: the user's own.
+//! 7. A file left behind by the updater of an identified item.
+//! 8. Otherwise unknown.
 
 use std::time::Duration;
 
-use super::identify::{Identified, Identity, identify, signs_wanted};
+use super::identify::{Identified, Identity, confirms, identify, signs_wanted};
 use super::path_scan::{Found, Scan, Zone};
 use super::version::{RUN_LIMIT, VersionJob};
-use super::{LatestJob, Probe};
+use super::{LatestJob, LatestJobKind, Probe};
 use crate::actions::{Offer, offered, offered_for_leftover};
 use crate::catalog::{Catalog, DEFAULT_VERSION_PATTERN, Entry, EntryKind, InstallSpec, Source, SpecKind};
+use crate::managers::{LatestSource, ManagerClaim, ManagerInventory, mise};
 use crate::model::{
-    Evidence, FileFacts, Install, InstallKind, Installed, Item, Kind, Latest, Owner, Paths, Status, StatusWord,
-    SystemRef,
+    Evidence, FileFacts, Install, InstallKind, Installed, InstalledState, Item, Kind, Latest, LatestState, Owner,
+    Paths, Status, StatusWord, SystemRef,
 };
 use crate::platform::{Dirs, SystemKind, rfc3339};
 use crate::system::{FileKind, System};
+
+/// Where a file went before its row is made.
+enum Sorted<'a> {
+    /// A manager's records claim it.
+    Claimed(Box<ManagerClaim<'a>>),
+    /// What the catalog says about it.
+    Identity(Identity<'a>),
+}
 
 /// What an identified item brings with it into its folder.
 struct Companions<'a> {
@@ -115,15 +127,46 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
         kind,
         wsl: if kind == SystemKind::Linux { sys.env("WSL_DISTRO_NAME").filter(|name| !name.is_empty()) } else { None },
     };
-    let npm = scan.first_match(sys, "npm").filter(|first| first.zone != Zone::Foreign).map(|first| first.path);
+    // mise is run only when the catalog identifies its file. That file is
+    // identified here once, and its identity kept for its own row.
+    let mut early: Option<(usize, Identity)> = None;
+    let mise_program = mise::find_program(sys, scan).filter(|(index, path)| match index {
+        Some(index) => {
+            let identity = identify(sys, catalog, dirs, &scan.found[*index]);
+            let confirmed = matches!(&identity, Identity::Identified(identified) if identified.entry.id == mise::ID);
+            early = Some((*index, identity));
+            confirmed
+        }
+        None => catalog.entry(mise::ID).is_some_and(|entry| confirms(sys, dirs, entry, path)),
+    });
+    let managers = ManagerInventory::load(sys, dirs, scan, mise_program.map(|(_, path)| path));
+    let npm = managers.npm();
 
-    let identities: Vec<Identity> = scan.found.iter().map(|found| identify(sys, catalog, dirs, found)).collect();
+    let mut sorted: Vec<Sorted> = Vec::with_capacity(scan.found.len());
+    for (index, found) in scan.found.iter().enumerate() {
+        if let Some(claim) = managers.claim_first(sys, catalog, found) {
+            sorted.push(Sorted::Claimed(Box::new(claim)));
+            continue;
+        }
+        let identity = match early.take_if(|(at, _)| *at == index) {
+            Some((_, identity)) => identity,
+            None => identify(sys, catalog, dirs, found),
+        };
+        let claim = match identity {
+            Identity::Identified(_) => None,
+            _ => managers.claim(sys, found),
+        };
+        sorted.push(match claim {
+            Some(claim) => Sorted::Claimed(Box::new(claim)),
+            None => Sorted::Identity(identity),
+        });
+    }
     let companions: Vec<Companions> = scan
         .found
         .iter()
-        .zip(&identities)
-        .filter_map(|(found, identity)| match identity {
-            Identity::Identified(identified) => Some(Companions {
+        .zip(&sorted)
+        .filter_map(|(found, sorted)| match sorted {
+            Sorted::Identity(Identity::Identified(identified)) => Some(Companions {
                 folder: found.folder.clone(),
                 entry: identified.entry,
                 leftovers: &identified.spec.leftovers,
@@ -136,12 +179,21 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
     let mut items = Vec::new();
     let mut version_jobs = Vec::new();
     let mut latest_jobs = Vec::new();
+    let mut claims: Vec<(&Found, &ManagerClaim)> = Vec::new();
 
-    for (found, identity) in scan.found.iter().zip(&identities) {
+    for (found, sorted) in scan.found.iter().zip(&sorted) {
+        let identity = match sorted {
+            Sorted::Claimed(claim) => {
+                claims.push((found, claim.as_ref()));
+                continue;
+            }
+            Sorted::Identity(identity) => identity,
+        };
         if let Identity::Identified(identified) = identity {
-            let (item, job) = identified_item(sys, &system, dirs, found, identified, npm.as_deref());
-            if item.latest.state == crate::model::LatestState::Pending {
-                latest_jobs.push(LatestJob { id: item.id.clone(), entry: identified.entry.id.clone() });
+            let (item, job) = identified_item(sys, &system, dirs, found, identified, npm);
+            if item.latest.state == LatestState::Pending {
+                let kind = LatestJobKind::Catalog { entry: identified.entry.id.clone() };
+                latest_jobs.push(LatestJob { id: item.id.clone(), kind });
             }
             version_jobs.extend(job);
             items.push(item);
@@ -153,6 +205,33 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
         };
         items.push(other_item(sys, catalog, dirs, &system, found, &companions, likely));
     }
+
+    // The files of one install: the row, and the files that come with it.
+    let mut mise_tools = Vec::new();
+    let mut groups: Vec<Vec<(&Found, &ManagerClaim)>> = Vec::new();
+    for (found, claim) in claims {
+        match groups.iter_mut().find(|group| group[0].1.group == claim.group) {
+            Some(group) => group.push((found, claim)),
+            None => groups.push(vec![(found, claim)]),
+        }
+    }
+    for group in groups {
+        let main = group.iter().position(|(found, claim)| kind.name_key(&found.name) == kind.name_key(&claim.main));
+        let (found, claim) = group[main.unwrap_or(0)];
+        let item = claimed_item(&system, found, claim);
+        if item.latest.state == LatestState::Pending {
+            match &claim.latest {
+                LatestSource::Job(job) => latest_jobs.push(LatestJob { id: item.id.clone(), kind: job.clone() }),
+                LatestSource::Mise(tool) => mise_tools.push((item.id.clone(), tool.clone())),
+                LatestSource::None => {}
+            }
+        }
+        for (other, _) in group.iter().filter(|(other, _)| !std::ptr::eq(*other, found)) {
+            items.push(companion_item(&system, other, claim, &item.name));
+        }
+        items.push(item);
+    }
+    let mise_job = managers.mise_batch(mise_tools);
 
     // Leftovers that are not programs by their name or permission.
     for companion in &companions {
@@ -224,7 +303,9 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
     items.sort_by(|a, b| {
         (a.kind, a.name.to_lowercase(), &a.paths.found).cmp(&(b.kind, b.name.to_lowercase(), &b.paths.found))
     });
-    Probe { system, items, notes: scan.notes.clone(), version_jobs, latest_jobs }
+    let mut notes = scan.notes.clone();
+    notes.extend(managers.notes);
+    Probe { system, items, notes, version_jobs, latest_jobs, mise_job }
 }
 
 /// The values the program's settings file holds for its update command: one
@@ -244,6 +325,48 @@ fn update_values(sys: &dyn System, dirs: &Dirs, spec: &InstallSpec) -> Vec<Strin
         }
     }
     values
+}
+
+/// The row of a file a manager claimed. A catalog entry the claim names
+/// gives the row its name and kind; the manager stays the owner.
+fn claimed_item(system: &SystemRef, found: &Found, claim: &ManagerClaim) -> Item {
+    let mut item = match claim.entry {
+        Some(entry) => {
+            let item_kind = match entry.kind {
+                EntryKind::Agent => Kind::Agent,
+                EntryKind::Program => Kind::Program,
+            };
+            let mut item = new_item(system, item_kind, &entry.name, &entry.id, found);
+            item.catalog = Some(entry.id.clone());
+            item
+        }
+        None => new_item(system, Kind::Program, &found.name, &found.name, found),
+    };
+    item.evidence.extend(claim.evidence.iter().cloned());
+    item.owner = claim.owner.clone();
+    item.install = claim.install.clone();
+    item.installed = claim.installed.clone();
+    item.latest = match (&claim.latest, item.installed.state) {
+        // Without an installed version there is nothing to compare.
+        (_, InstalledState::None | InstalledState::CannotTell) => Latest::none(),
+        (LatestSource::None, _) => Latest::no_source(),
+        _ => Latest::pending(),
+    };
+    item.actions = claim.actions.clone();
+    if let Some(reason) = &claim.passive {
+        item.status = no_version(reason.clone());
+    }
+    item.refresh_status();
+    item
+}
+
+/// Another command of an install that has a row of its own.
+fn companion_item(system: &SystemRef, found: &Found, claim: &ManagerClaim, main: &str) -> Item {
+    let mut item = new_item(system, Kind::Program, &found.name, &found.name, found);
+    item.owner = claim.owner.clone();
+    item.evidence.extend(claim.evidence.iter().filter(|fact| fact.fact == "identified").cloned());
+    item.status = no_version(format!("comes with {main}"));
+    item
 }
 
 fn identified_item(
@@ -273,6 +396,7 @@ fn identified_item(
         },
         package: spec.package.clone(),
         prefix: identified.prefix.clone(),
+        requested: None,
     };
     let (owner, why) = match spec.kind {
         SpecKind::Npm => (Owner::Npm, "it is an npm global package"),

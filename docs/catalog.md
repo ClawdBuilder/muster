@@ -117,6 +117,7 @@ group the row is listed under.
 | `homepage` | no | An https address, shown when muster has no update command. |
 | `winget` | no | The program's id in winget, such as `GitHub.cli`. When the program is installed for all users on Windows, updating it needs administrator rights. muster then shows the winget command for you to run; it does not run it. |
 | `settings` | no | Folders with the program's settings. muster never touches them. It names them when the program is removed. |
+| `mise` | no | The program's tool name in mise, such as `gh` or `aqua:cli/cli`. A mise shim of this tool is shown with the entry's name; mise stays its owner, and its update and removal go through mise. Letters, digits and `._+-/:@` only, not starting with `-`. |
 | `install` | yes | One or more ways the program can be installed. See below. |
 | `latest` | yes | Where the latest version is published. See below. |
 
@@ -163,7 +164,8 @@ is on.
 
 `[[manager]]` entries name the folders that another installer owns. A file in
 such a folder is listed as "managed by" that manager, and muster offers no
-action on it.
+action on it, unless one of the four managers below claims it from its own
+records.
 
 ```toml
 [[manager]]
@@ -176,6 +178,18 @@ name = "Scoop"
 
 `[system_folders]` lists folders owned by the operating system. Their
 programs are counted and not listed.
+
+Four managers are read from their own records, and need no entry:
+
+| Manager | What muster reads | Update and removal |
+| --- | --- | --- |
+| mise | `mise ls --global --json`, once, and only when the `mise` entry identifies the file. Each shim is the tool that provides the command. Latest versions come from one `mise outdated --global --json`, which keeps to the version the config asks for. | `mise upgrade --global <tool>`; `mise unuse --global <tool>`, then `mise uninstall <tool>@<version>` |
+| npm | The `package.json` of a global package a command leads into. `npm`, `npx` and `corepack` are left to whatever installed Node.js. | `npm install -g <package>@latest`; `npm uninstall -g <package>` |
+| uv tool | `uv-receipt.toml` and the package's `METADATA` in uv's tools folder (`UV_TOOL_DIR`). Latest versions come from PyPI. | `uv tool upgrade <package>`; `uv tool uninstall <package>` |
+| cargo | `.crates2.json` in cargo's home (`CARGO_HOME`). rustup's commands are not in it and are left alone. Latest versions come from the crates.io index. | `cargo install <crate>` (crates.io only); `cargo uninstall <crate>` |
+
+A command of an install that has a row of its own is listed as "comes with"
+that row.
 
 ## What the checks refuse
 

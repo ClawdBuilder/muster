@@ -168,9 +168,10 @@ fn rows_that_are_not_muster_s_to_act_on_get_no_action() {
     // Likely, not confirmed.
     let likely = refusal(r"C:\Users\sam\.local\bin\kubectl.exe", Verb::Update);
     assert!(likely.contains("it is not identified"), "{likely}");
-    // Managed by something else.
-    let managed = refusal(r"C:\Users\sam\AppData\Roaming\npm\prettier.cmd", Verb::Remove);
-    assert_eq!(managed, "muster offers no remove for prettier: it is managed by npm.");
+    // Managed by something else. npx leads into npm's own package, which
+    // stays with the Node.js installer.
+    let managed = refusal(r"C:\Program Files\nodejs\npx.cmd", Verb::Remove);
+    assert_eq!(managed, "muster offers no remove for npx: it is managed by the Node.js installer.");
     // Unknown.
     let unknown = refusal(r"C:\Users\sam\.local\bin\birdtool.exe", Verb::Remove);
     assert!(unknown.contains("does not act on files it has not identified"), "{unknown}");

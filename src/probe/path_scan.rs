@@ -189,11 +189,17 @@ pub fn scan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs) -> Scan {
         }
     }
 
-    // Two names that lead to the same real file are one item.
+    // Two names that lead to the same real file are one item. A manager's
+    // shims all lead to the manager's one program and each starts another
+    // tool, so a shim is never merged with anything.
+    let shims = crate::managers::shim_folders(sys, catalog, dirs);
+    let is_shim = |item: &Found| shims.iter().any(|pattern| kind.match_path(pattern, &item.folder).is_some());
     let mut merged: Vec<Found> = Vec::new();
     for item in found {
-        let same = item.real.as_ref().ok().and_then(|real| {
-            merged.iter().position(|known| known.real.as_ref().is_ok_and(|other| kind.same(other, real)))
+        let same = item.real.as_ref().ok().filter(|_| !is_shim(&item)).and_then(|real| {
+            merged
+                .iter()
+                .position(|known| !is_shim(known) && known.real.as_ref().is_ok_and(|other| kind.same(other, real)))
         });
         match same {
             // The real file is the row; a link beside it is another name for it.

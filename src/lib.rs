@@ -7,6 +7,8 @@
 //! * [`system`] is the only part that touches the machine.
 //! * [`probe`] finds items on PATH and reads installed versions.
 //! * [`latest`] reads latest versions from the places the catalog names.
+//! * [`managers`] reads the records of mise, npm, uv and cargo, and claims
+//!   the files they put on PATH.
 //! * [`model`] holds the item, its status, its owner and its evidence.
 //! * [`checks`] runs the slow readings on threads and gathers a full report.
 //! * [`actions`] updates, removes and restores, always after confirmation.
@@ -19,6 +21,7 @@ pub mod catalog;
 pub mod checks;
 pub mod cli;
 pub mod latest;
+pub mod managers;
 pub mod model;
 pub mod output;
 pub mod platform;

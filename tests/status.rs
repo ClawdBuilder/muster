@@ -106,7 +106,7 @@ fn offline_every_latest_version_is_not_checked() {
     }
     assert_eq!(report.summary.current, 0);
     assert!(!report.summary.all_current);
-    assert!(report.summary.line().contains("9 not checked"), "{}", report.summary.line());
+    assert!(report.summary.line().contains("10 not checked"), "{}", report.summary.line());
 }
 
 #[test]

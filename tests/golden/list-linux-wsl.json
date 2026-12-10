@@ -1086,30 +1086,28 @@
         "modified": "2026-09-21T14:13:20Z"
       },
       "install": {
-        "kind": "unknown",
-        "package": null,
-        "prefix": null
+        "kind": "npm",
+        "package": "prettier",
+        "prefix": "/home/sam/.nvm/versions/node/v26.1.0"
       },
       "owner": {
-        "type": "manager",
-        "id": "nvm",
-        "name": "nvm"
+        "type": "npm"
       },
       "installed": {
-        "state": "none",
-        "version": null,
+        "state": "read",
+        "version": "3.6.2",
         "reason": null
       },
       "latest": {
-        "state": "none",
-        "version": null,
+        "state": "read",
+        "version": "3.6.2",
         "channel": null,
-        "source": null,
+        "source": "registry.npmjs.org",
         "reason": null
       },
       "status": {
-        "word": "no version",
-        "reason": "managed by nvm"
+        "word": "current",
+        "reason": ""
       },
       "evidence": [
         {
@@ -1121,9 +1119,52 @@
           "fact": "real file",
           "value": "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/prettier/bin/prettier.cjs",
           "source": "followed the link"
+        },
+        {
+          "fact": "identified",
+          "value": "npm package prettier",
+          "source": "read from /home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/prettier/package.json"
+        },
+        {
+          "fact": "owner",
+          "value": "npm",
+          "source": "it is an npm global package"
+        },
+        {
+          "fact": "installed version",
+          "value": "3.6.2",
+          "source": "read from /home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/prettier/package.json"
+        },
+        {
+          "fact": "latest version",
+          "value": "3.6.2",
+          "source": "from https://registry.npmjs.org/-/package/prettier/dist-tags"
         }
       ],
-      "actions": []
+      "actions": [
+        {
+          "verb": "update",
+          "how": "run",
+          "command": [
+            "/home/sam/.nvm/versions/node/v26.1.0/bin/npm",
+            "install",
+            "-g",
+            "prettier@latest"
+          ],
+          "text": null
+        },
+        {
+          "verb": "remove",
+          "how": "run",
+          "command": [
+            "/home/sam/.nvm/versions/node/v26.1.0/bin/npm",
+            "uninstall",
+            "-g",
+            "prettier"
+          ],
+          "text": null
+        }
+      ]
     },
     {
       "id": "linux:program:rustc:/home/sam/.cargo/bin/rustc",
@@ -1740,12 +1781,12 @@
   ],
   "summary": {
     "items": 25,
-    "current": 3,
+    "current": 4,
     "update_available": 2,
     "not_checked": 1,
     "cannot_tell": 2,
     "broken": 3,
-    "no_version": 14,
+    "no_version": 13,
     "all_current": false
   }
 }

@@ -1,8 +1,9 @@
 //! Update and remove.
 //!
-//! muster runs an item's own command, or npm for an npm package, and only
-//! after the user has seen the exact command and confirmed it. It never asks
-//! for more rights: a command that needs them is shown and left to the user.
+//! muster runs an item's own command, or the command of the manager that
+//! installed it (npm, mise, uv, cargo), and only after the user has seen the
+//! exact command and confirmed it. It never asks for more rights: a command
+//! that needs them is shown and left to the user.
 
 use std::io;
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use std::time::Duration;
 
 use crate::catalog::{Catalog, Entry, InstallSpec, SpecKind};
 use crate::checks::{self, Options};
+use crate::managers::mise;
 use crate::model::{Action, How, InstallKind, Item, Kind, Owner, StatusWord, Verb};
 use crate::output::table::human_size;
 use crate::platform::{Dirs, SystemKind};
@@ -146,15 +148,27 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// True when the action asks the user nothing while it runs: npm, or a
-    /// move or a deletion that muster does itself. The screen stays open for
-    /// these.
+    /// True when the action asks the user nothing while it runs: a manager's
+    /// command (npm, mise, uv, cargo), muster's own update, or a move or a
+    /// deletion that muster does itself. The screen stays open for these.
     pub fn asks_nothing(&self) -> bool {
         match self.action.how {
             How::MoveAside | How::Delete => true,
-            How::Run => self.item.install.kind == InstallKind::Npm || self.is_own(),
+            How::Run => self.item.install.kind.manager().is_some() || self.is_own(),
             How::Hint => false,
         }
+    }
+
+    /// The command muster runs after the action's own one succeeds: after
+    /// `mise unuse`, `mise uninstall` deletes the installed version.
+    pub fn follow_up(&self) -> Option<Vec<String>> {
+        let item = &self.item;
+        if self.verb != Verb::Remove || item.install.kind != InstallKind::Mise || self.action.how != How::Run {
+            return None;
+        }
+        let (program, tool, version) =
+            (self.action.command.first()?, item.install.package.as_deref()?, item.installed.version.as_deref()?);
+        mise::uninstall_command(program, tool, version)
     }
 
     /// True when the action is muster's own update: `muster self-update`.
@@ -188,6 +202,23 @@ fn last_lines(ran: &RunOutput) -> Vec<String> {
         .filter(|line| !line.is_empty())
         .collect();
     lines[lines.len().saturating_sub(8)..].to_vec()
+}
+
+/// Runs a command where `output` says. Returns its exit code, whether it was
+/// stopped at the time limit, and its last lines when they were kept.
+fn run_command(
+    sys: &dyn System,
+    program: &str,
+    args: &[String],
+    output: Output,
+) -> io::Result<(Option<i32>, bool, Vec<String>)> {
+    match output {
+        Output::Terminal => sys.run_attached(program, args).map(|code| (code, false, Vec::new())),
+        Output::Kept => {
+            let request = RunRequest { program, args, time_limit: KEPT_RUN_LIMIT, output_cap: 64 * 1024 };
+            sys.run(&request).map(|ran| (ran.code, ran.timed_out, last_lines(&ran)))
+        }
+    }
 }
 
 /// Finds the item the user means: by its full id, or by a catalog id, name or
@@ -386,6 +417,11 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
             }
             prefix
         }
+        (InstallKind::Mise | InstallKind::UvTool | InstallKind::Cargo, _, How::Run) => {
+            let follow_up = plan.follow_up().map(|command| join_short(&command));
+            plan.changes.extend(manager_changes(item, verb, follow_up));
+            kind.parent(&item.paths.found).unwrap_or_default()
+        }
         (_, _, How::MoveAside) => {
             let Some(folder) = dirs.restore_folder() else {
                 return Err("muster does not know where its data folder is on this system.".to_string());
@@ -458,6 +494,52 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
     Ok(plan)
 }
 
+/// A command as the user would type it.
+fn join_short(command: &[String]) -> String {
+    let action = Action { verb: Verb::Remove, how: How::Run, command: command.to_vec(), text: None };
+    action.short_command().unwrap_or_default()
+}
+
+/// What a manager's command changes, in plain words.
+fn manager_changes(item: &Item, verb: Verb, follow_up: Option<String>) -> Vec<String> {
+    let package = item.install.package.clone().unwrap_or_else(|| item.name.clone());
+    let folder = item.system.kind.parent(&item.paths.found).unwrap_or_default();
+    let mut changes = Vec::new();
+    match (item.install.kind, verb) {
+        (InstallKind::Mise, Verb::Update) => {
+            let allows = match item.install.requested.as_deref() {
+                Some(requested) if requested != "latest" => format!(" ({requested})"),
+                _ => String::new(),
+            };
+            changes.push(format!("mise upgrades {package} to the newest version its global config allows{allows}."));
+        }
+        (InstallKind::Mise, Verb::Remove) => {
+            changes.push(format!("mise takes {package} out of its global config."));
+            changes.push(match follow_up {
+                Some(command) => {
+                    format!("Then muster runs `{command}`, which deletes the installed files and the shim.")
+                }
+                None => "The installed files stay until `mise prune` deletes them.".to_string(),
+            });
+        }
+        (InstallKind::UvTool, Verb::Update) => {
+            changes.push(format!("uv upgrades the tool {package} and the commands it put in {folder}."));
+        }
+        (InstallKind::UvTool, Verb::Remove) => {
+            changes.push(format!("uv removes the tool {package} and the commands it put in {folder}."));
+        }
+        (InstallKind::Cargo, Verb::Update) => {
+            changes.push(format!("cargo builds {package} from crates.io again and replaces its commands in {folder}."));
+            changes.push("Building a crate can take a few minutes.".to_string());
+        }
+        (InstallKind::Cargo, Verb::Remove) => {
+            changes.push(format!("cargo removes the crate {package} and its commands from {folder}."));
+        }
+        _ => {}
+    }
+    changes
+}
+
 /// The text shown before the user is asked.
 pub fn describe(plan: &Plan) -> String {
     let mut lines = Vec::new();
@@ -526,14 +608,7 @@ pub fn carry_out(
     match plan.action.how {
         How::Run => {
             let (program, args) = command.split_first().ok_or("The action has no command.")?;
-            let ran = match output {
-                Output::Terminal => sys.run_attached(program, args).map(|code| (code, false, Vec::new())),
-                Output::Kept => {
-                    let request = RunRequest { program, args, time_limit: KEPT_RUN_LIMIT, output_cap: 64 * 1024 };
-                    sys.run(&request).map(|ran| (ran.code, ran.timed_out, last_lines(&ran)))
-                }
-            };
-            match ran {
+            match run_command(sys.as_ref(), program, args, output) {
                 Ok((code, timed_out, tail)) => {
                     exit = code;
                     stopped = timed_out;
@@ -543,6 +618,22 @@ pub fn carry_out(
                     let message = format!("{program} could not be started: {error}");
                     log::append(sys.as_ref(), &dirs, &log::Entry::new(sys.now(), plan, None, None, Some(&message)));
                     return Err(message);
+                }
+            }
+            // Only after the first command did its part. Its failure is
+            // reported and changes nothing else: mise may have deleted the
+            // files already.
+            if let (Some(0), false, Some(next)) = (exit, stopped, plan.follow_up())
+                && let Some((program, args)) = next.split_first()
+            {
+                let shown = join_short(&next);
+                match run_command(sys.as_ref(), program, args, output) {
+                    Ok((Some(0), false, _)) => lines.push(format!("Ran `{shown}` after it.")),
+                    Ok((code, _, _)) => lines.push(format!(
+                        "`{shown}` ended with exit code {}. The installed files may have been deleted already.",
+                        code.map_or("none".to_string(), |code| code.to_string())
+                    )),
+                    Err(error) => lines.push(format!("`{shown}` could not be started: {error}")),
                 }
             }
         }

@@ -209,9 +209,21 @@ pub struct Entry {
     /// program is removed.
     #[serde(default)]
     pub settings: Vec<String>,
+    /// The tool's name in mise, such as `gh` or `aqua:cli/cli`. A mise shim
+    /// of this tool is shown with the entry's name.
+    #[serde(default)]
+    pub mise: Option<String>,
     #[serde(default, rename = "install")]
     pub installs: Vec<InstallSpec>,
     pub latest: LatestSpec,
+}
+
+impl Entry {
+    /// True when the entry names this mise tool, by its full name or by the
+    /// last part of it.
+    pub fn is_mise_tool(&self, tool: &str) -> bool {
+        self.mise.as_deref().is_some_and(|name| name == tool || name == crate::managers::mise::short_name(tool))
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -493,6 +505,11 @@ fn check_entry(entry: &Entry, problems: &mut Vec<String>) {
     {
         problem(format!("the winget id {winget:?} must be a plain id, such as GitHub.cli"));
     }
+    if let Some(tool) = &entry.mise
+        && !is_mise_tool(tool)
+    {
+        problem(format!("the mise tool {tool:?} must be a plain tool name, such as gh or aqua:cli/cli"));
+    }
     if entry.installs.is_empty() {
         problem("it has no `install`, so nothing could identify it".to_string());
     }
@@ -620,7 +637,14 @@ fn check_entry(entry: &Entry, problems: &mut Vec<String>) {
     }
 }
 
-fn is_package(name: &str) -> bool {
+/// True for a mise tool name that is safe to pass to mise as one argument:
+/// letters, digits and `._+-/:@`, not read as an option.
+pub fn is_mise_tool(name: &str) -> bool {
+    is_plain(name, "._+-/:@") && !name.starts_with('-')
+}
+
+/// True for a valid npm package name, plain or scoped.
+pub fn is_package(name: &str) -> bool {
     let plain = |part: &str| {
         !part.is_empty()
             && !part.starts_with(['.', '_'])

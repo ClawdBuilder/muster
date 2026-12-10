@@ -20,7 +20,7 @@ use crate::actions::{self, Outcome, Output, Plan};
 use crate::catalog::Catalog;
 use crate::checks::{self, Event, Options};
 use crate::latest;
-use crate::model::{How, Item, Kind, Note, Summary, SystemRef, Verb};
+use crate::model::{How, InstallKind, Item, Kind, Note, Summary, SystemRef, Verb};
 use crate::output::table;
 use crate::platform::Dirs;
 use crate::probe::{self, Probe, version};
@@ -487,7 +487,7 @@ impl Session {
             let catalog = Arc::new(Catalog::load(sys.as_ref(), &dirs));
             let probe = probe::probe(sys.as_ref(), &catalog, &dirs);
             let events = checks::start(Arc::clone(&sys), Arc::clone(&catalog), &probe, options);
-            let readings = probe.version_jobs.len() + probe.latest_jobs.len();
+            let readings = probe.readings();
             let Probe { system, items, mut notes, .. } = probe;
             notes.extend(checks::catalog_notes(&catalog));
             if sender.send(Msg::Scan { catalog, system, items, notes, readings }).is_err() {
@@ -564,11 +564,7 @@ impl Session {
             (_, verb) => (
                 format!("{} {name}", if verb == Verb::Update { "Update" } else { "Remove" }),
                 plan.action.short_command().unwrap_or_default(),
-                if plan.is_own() {
-                    "muster checks the new file before it replaces the old one.".to_string()
-                } else {
-                    "npm prints nothing until it ends. A large package can take a few minutes.".to_string()
-                },
+                running_note(plan),
             ),
         };
         screen.overlay = Overlay::Running { title, what, note, elapsed: Duration::ZERO };
@@ -603,6 +599,21 @@ impl Session {
         screen.message = text.lines().last().map(str::to_string);
         text
     }
+}
+
+/// What to expect while a command runs inside the screen.
+fn running_note(plan: &Plan) -> String {
+    if plan.is_own() {
+        return "muster checks the new file before it replaces the old one.".to_string();
+    }
+    let manager = plan.item.install.kind.manager().unwrap_or("The command");
+    let slow = match plan.item.install.kind {
+        InstallKind::Cargo if plan.verb == Verb::Update => "Building a crate can take a few minutes.",
+        InstallKind::Mise | InstallKind::UvTool => "A download can take a few minutes.",
+        _ => "A large package can take a few minutes.",
+    };
+    let then = plan.follow_up().map(|command| format!(" Then muster runs `mise {}`.", command[1..].join(" ")));
+    format!("{manager} prints nothing until it ends. {slow}{}", then.unwrap_or_default())
 }
 
 /// A length of time in words: "8 s", "1 min 12 s".

@@ -1023,39 +1023,80 @@
         "modified": "2026-09-21T14:13:20Z"
       },
       "install": {
-        "kind": "unknown",
-        "package": null,
-        "prefix": null
+        "kind": "npm",
+        "package": "prettier",
+        "prefix": "C:\\Users\\sam\\AppData\\Roaming\\npm"
       },
       "owner": {
-        "type": "manager",
-        "id": "npm",
-        "name": "npm"
+        "type": "npm"
       },
       "installed": {
-        "state": "none",
-        "version": null,
+        "state": "read",
+        "version": "3.6.2",
         "reason": null
       },
       "latest": {
-        "state": "none",
-        "version": null,
+        "state": "read",
+        "version": "3.7.4",
         "channel": null,
-        "source": null,
+        "source": "registry.npmjs.org",
         "reason": null
       },
       "status": {
-        "word": "no version",
-        "reason": "managed by npm"
+        "word": "update available",
+        "reason": "3.6.2 to 3.7.4"
       },
       "evidence": [
         {
           "fact": "found",
           "value": "C:\\Users\\sam\\AppData\\Roaming\\npm\\prettier.cmd",
           "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "npm package prettier",
+          "source": "read from C:\\Users\\sam\\AppData\\Roaming\\npm\\node_modules\\prettier\\package.json"
+        },
+        {
+          "fact": "owner",
+          "value": "npm",
+          "source": "it is an npm global package"
+        },
+        {
+          "fact": "installed version",
+          "value": "3.6.2",
+          "source": "read from C:\\Users\\sam\\AppData\\Roaming\\npm\\node_modules\\prettier\\package.json"
+        },
+        {
+          "fact": "latest version",
+          "value": "3.7.4",
+          "source": "from https://registry.npmjs.org/-/package/prettier/dist-tags"
         }
       ],
-      "actions": []
+      "actions": [
+        {
+          "verb": "update",
+          "how": "run",
+          "command": [
+            "C:\\Program Files\\nodejs\\npm.cmd",
+            "install",
+            "-g",
+            "prettier@latest"
+          ],
+          "text": null
+        },
+        {
+          "verb": "remove",
+          "how": "run",
+          "command": [
+            "C:\\Program Files\\nodejs\\npm.cmd",
+            "uninstall",
+            "-g",
+            "prettier"
+          ],
+          "text": null
+        }
+      ]
     },
     {
       "id": "windows:program:python:C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe",
@@ -1629,11 +1670,11 @@
   "summary": {
     "items": 23,
     "current": 2,
-    "update_available": 7,
+    "update_available": 8,
     "not_checked": 0,
     "cannot_tell": 0,
     "broken": 0,
-    "no_version": 14,
+    "no_version": 13,
     "all_current": false
   }
 }

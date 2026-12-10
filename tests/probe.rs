@@ -166,18 +166,23 @@ fn each_group_has_its_case_on_linux() {
     let (_, report) = gather(fixture("linux-wsl"));
     // 1. Identified by the catalog.
     assert_eq!(row(&report, "GitHub CLI").kind, Kind::Program);
-    // 2. In a manager's folder.
+    // 2. Claimed from a manager's records: an npm global package no catalog
+    // entry names.
+    let prettier = row_at(&report, "/home/sam/.nvm/versions/node/v26.1.0/bin/prettier");
+    assert_eq!((prettier.kind, &prettier.owner, prettier.install.kind), (Kind::Program, &Owner::Npm, InstallKind::Npm));
+    assert_eq!((installed(prettier), prettier.status.word), ("3.6.2", StatusWord::Current));
+    // 3. In a manager's folder.
     let cargo = row_at(&report, "/home/sam/.cargo/bin/cargo");
     assert_eq!(cargo.owner, Owner::Manager { id: "cargo".into(), name: "cargo".into() });
     assert_eq!(cargo.status.reason, "managed by cargo");
-    let prettier = row_at(&report, "/home/sam/.nvm/versions/node/v26.1.0/bin/prettier");
-    assert_eq!(prettier.owner, Owner::Manager { id: "nvm".into(), name: "nvm".into() });
-    // 3. Outside the home folder, or a link that leads outside it.
+    let node = row_at(&report, "/home/sam/.nvm/versions/node/v26.1.0/bin/node");
+    assert_eq!(node.owner, Owner::Manager { id: "nvm".into(), name: "nvm".into() });
+    // 4. Outside the home folder, or a link that leads outside it.
     let fd = row_at(&report, "/home/sam/.local/bin/fd");
     assert_eq!(fd.status.reason, "managed elsewhere: it is a link to /usr/bin/fdfind");
     let helper = row_at(&report, "/usr/local/bin/helper");
     assert_eq!(helper.status.reason, "managed elsewhere: it is outside your home folder");
-    for item in [cargo, prettier, fd, helper] {
+    for item in [cargo, node, fd, helper] {
         assert_eq!(item.kind, Kind::Program);
         assert!(item.actions.is_empty(), "{} is managed by something else", item.name);
     }
@@ -197,8 +202,13 @@ fn each_group_has_its_case_on_linux() {
 fn each_group_has_its_case_on_windows() {
     let (_, report) = gather(fixture("windows"));
     assert_eq!(row(&report, "Helm").owner, Owner::Nobody);
+    // npm's launcher leads into a package that no catalog entry names.
     let prettier = row_at(&report, r"C:\Users\sam\AppData\Roaming\npm\prettier.cmd");
-    assert_eq!(prettier.owner, Owner::Manager { id: "npm".into(), name: "npm".into() });
+    assert_eq!((&prettier.owner, prettier.install.kind), (&Owner::Npm, InstallKind::Npm));
+    assert_eq!(prettier.status.reason, "3.6.2 to 3.7.4");
+    // npm's own commands stay with what installed Node.js.
+    let npx = row_at(&report, r"C:\Program Files\nodejs\npx.cmd");
+    assert_eq!(npx.status.reason, "managed by the Node.js installer");
     let alias = row_at(&report, r"C:\Users\sam\AppData\Local\Microsoft\WindowsApps\winget.exe");
     assert_eq!(alias.status.reason, "managed by Windows app aliases");
     let node = row_at(&report, r"C:\Program Files\nodejs\node.exe");

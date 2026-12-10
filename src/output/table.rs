@@ -1,6 +1,6 @@
 //! The plain table: rows grouped by kind, then the notes and the summary line.
 
-use crate::model::{InstalledState, Item, Kind, LatestState, Owner, Report, StatusWord};
+use crate::model::{InstallKind, InstalledState, Item, Kind, LatestState, Owner, Report, StatusWord};
 
 #[derive(Clone, Debug, Default)]
 pub struct TableOptions {
@@ -81,9 +81,17 @@ pub fn names_of(item: &Item) -> Vec<String> {
     names
 }
 
-/// True for a row that something else manages and muster did not identify.
+/// True for a row that something else manages, that muster did not
+/// identify, and that muster reads nothing about and offers nothing for:
+/// these are counted per manager. A row a manager's records claimed has a
+/// version or an action, and is listed with the programs.
 pub fn is_managed(item: &Item) -> bool {
-    item.kind == Kind::Program && item.catalog.is_none() && matches!(item.owner, Owner::Manager { .. })
+    item.kind == Kind::Program
+        && item.catalog.is_none()
+        && matches!(item.owner, Owner::Manager { .. })
+        && item.install.kind == InstallKind::Unknown
+        && item.actions.is_empty()
+        && item.installed.state == InstalledState::None
 }
 
 /// The line under a row that says more than its columns do.

@@ -1,0 +1,951 @@
+//! The managers muster acts through: mise, npm, `uv tool` and `cargo
+//! install`. Each made-up machine here holds only what its manager writes.
+
+mod common;
+
+use std::time::Duration;
+
+use common::{catalog, fixture, gather, gather_with, row, row_at};
+use muster::actions::{self, Output, Plan, plan};
+use muster::catalog::Catalog;
+use muster::checks::Options;
+use muster::managers::cargo::index_path;
+use muster::model::{How, InstallKind, Item, Kind, LatestState, Owner, Report, StatusWord, Verb};
+use muster::output::table::{self, is_managed};
+use muster::platform::{Dirs, SystemKind};
+use muster::probe::path_scan;
+use muster::system::System;
+use muster::system::fake::{FakeRun, FakeSystem, FakeWeb, FakeWrite};
+use muster::ui::{Overlay, Screen, Session};
+
+const MISE: &str = "/home/sam/.local/bin/mise";
+const SHIMS: &str = "/home/sam/.local/share/mise/shims";
+const INSTALLS: &str = "/home/sam/.local/share/mise/installs";
+/// mise's shims first, then the folder mise itself is in.
+const MISE_PATH: &str = "/home/sam/.local/share/mise/shims:/home/sam/.local/bin";
+
+fn installed(item: &Item) -> &str {
+    item.installed.version.as_deref().unwrap_or("(none)")
+}
+
+fn mise_owner() -> Owner {
+    Owner::Manager { id: "mise".into(), name: "mise".into() }
+}
+
+fn run(program: &str, args: &[&str]) -> FakeRun {
+    FakeRun {
+        program: program.to_string(),
+        args: args.iter().map(|arg| arg.to_string()).collect(),
+        ..FakeRun::default()
+    }
+}
+
+fn answer(program: &str, args: &[&str], stdout: &str) -> FakeRun {
+    FakeRun { stdout: stdout.to_string(), ..run(program, args) }
+}
+
+fn web(url: &str, body: &str) -> FakeWeb {
+    FakeWeb { url: url.to_string(), body: body.to_string(), ..FakeWeb::default() }
+}
+
+fn plan_of(sys: &FakeSystem, item: &Item, verb: Verb) -> Plan {
+    plan(sys, &catalog(), &Dirs::read(sys), item, verb).expect("a plan")
+}
+
+fn rows_of(report: &Report, kind: InstallKind) -> Vec<&Item> {
+    report.items.iter().filter(|item| item.install.kind == kind).collect()
+}
+
+// mise
+
+/// What `mise ls --global --json` prints for these tools, each as (name,
+/// version, requested).
+fn listed(tools: &[(&str, &str, &str)]) -> String {
+    let entries: Vec<String> = tools
+        .iter()
+        .map(|(tool, version, requested)| {
+            format!(
+                r#""{tool}": [{{"version": "{version}", "requested_version": "{requested}", "install_path": "{INSTALLS}/{tool}/{version}", "source": {{"type": "mise.toml", "path": "/home/sam/.config/mise/config.toml"}}, "installed": true, "active": true}}]"#
+            )
+        })
+        .collect();
+    format!("{{{}}}", entries.join(", "))
+}
+
+/// The tools of the made-up mise. helm keeps to major version 3 and jq to
+/// 1.7.
+const TOOLS: [(&str, &str, &str); 4] =
+    [("gh", "2.92.0", "latest"), ("helm", "3.19.0", "3"), ("jq", "1.7.1", "1.7"), ("uv", "0.13.5", "latest")];
+
+/// gh and jq have newer versions within what their config asks for. helm
+/// and uv are not listed: they are at the newest their config allows.
+const OUTDATED: &str = r#"{
+  "gh": {"name": "gh", "requested": "latest", "current": "2.92.0", "latest": "2.106.0", "release_url": "https://github.com/cli/cli/releases/tag/v2.106.0"},
+  "jq": {"name": "jq", "requested": "1.7", "current": "1.7.1", "latest": "1.7.2", "release_url": "https://github.com/jqlang/jq/releases/tag/jq-1.7.2"}
+}"#;
+
+fn linux(path: &str) -> FakeSystem {
+    let mut sys = FakeSystem::new(SystemKind::Linux);
+    sys.set_env("HOME", "/home/sam").set_env("PATH", path);
+    sys
+}
+
+/// A Linux machine with mise, its four tools and a shim for each command.
+/// Every shim is a link to the one mise program.
+fn with_mise(path: &str) -> FakeSystem {
+    let mut sys = linux(path);
+    sys.add_file(MISE, "\u{0}ELF see https://mise.jdx.dev for help\u{0}");
+    sys.add_simple_run(MISE, &["--version"], "2026.12.6 linux-x64 (2026-12-01)\n");
+    sys.add_web(FakeWeb {
+        url: "https://github.com/jdx/mise/releases/latest".to_string(),
+        location: Some("https://github.com/jdx/mise/releases/tag/v2026.12.6".to_string()),
+        ..FakeWeb::default()
+    });
+    for file in ["gh/2.92.0/bin/gh", "helm/3.19.0/helm", "jq/1.7.1/bin/jq", "uv/0.13.5/uv", "uv/0.13.5/uvx"] {
+        sys.add_file(&format!("{INSTALLS}/{file}"), "\u{0}ELF");
+    }
+    sys.add_file_with(&format!("{INSTALLS}/helm/3.19.0/LICENSE"), "Apache License", 14, false);
+    for shim in ["gh", "helm", "jq", "uv", "uvx"] {
+        sys.add_link(&format!("{SHIMS}/{shim}"), MISE);
+    }
+    sys.add_simple_run(MISE, &["ls", "--global", "--json"], &listed(&TOOLS));
+    sys.add_simple_run(MISE, &["outdated", "--global", "--json"], OUTDATED);
+    sys
+}
+
+#[test]
+fn mise_shims_that_all_lead_to_mise_stay_separate_rows() {
+    let mut sys = with_mise(MISE_PATH);
+    // A link beside a program is still another name for it.
+    sys.add_link("/home/sam/.local/bin/mise-en-place", "mise");
+    let dirs = Dirs::read(&sys);
+    let scan = path_scan::scan(&sys, &catalog(), &dirs);
+    let names: Vec<&str> = scan.found.iter().map(|found| found.name.as_str()).collect();
+    assert_eq!(names, ["gh", "helm", "jq", "uv", "uvx", "mise"]);
+    for found in &scan.found {
+        assert_eq!(found.real.as_deref().ok(), Some(MISE), "{} leads to mise", found.name);
+    }
+    let mise = scan.found.iter().find(|found| found.name == "mise").expect("mise");
+    assert_eq!(mise.also, ["/home/sam/.local/bin/mise-en-place"], "only the link beside it is merged");
+
+    let (_, report) = gather(sys);
+    let mise = row(&report, "mise");
+    assert_eq!(mise.paths.also, ["/home/sam/.local/bin/mise-en-place"]);
+    for shim in ["gh", "helm", "jq", "uv", "uvx"] {
+        let item = row_at(&report, &format!("{SHIMS}/{shim}"));
+        assert_eq!(item.owner, mise_owner(), "{shim}");
+        assert!(item.paths.also.is_empty(), "{shim}");
+    }
+}
+
+#[test]
+fn mise_tools_get_their_version_from_mise_and_a_friendly_name_from_the_catalog() {
+    let (sys, report) = gather(with_mise(MISE_PATH));
+
+    // A catalog program: its name, and mise as its owner.
+    let gh = row(&report, "GitHub CLI");
+    assert_eq!(gh.paths.found, format!("{SHIMS}/gh"));
+    assert_eq!((gh.kind, gh.catalog.as_deref()), (Kind::Program, Some("gh")));
+    assert_eq!(gh.owner, mise_owner());
+    assert_eq!(gh.install.kind, InstallKind::Mise);
+    assert_eq!(gh.install.package.as_deref(), Some("gh"));
+    assert_eq!(gh.install.requested.as_deref(), Some("latest"));
+    assert_eq!(installed(gh), "2.92.0");
+    assert_eq!((gh.status.word, gh.status.reason.as_str()), (StatusWord::UpdateAvailable, "2.92.0 to 2.106.0"));
+    assert_eq!(gh.latest.source.as_deref(), Some("mise"));
+    assert_eq!(gh.latest.channel, None, "\"latest\" is not shown as a channel");
+    assert!(gh.evidence.iter().any(|fact| fact.fact == "catalog" && fact.source == "the catalog names this mise tool"));
+    assert_eq!(row(&report, "Helm").catalog.as_deref(), Some("helm"));
+
+    // A tool no catalog entry knows works the same.
+    let jq = row(&report, "jq");
+    assert_eq!((jq.kind, jq.catalog.as_deref(), &jq.owner), (Kind::Program, None, &mise_owner()));
+    assert_eq!((installed(jq), jq.status.word), ("1.7.1", StatusWord::UpdateAvailable));
+    assert_eq!(jq.latest.version.as_deref(), Some("1.7.2"));
+    assert_eq!(jq.latest.channel.as_deref(), Some("1.7"), "the version the config keeps to");
+    assert!(!is_managed(jq), "it is listed with the programs");
+
+    // A tool mise does not call outdated is at the newest its config allows.
+    let helm = row(&report, "Helm");
+    assert_eq!((helm.status.word, helm.status.reason.as_str()), (StatusWord::Current, "channel: 3"));
+    assert_eq!(helm.latest.version.as_deref(), Some("3.19.0"));
+
+    // A tool with two commands: the one named like it is the row, the other
+    // comes with it. A catalog entry with the command's name gives the name.
+    let uv = row(&report, "uv");
+    assert_eq!((uv.catalog.as_deref(), uv.status.word), (Some("uv"), StatusWord::Current));
+    let uvx = row(&report, "uvx");
+    assert_eq!(uvx.status.reason, "comes with uv");
+    assert_eq!(uvx.owner, mise_owner());
+    assert!(uvx.actions.is_empty() && is_managed(uvx));
+
+    // mise itself, identified by the catalog, updates itself.
+    let mise = row(&report, "mise");
+    assert_eq!((mise.catalog.as_deref(), &mise.owner), (Some("mise"), &Owner::Itself));
+    assert_eq!((installed(mise), mise.status.word), ("2026.12.6", StatusWord::Current));
+    assert_eq!(
+        mise.action(Verb::Update).map(|action| action.command.clone()),
+        Some(vec![MISE.to_string(), "self-update".to_string()])
+    );
+
+    // mise is asked once for its tools and once for their latest versions,
+    // and nothing else is run.
+    let ran = sys.ran();
+    for line in ["ls --global --json", "outdated --global --json", "--version"] {
+        assert_eq!(ran.iter().filter(|done| **done == format!("{MISE} {line}")).count(), 1, "{line}: {ran:?}");
+    }
+    assert_eq!(ran.len(), 3, "{ran:?}");
+    assert!(report.notes.iter().all(|note| !note.code.starts_with("mise")), "{:?}", report.notes);
+}
+
+#[test]
+fn mise_rows_are_shown_with_the_programs_in_the_table() {
+    let (_, report) = gather(with_mise(MISE_PATH));
+    let text = table::render(&report, &table::TableOptions::default());
+    let programs = text.split("Managed by something else").next().expect("the list");
+    for name in ["GitHub CLI", "Helm", "jq", "uv"] {
+        assert!(
+            programs.lines().any(|line| line.trim_start().starts_with(name) && line.contains("mise")),
+            "{name}:\n{text}"
+        );
+    }
+    let managed = text.split("Managed by something else").nth(1).expect("the managed group");
+    assert!(managed.contains("mise") && managed.contains(SHIMS), "uvx is counted there:\n{text}");
+}
+
+#[test]
+fn offline_no_mise_tool_is_checked() {
+    let (sys, report) = gather_with(with_mise(MISE_PATH), Options { offline: true });
+    let tools = rows_of(&report, InstallKind::Mise);
+    assert_eq!(tools.len(), 4);
+    for item in tools {
+        assert_eq!(item.status.word, StatusWord::NotChecked, "{}", item.name);
+        assert_eq!(item.latest.reason.as_deref(), Some("offline: checks were turned off"));
+    }
+    assert!(!sys.ran().iter().any(|line| line.contains("outdated")), "{:?}", sys.ran());
+}
+
+#[test]
+fn a_failed_outdated_call_never_makes_a_tool_current() {
+    let failures = [
+        (
+            FakeRun {
+                exit: 1,
+                stderr: "mise ERROR HTTP status client error (403 Forbidden) for url (https://api.github.com/repos/jqlang/jq/releases)\nmise ERROR API rate limit exceeded\n".to_string(),
+                ..run(MISE, &["outdated", "--global", "--json"])
+            },
+            "`mise outdated --global --json` ended with exit code 1; GitHub API rate limit reached; set GITHUB_TOKEN (e.g. export GITHUB_TOKEN=$(gh auth token)).",
+        ),
+        (
+            FakeRun { exit: 2, stderr: "mise ERROR no network\n".to_string(), ..run(MISE, &["outdated", "--global", "--json"]) },
+            "`mise outdated --global --json` ended with exit code 2",
+        ),
+        (
+            FakeRun { times_out: true, ..run(MISE, &["outdated", "--global", "--json"]) },
+            "`mise outdated --global --json` did not answer within 30 seconds",
+        ),
+        (
+            answer(MISE, &["outdated", "--global", "--json"], "jq 1.7.1 1.7.2\n"),
+            "the answer of `mise outdated --global --json` is not the JSON muster expects",
+        ),
+    ];
+    for (failure, reason) in failures {
+        let mut sys = with_mise(MISE_PATH);
+        sys.add_run(failure);
+        let (_, report) = gather(sys);
+        let tools = rows_of(&report, InstallKind::Mise);
+        assert_eq!(tools.len(), 4);
+        for item in tools {
+            assert_eq!(item.status.word, StatusWord::NotChecked, "{}", item.name);
+            assert_eq!(item.status.reason, reason, "{}", item.name);
+        }
+    }
+}
+
+#[test]
+fn a_mise_tool_is_upgraded_within_its_config() {
+    let mut sys = with_mise(MISE_PATH);
+    let mut upgraded = listed(&TOOLS);
+    upgraded = upgraded.replace("1.7.1", "1.7.2");
+    sys.add_run(FakeRun {
+        stdout: "mise jq@1.7.2 installed\n".to_string(),
+        writes: vec![FakeWrite { path: format!("{INSTALLS}/jq/1.7.2/bin/jq"), text: "\u{0}ELF".to_string() }],
+        then: vec![
+            answer(MISE, &["ls", "--global", "--json"], &upgraded),
+            answer(MISE, &["outdated", "--global", "--json"], "{}"),
+        ],
+        ..run(MISE, &["upgrade", "--global", "jq"])
+    });
+    let (sys, report) = gather(sys);
+    let jq = row(&report, "jq");
+    let update = jq.action(Verb::Update).expect("mise upgrades it");
+    assert_eq!(update.command, [MISE, "upgrade", "--global", "jq"]);
+    assert_eq!(update.short_command().as_deref(), Some("mise upgrade --global jq"));
+
+    let plan = plan_of(&sys, jq, Verb::Update);
+    assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
+    assert!(plan.asks_nothing(), "it runs inside the screen");
+    assert_eq!(plan.changes, ["mise upgrades jq to the newest version its global config allows (1.7)."]);
+
+    let outcome = actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Kept).expect("it runs");
+    assert_eq!(outcome.message, "jq: 1.7.1 to 1.7.2. Now current.");
+    sys.assert_clean();
+
+    // A current tool has nothing to update.
+    let helm = row(&report, "Helm");
+    let blocked = plan_of(&sys, helm, Verb::Update).blocked.expect("nothing to do");
+    assert!(blocked.contains("is current (3.19.0)"), "{blocked}");
+}
+
+#[test]
+fn removing_a_mise_tool_takes_it_out_of_the_config_and_deletes_its_files() {
+    let unuse = |exit: i32| FakeRun {
+        exit,
+        removes: if exit == 0 { vec![format!("{SHIMS}/jq")] } else { Vec::new() },
+        then: if exit == 0 {
+            let rest: Vec<_> = TOOLS.iter().copied().filter(|tool| tool.0 != "jq").collect();
+            vec![answer(MISE, &["ls", "--global", "--json"], &listed(&rest))]
+        } else {
+            Vec::new()
+        },
+        ..run(MISE, &["unuse", "--global", "jq"])
+    };
+
+    let mut sys = with_mise(MISE_PATH);
+    sys.add_run(unuse(0));
+    sys.add_simple_run(MISE, &["uninstall", "jq@1.7.1"], "mise jq@1.7.1 uninstalled\n");
+    let (sys, report) = gather(sys);
+    let jq = row(&report, "jq");
+    let plan = plan_of(&sys, jq, Verb::Remove);
+    assert_eq!(plan.action.command, [MISE, "unuse", "--global", "jq"]);
+    assert_eq!(plan.follow_up(), Some(vec![MISE.to_string(), "uninstall".to_string(), "jq@1.7.1".to_string()]));
+    assert_eq!(
+        plan.changes,
+        [
+            "mise takes jq out of its global config.",
+            "Then muster runs `mise uninstall jq@1.7.1`, which deletes the installed files and the shim.",
+        ]
+    );
+    assert!(plan.asks_nothing());
+    let outcome = actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Kept).expect("it runs");
+    assert_eq!(outcome.message, format!("Ran `mise uninstall jq@1.7.1` after it.\njq is no longer at {SHIMS}/jq."));
+    let ran = sys.ran();
+    let at = |line: &str| ran.iter().position(|done| done == line).unwrap_or_else(|| panic!("{line}: {ran:?}"));
+    assert!(at(&format!("{MISE} unuse --global jq")) < at(&format!("{MISE} uninstall jq@1.7.1")));
+    sys.assert_clean();
+
+    // When the files are gone already, that is said and nothing else fails.
+    let mut sys = with_mise(MISE_PATH);
+    sys.add_run(unuse(0));
+    sys.add_run(FakeRun {
+        exit: 1,
+        stderr: "mise ERROR jq@1.7.1 is not installed\n".to_string(),
+        ..run(MISE, &["uninstall", "jq@1.7.1"])
+    });
+    let (sys, report) = gather(sys);
+    let plan = plan_of(&sys, row(&report, "jq"), Verb::Remove);
+    let outcome = actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Kept).expect("it runs");
+    assert!(
+        outcome.message.starts_with(
+            "`mise uninstall jq@1.7.1` ended with exit code 1. The installed files may have been deleted already."
+        ),
+        "{}",
+        outcome.message
+    );
+
+    // When `mise unuse` fails, mise uninstall is not run.
+    let mut sys = with_mise(MISE_PATH);
+    sys.add_run(unuse(1));
+    let (sys, report) = gather(sys);
+    let plan = plan_of(&sys, row(&report, "jq"), Verb::Remove);
+    let outcome = actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Kept).expect("it runs");
+    assert!(outcome.message.starts_with("The command ended with exit code 1."), "{}", outcome.message);
+    assert!(!sys.ran().iter().any(|line| line.contains("uninstall")), "{:?}", sys.ran());
+}
+
+#[test]
+fn a_note_says_when_mise_s_shims_are_not_on_path() {
+    let (_, report) = gather(with_mise("/home/sam/.local/bin"));
+    let note = report.notes.iter().find(|note| note.code == "mise-shims-not-on-path").expect("the note");
+    assert_eq!(
+        note.text,
+        format!(
+            "mise has 4 global tools, and its shims folder {SHIMS} is not on PATH, so their commands do not start \
+             here. Add the folder in your shell's startup file: export PATH=\"{SHIMS}:$PATH\""
+        )
+    );
+    // With `mise activate`, a tool's own folder is on PATH: its file is the
+    // tool's row and no note is needed.
+    let sys = with_mise(&format!("{INSTALLS}/jq/1.7.1/bin:/home/sam/.local/bin"));
+    let (_, report) = gather(sys);
+    assert!(report.notes.iter().all(|note| note.code != "mise-shims-not-on-path"), "{:?}", report.notes);
+    let jq = row_at(&report, &format!("{INSTALLS}/jq/1.7.1/bin/jq"));
+    assert_eq!((&jq.owner, jq.install.kind, installed(jq)), (&mise_owner(), InstallKind::Mise, "1.7.1"));
+}
+
+#[test]
+fn a_mise_the_catalog_does_not_identify_is_never_run() {
+    let mut sys = with_mise(MISE_PATH);
+    sys.add_file(MISE, "\u{0}ELF some other program\u{0}");
+    let (sys, report) = gather(sys);
+    assert_eq!(sys.ran(), Vec::<String>::new());
+    for shim in ["gh", "helm", "jq", "uv", "uvx"] {
+        let item = row_at(&report, &format!("{SHIMS}/{shim}"));
+        assert_eq!((&item.owner, item.status.reason.as_str()), (&mise_owner(), "managed by mise"), "{shim}");
+        assert!(item.actions.is_empty() && is_managed(item), "{shim}");
+    }
+    assert_eq!(row_at(&report, MISE).likely, ["mise"]);
+}
+
+#[test]
+fn a_failed_mise_list_leaves_the_shims_passive_with_a_note() {
+    let mut sys = with_mise(MISE_PATH);
+    sys.add_run(FakeRun {
+        exit: 1,
+        stderr: "mise ERROR config is invalid\n".to_string(),
+        ..run(MISE, &["ls", "--global", "--json"])
+    });
+    let (_, report) = gather(sys);
+    let note = report.notes.iter().find(|note| note.code == "mise-list-failed").expect("a note");
+    assert_eq!(
+        note.text,
+        "muster could not read mise's global tools: `mise ls --global --json` ended with exit code 1. Its shims are \
+         listed as managed by mise."
+    );
+    assert!(rows_of(&report, InstallKind::Mise).is_empty());
+    assert_eq!(row_at(&report, &format!("{SHIMS}/jq")).status.reason, "managed by mise");
+}
+
+#[test]
+fn mise_data_dir_moves_the_shims() {
+    let data = "/home/sam/tools/mise";
+    let mut sys = linux(&format!("{data}/shims:/home/sam/.local/bin"));
+    sys.set_env("MISE_DATA_DIR", data);
+    sys.add_file(MISE, "mise.jdx.dev");
+    sys.add_simple_run(MISE, &["--version"], "2026.12.6 linux-x64 (2026-12-01)\n");
+    sys.add_web(FakeWeb {
+        url: "https://github.com/jdx/mise/releases/latest".to_string(),
+        location: Some("https://github.com/jdx/mise/releases/tag/v2026.12.6".to_string()),
+        ..FakeWeb::default()
+    });
+    sys.add_file(&format!("{data}/installs/jq/1.8.2/bin/jq"), "\u{0}ELF");
+    sys.add_file(&format!("{data}/installs/yq/4.48.1/bin/yq"), "\u{0}ELF");
+    sys.add_link(&format!("{data}/shims/jq"), MISE);
+    sys.add_link(&format!("{data}/shims/yq"), MISE);
+    let list =
+        listed(&[("jq", "1.8.2", "latest"), ("yq", "4.48.1", "latest")]).replace(INSTALLS, &format!("{data}/installs"));
+    sys.add_simple_run(MISE, &["ls", "--global", "--json"], &list);
+    sys.add_simple_run(MISE, &["outdated", "--global", "--json"], "{}");
+    let (_, report) = gather(sys);
+    for name in ["jq", "yq"] {
+        let item = row(&report, name);
+        assert_eq!((&item.owner, item.status.word), (&mise_owner(), StatusWord::Current), "{name}");
+        assert!(item.paths.also.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn mise_on_windows_reads_its_cmd_shims() {
+    let local = r"C:\Users\sam\AppData\Local";
+    let program = r"C:\Users\sam\.local\bin\mise.exe";
+    let mut sys = FakeSystem::new(SystemKind::Windows);
+    sys.set_env("USERPROFILE", r"C:\Users\sam")
+        .set_env("APPDATA", r"C:\Users\sam\AppData\Roaming")
+        .set_env("LOCALAPPDATA", local)
+        .set_env("Path", &format!(r"{local}\mise\shims;C:\Users\sam\.local\bin"));
+    sys.add_file(program, "MZ mise.jdx.dev");
+    sys.add_simple_run(program, &["--version"], "2026.12.6 windows-x64 (2026-12-01)\n");
+    sys.add_web(FakeWeb {
+        url: "https://github.com/jdx/mise/releases/latest".to_string(),
+        location: Some("https://github.com/jdx/mise/releases/tag/v2026.12.6".to_string()),
+        ..FakeWeb::default()
+    });
+    sys.add_file(&format!(r"{local}\mise\shims\jq.cmd"), "@echo off\r\nmise x -- jq %*\r\n");
+    sys.add_file(&format!(r"{local}\mise\installs\jq\1.8.2\jq.exe"), "MZ");
+    let install = format!(r"{local}\mise\installs\jq\1.8.2").replace('\\', r"\\");
+    let list = format!(
+        r#"{{"jq": [{{"version": "1.8.2", "requested_version": "latest", "install_path": "{install}", "installed": true, "active": true}}]}}"#
+    );
+    sys.add_simple_run(program, &["ls", "--global", "--json"], &list);
+    sys.add_simple_run(program, &["outdated", "--global", "--json"], "{}");
+    let (_, report) = gather(sys);
+    let jq = row(&report, "jq");
+    assert_eq!(jq.paths.found, format!(r"{local}\mise\shims\jq.cmd"));
+    assert_eq!((&jq.owner, installed(jq), jq.status.word), (&mise_owner(), "1.8.2", StatusWord::Current));
+    let update = jq.action(Verb::Update).expect("mise upgrades it");
+    assert_eq!(update.short_command().as_deref(), Some("mise upgrade --global jq"));
+}
+
+#[test]
+fn the_screen_names_the_manager_that_runs() {
+    let mut sys = with_mise(MISE_PATH);
+    sys.add_run(FakeRun { removes: vec![format!("{SHIMS}/jq")], ..run(MISE, &["unuse", "--global", "jq"]) });
+    sys.add_simple_run(MISE, &["uninstall", "jq@1.7.1"], "");
+    let (sys, report) = gather(sys);
+    let plan = plan_of(&sys, row(&report, "jq"), Verb::Remove);
+    let mut session = Session::new(sys.clone(), false, false);
+    session.catalog = catalog();
+    let mut screen = Screen::new(false, false);
+    let done = session.start(&mut screen, &plan);
+    let Overlay::Running { title, what, note, .. } = &screen.overlay else { panic!("the running panel") };
+    assert_eq!(title, "Remove jq");
+    assert_eq!(what, "mise unuse --global jq");
+    assert_eq!(
+        note,
+        "mise prints nothing until it ends. A download can take a few minutes. Then muster runs `mise uninstall jq@1.7.1`."
+    );
+    done.recv_timeout(Duration::from_secs(60)).expect("a result").expect("it ran");
+}
+
+// npm
+
+const NODE: &str = "/home/sam/.nvm/versions/node/v26.1.0";
+
+#[test]
+fn an_npm_global_package_with_no_catalog_entry_is_claimed_on_linux() {
+    let mut sys = fixture("linux-wsl");
+    sys.add_file(
+        &format!("{NODE}/lib/node_modules/@biomejs/biome/package.json"),
+        r#"{"name": "@biomejs/biome", "version": "2.3.1"}"#,
+    );
+    sys.add_file(&format!("{NODE}/lib/node_modules/@biomejs/biome/bin/biome"), "#!/usr/bin/env node\n");
+    sys.add_link(&format!("{NODE}/bin/biome"), "../lib/node_modules/@biomejs/biome/bin/biome");
+    sys.add_web(web(
+        "https://registry.npmjs.org/-/package/@biomejs%2fbiome/dist-tags",
+        r#"{"latest": "2.3.5", "nightly": "2.4.0-nightly.1"}"#,
+    ));
+    // corepack, and the commands it starts, stay with nvm.
+    sys.add_file(
+        &format!("{NODE}/lib/node_modules/corepack/package.json"),
+        r#"{"name": "corepack", "version": "0.34.0"}"#,
+    );
+    sys.add_file(&format!("{NODE}/lib/node_modules/corepack/dist/corepack.js"), "#!/usr/bin/env node\n");
+    sys.add_file(&format!("{NODE}/lib/node_modules/corepack/dist/pnpm.js"), "#!/usr/bin/env node\n");
+    sys.add_link(&format!("{NODE}/bin/corepack"), "../lib/node_modules/corepack/dist/corepack.js");
+    sys.add_link(&format!("{NODE}/bin/pnpm"), "../lib/node_modules/corepack/dist/pnpm.js");
+    let (sys, report) = gather(sys);
+
+    let biome = row(&report, "biome");
+    assert_eq!((biome.kind, &biome.owner, biome.install.kind), (Kind::Program, &Owner::Npm, InstallKind::Npm));
+    assert_eq!(biome.install.package.as_deref(), Some("@biomejs/biome"));
+    assert_eq!(biome.install.prefix.as_deref(), Some(NODE));
+    assert_eq!(biome.status.reason, "2.3.1 to 2.3.5");
+    let npm = format!("{NODE}/bin/npm");
+    assert_eq!(
+        biome.action(Verb::Update).map(|action| action.command.clone()),
+        Some(vec![npm.clone(), "install".into(), "-g".into(), "@biomejs/biome@latest".into()])
+    );
+    assert_eq!(
+        biome.action(Verb::Remove).map(|action| action.command.clone()),
+        Some(vec![npm, "uninstall".into(), "-g".into(), "@biomejs/biome".into()])
+    );
+
+    for name in ["npm", "corepack", "pnpm"] {
+        let item = row_at(&report, &format!("{NODE}/bin/{name}"));
+        assert_eq!(item.owner, Owner::Manager { id: "nvm".into(), name: "nvm".into() }, "{name}");
+        assert!(item.actions.is_empty() && is_managed(item), "{name}");
+    }
+    assert!(!sys.ran().iter().any(|line| line.contains("biome")), "its version is read from package.json");
+}
+
+#[test]
+fn a_package_published_to_its_own_registry_is_checked_there() {
+    let mut sys = fixture("linux-wsl");
+    sys.add_file(
+        &format!("{NODE}/lib/node_modules/@corp/lint/package.json"),
+        r#"{"name": "@corp/lint", "version": "1.0.0", "publishConfig": {"registry": "https://npm.corp.example"}}"#,
+    );
+    sys.add_file(&format!("{NODE}/lib/node_modules/@corp/lint/cli.js"), "#!/usr/bin/env node\n");
+    sys.add_link(&format!("{NODE}/bin/corp-lint"), "../lib/node_modules/@corp/lint/cli.js");
+    sys.add_web(web("https://npm.corp.example/-/package/@corp%2flint/dist-tags", r#"{"latest": "1.0.0"}"#));
+    let (sys, report) = gather(sys);
+    let lint = row(&report, "corp-lint");
+    assert_eq!((lint.status.word, lint.latest.source.as_deref()), (StatusWord::Current, Some("npm.corp.example")));
+    assert!(!sys.fetched().iter().any(|url| url.contains("registry.npmjs.org/-/package/@corp")), "{:?}", sys.fetched());
+}
+
+#[test]
+fn an_npm_launcher_on_windows_leads_to_its_package() {
+    let npm_folder = r"C:\Users\sam\AppData\Roaming\npm";
+    let mut sys = fixture("windows");
+    sys.add_file(
+        &format!(r"{npm_folder}\biome.cmd"),
+        "@ECHO off\r\nnode \"%~dp0\\node_modules\\@biomejs\\biome\\bin\\biome\" %*\r\n",
+    );
+    sys.add_file(
+        &format!(r"{npm_folder}\node_modules\@biomejs\biome\package.json"),
+        r#"{"name": "@biomejs/biome", "version": "2.3.5"}"#,
+    );
+    sys.add_web(web("https://registry.npmjs.org/-/package/@biomejs%2fbiome/dist-tags", r#"{"latest": "2.3.5"}"#));
+    let (_, report) = gather(sys);
+    let biome = row(&report, "biome");
+    assert_eq!((&biome.owner, biome.install.prefix.as_deref()), (&Owner::Npm, Some(npm_folder)));
+    assert_eq!((installed(biome), biome.status.word), ("2.3.5", StatusWord::Current));
+    // npm's own commands are not claimed.
+    for path in [r"C:\Program Files\nodejs\npm.cmd", r"C:\Program Files\nodejs\npx.cmd"] {
+        assert!(row_at(&report, path).actions.is_empty(), "{path}");
+    }
+}
+
+#[test]
+fn an_npm_package_is_updated_and_removed_through_the_npm_that_owns_it() {
+    let npm = r"C:\Program Files\nodejs\npm.cmd";
+    let package = r"C:\Users\sam\AppData\Roaming\npm\node_modules\prettier\package.json";
+    let mut sys = fixture("windows");
+    sys.add_run(FakeRun {
+        stdout: "changed 1 package in 2s\n".to_string(),
+        writes: vec![FakeWrite {
+            path: package.to_string(),
+            text: r#"{"name": "prettier", "version": "3.7.4"}"#.to_string(),
+        }],
+        ..run(npm, &["install", "-g", "prettier@latest"])
+    });
+    sys.add_run(FakeRun {
+        removes: vec![r"C:\Users\sam\AppData\Roaming\npm\prettier.cmd".to_string(), package.to_string()],
+        ..run(npm, &["uninstall", "-g", "prettier"])
+    });
+    let (sys, report) = gather(sys);
+    let prettier = row(&report, "prettier");
+    let update = plan_of(&sys, prettier, Verb::Update);
+    assert!(update.blocked.is_none() && update.asks_nothing(), "{:?}", update.blocked);
+    assert_eq!(update.changes, [r"npm replaces the package prettier under C:\Users\sam\AppData\Roaming\npm."]);
+    let outcome =
+        actions::carry_out(sys.clone(), catalog(), &update, Options::default(), Output::Kept).expect("it runs");
+    assert_eq!(outcome.message, "prettier: 3.6.2 to 3.7.4. Now current.");
+
+    let report = muster::checks::gather(sys.clone(), catalog(), Options::default());
+    let remove = plan_of(&sys, row(&report, "prettier"), Verb::Remove);
+    let outcome =
+        actions::carry_out(sys.clone(), catalog(), &remove, Options::default(), Output::Kept).expect("it runs");
+    assert_eq!(outcome.message, r"prettier is no longer at C:\Users\sam\AppData\Roaming\npm\prettier.cmd.");
+    sys.assert_clean();
+
+    // On Linux the npm on PATH must own the package's folder.
+    let mut sys = fixture("linux-wsl");
+    sys.add_simple_run(&format!("{NODE}/bin/npm"), &["prefix", "-g"], "/usr/local\n");
+    let (sys, report) = gather(sys);
+    let blocked = plan_of(&sys, row(&report, "prettier"), Verb::Remove).blocked.expect("another npm");
+    assert!(blocked.contains("Another npm installed it."), "{blocked}");
+}
+
+// uv tool
+
+const UV_TOOLS: &str = "/home/sam/.local/share/uv/tools";
+
+fn receipt(package: &str, entrypoints: &[&str]) -> String {
+    let lines: Vec<String> = entrypoints
+        .iter()
+        .map(|path| {
+            format!(
+                "    {{ name = \"{}\", install-path = \"{path}\", from = \"{package}\" }},",
+                path.rsplit(['/', '\\']).next().unwrap_or(path).trim_end_matches(".exe")
+            )
+        })
+        .collect();
+    format!("[tool]\nrequirements = [{{ name = \"{package}\" }}]\nentrypoints = [\n{}\n]\n", lines.join("\n"))
+}
+
+fn metadata(package: &str, version: &str) -> String {
+    format!(
+        "Metadata-Version: 2.4\nName: {package}\nVersion: {version}\nSummary: A tool\n\nVersion: 9.9.9 is in the long description\n"
+    )
+}
+
+/// The Linux fixture with ruff and httpie installed by `uv tool install`.
+fn with_uv_tools() -> FakeSystem {
+    let mut sys = fixture("linux-wsl");
+    let bin = "/home/sam/.local/bin";
+    sys.add_file(&format!("{UV_TOOLS}/ruff/uv-receipt.toml"), &receipt("ruff", &[&format!("{bin}/ruff")]));
+    sys.add_file(&format!("{UV_TOOLS}/ruff/bin/ruff"), "\u{0}ELF");
+    sys.add_file(
+        &format!("{UV_TOOLS}/ruff/lib/python3.12/site-packages/ruff-0.14.2.dist-info/METADATA"),
+        &metadata("ruff", "0.14.2"),
+    );
+    sys.add_link(&format!("{bin}/ruff"), &format!("{UV_TOOLS}/ruff/bin/ruff"));
+    let commands = ["http", "https", "httpie"];
+    let entrypoints: Vec<String> = commands.iter().map(|name| format!("{bin}/{name}")).collect();
+    let entrypoints: Vec<&str> = entrypoints.iter().map(String::as_str).collect();
+    sys.add_file(&format!("{UV_TOOLS}/httpie/uv-receipt.toml"), &receipt("httpie", &entrypoints));
+    sys.add_file(
+        &format!("{UV_TOOLS}/httpie/lib/python3.12/site-packages/httpie-3.2.4.dist-info/METADATA"),
+        &metadata("httpie", "3.2.4"),
+    );
+    for name in commands {
+        sys.add_file(&format!("{UV_TOOLS}/httpie/bin/{name}"), "#!/home/sam/.local/share/uv/tools/httpie/bin/python\n");
+        sys.add_link(&format!("{bin}/{name}"), &format!("{UV_TOOLS}/httpie/bin/{name}"));
+    }
+    sys.add_web(web(
+        "https://pypi.org/pypi/ruff/json",
+        r#"{"info": {"name": "ruff", "version": "0.14.3"}, "releases": {}}"#,
+    ));
+    sys.add_web(web("https://pypi.org/pypi/httpie/json", r#"{"info": {"name": "httpie", "version": "3.2.4"}}"#));
+    sys
+}
+
+#[test]
+fn a_uv_tool_is_read_from_its_receipt_and_metadata() {
+    let (sys, report) = gather(with_uv_tools());
+    let ruff = row(&report, "ruff");
+    let owner = Owner::Manager { id: "uv-tools".into(), name: "uv tool".into() };
+    assert_eq!((ruff.kind, &ruff.owner, ruff.install.kind), (Kind::Program, &owner, InstallKind::UvTool));
+    assert_eq!(ruff.install.package.as_deref(), Some("ruff"));
+    assert_eq!((installed(ruff), ruff.status.reason.as_str()), ("0.14.2", "0.14.2 to 0.14.3"));
+    assert_eq!(ruff.latest.source.as_deref(), Some("pypi.org"));
+    assert!(
+        ruff.evidence
+            .iter()
+            .any(|fact| fact.fact == "installed version" && fact.source.ends_with("ruff-0.14.2.dist-info/METADATA"))
+    );
+    let uv = "/home/sam/.local/bin/uv";
+    assert_eq!(
+        ruff.action(Verb::Update).map(|action| action.command.clone()),
+        Some(vec![uv.to_string(), "tool".into(), "upgrade".into(), "ruff".into()])
+    );
+    assert_eq!(
+        ruff.action(Verb::Remove).map(|action| action.command.clone()),
+        Some(vec![uv.to_string(), "tool".into(), "uninstall".into(), "ruff".into()])
+    );
+
+    // Three commands of one tool: one row, and two that come with it.
+    let httpie = row(&report, "httpie");
+    assert_eq!((httpie.status.word, httpie.install.kind), (StatusWord::Current, InstallKind::UvTool));
+    for name in ["http", "https"] {
+        let item = row(&report, name);
+        assert_eq!((item.status.reason.as_str(), &item.owner), ("comes with httpie", &owner), "{name}");
+        assert!(is_managed(item), "{name}");
+    }
+    assert!(!sys.ran().iter().any(|line| line.contains("ruff") || line.contains("http")), "{:?}", sys.ran());
+}
+
+#[test]
+fn a_uv_tool_is_upgraded_with_uv() {
+    let mut sys = with_uv_tools();
+    let site = format!("{UV_TOOLS}/ruff/lib/python3.12/site-packages");
+    sys.add_run(FakeRun {
+        writes: vec![FakeWrite {
+            path: format!("{site}/ruff-0.14.3.dist-info/METADATA"),
+            text: metadata("ruff", "0.14.3"),
+        }],
+        removes: vec![format!("{site}/ruff-0.14.2.dist-info/METADATA")],
+        ..run("/home/sam/.local/bin/uv", &["tool", "upgrade", "ruff"])
+    });
+    let (sys, report) = gather(sys);
+    let plan = plan_of(&sys, row(&report, "ruff"), Verb::Update);
+    assert!(plan.blocked.is_none() && plan.asks_nothing(), "{:?}", plan.blocked);
+    assert_eq!(plan.changes, ["uv upgrades the tool ruff and the commands it put in /home/sam/.local/bin."]);
+    let outcome = actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Kept).expect("it runs");
+    assert_eq!(outcome.message, "ruff: 0.14.2 to 0.14.3. Now current.");
+    sys.assert_clean();
+}
+
+#[test]
+fn a_uv_tool_on_windows_is_found_from_its_receipt() {
+    let tools = r"C:\Users\sam\AppData\Roaming\uv\tools";
+    let exe = r"C:\Users\sam\.local\bin\ruff.exe";
+    let mut sys = fixture("windows");
+    sys.add_file(&format!(r"{tools}\ruff\uv-receipt.toml"), &receipt("ruff", &[&exe.replace('\\', r"\\")]));
+    sys.add_file(
+        &format!(r"{tools}\ruff\Lib\site-packages\ruff-0.14.2.dist-info\METADATA"),
+        &metadata("ruff", "0.14.2"),
+    );
+    sys.add_file(exe, "MZ");
+    sys.add_web(web("https://pypi.org/pypi/ruff/json", r#"{"info": {"version": "0.14.2"}}"#));
+    let (_, report) = gather(sys);
+    let ruff = row(&report, "ruff");
+    assert_eq!(
+        (ruff.install.kind, installed(ruff), ruff.status.word),
+        (InstallKind::UvTool, "0.14.2", StatusWord::Current)
+    );
+    // uv is not on PATH here: the command is shown, not run.
+    assert_eq!(ruff.actions.len(), 1);
+    let hint = ruff.action(Verb::Update).expect("a hint");
+    assert_eq!(hint.how, How::Hint);
+    assert_eq!(hint.text.as_deref(), Some("uv was not found on PATH. With uv, the command is: uv tool upgrade ruff"));
+}
+
+// cargo install
+
+const CARGO_BIN: &str = "/home/sam/.cargo/bin";
+
+const CRATES2: &str = r#"{"installs": {
+  "ripgrep 14.1.1 (registry+https://github.com/rust-lang/crates.io-index)": {"version_req": null, "bins": ["rg"], "features": [], "all_features": false, "no_default_features": false, "profile": "release", "target": "x86_64-unknown-linux-gnu", "rustc": "rustc 1.90.0"},
+  "bat 0.26.0 (registry+https://github.com/rust-lang/crates.io-index)": {"bins": ["bat"]},
+  "my-tool 0.3.0 (git+https://github.com/sam/my-tool#0a1b2c3d)": {"bins": ["my-tool"]}
+}}"#;
+
+const RIPGREP_INDEX: &str = concat!(
+    r#"{"name":"ripgrep","vers":"14.1.1","deps":[],"cksum":"00","features":{},"yanked":false}"#,
+    "\n",
+    r#"{"name":"ripgrep","vers":"14.2.0","deps":[],"cksum":"01","features":{},"yanked":false}"#,
+    "\n",
+    r#"{"name":"ripgrep","vers":"15.0.0-rc.1","deps":[],"cksum":"02","features":{},"yanked":false}"#,
+    "\n",
+    r#"{"name":"ripgrep","vers":"15.0.0","deps":[],"cksum":"03","features":{},"yanked":true}"#,
+    "\n"
+);
+
+fn with_crates() -> FakeSystem {
+    let mut sys = fixture("linux-wsl");
+    sys.add_file("/home/sam/.cargo/.crates2.json", CRATES2);
+    for name in ["rg", "bat", "my-tool"] {
+        sys.add_file(&format!("{CARGO_BIN}/{name}"), "\u{0}ELF");
+    }
+    sys.add_web(web("https://index.crates.io/ri/pg/ripgrep", RIPGREP_INDEX));
+    sys.add_web(web("https://index.crates.io/3/b/bat", r#"{"name":"bat","vers":"0.26.0","yanked":false}"#));
+    sys
+}
+
+#[test]
+fn the_crates_io_index_path_follows_the_name_length() {
+    assert_eq!(index_path("x"), "1/x");
+    assert_eq!(index_path("fd"), "2/fd");
+    assert_eq!(index_path("bat"), "3/b/bat");
+    assert_eq!(index_path("ripgrep"), "ri/pg/ripgrep");
+    assert_eq!(index_path("Inflector"), "in/fl/inflector");
+}
+
+#[test]
+fn a_crate_from_cargo_install_is_read_from_cargo_s_record() {
+    let (sys, report) = gather(with_crates());
+    let owner = Owner::Manager { id: "cargo".into(), name: "cargo".into() };
+    let cargo = format!("{CARGO_BIN}/cargo");
+
+    let rg = row(&report, "rg");
+    assert_eq!(
+        (&rg.owner, rg.install.kind, rg.install.package.as_deref()),
+        (&owner, InstallKind::Cargo, Some("ripgrep"))
+    );
+    // The newest release that is not yanked and not a pre-release.
+    assert_eq!((installed(rg), rg.status.reason.as_str()), ("14.1.1", "14.1.1 to 14.2.0"));
+    assert_eq!(rg.latest.source.as_deref(), Some("crates.io"));
+    assert_eq!(
+        rg.action(Verb::Update).map(|action| action.command.clone()),
+        Some(vec![cargo.clone(), "install".into(), "ripgrep".into()])
+    );
+    assert_eq!(
+        rg.action(Verb::Remove).map(|action| action.command.clone()),
+        Some(vec![cargo.clone(), "uninstall".into(), "ripgrep".into()])
+    );
+    assert_eq!(row(&report, "bat").status.word, StatusWord::Current);
+
+    // A crate from git has no published latest version, and is only removed.
+    let tool = row(&report, "my-tool");
+    assert_eq!(tool.latest.state, LatestState::NoSource);
+    assert_eq!(
+        (tool.status.word, tool.status.reason.as_str()),
+        (StatusWord::CannotTell, "no published latest version")
+    );
+    assert!(tool.action(Verb::Update).is_none());
+    assert_eq!(
+        tool.action(Verb::Remove).map(|action| action.command.clone()),
+        Some(vec![cargo, "uninstall".into(), "my-tool".into()])
+    );
+
+    // rustup's commands are not in cargo's record and stay with rustup.
+    for name in ["cargo", "rustc"] {
+        let item = row_at(&report, &format!("{CARGO_BIN}/{name}"));
+        assert_eq!((&item.owner, item.status.reason.as_str()), (&owner, "managed by cargo"), "{name}");
+        assert!(item.actions.is_empty() && is_managed(item), "{name}");
+    }
+    assert!(!sys.ran().iter().any(|line| line.starts_with(CARGO_BIN)), "nothing of cargo's is run: {:?}", sys.ran());
+    let fetched = sys.fetched();
+    assert!(fetched.contains(&"https://index.crates.io/ri/pg/ripgrep".to_string()), "{fetched:?}");
+}
+
+#[test]
+fn a_crate_is_built_again_to_update_it() {
+    let mut sys = with_crates();
+    sys.add_run(FakeRun {
+        writes: vec![FakeWrite {
+            path: "/home/sam/.cargo/.crates2.json".to_string(),
+            text: CRATES2.replace("ripgrep 14.1.1", "ripgrep 14.2.0"),
+        }],
+        ..run(&format!("{CARGO_BIN}/cargo"), &["install", "ripgrep"])
+    });
+    let (sys, report) = gather(sys);
+    let plan = plan_of(&sys, row(&report, "rg"), Verb::Update);
+    assert!(plan.blocked.is_none() && plan.asks_nothing(), "{:?}", plan.blocked);
+    assert_eq!(
+        plan.changes,
+        [
+            format!("cargo builds ripgrep from crates.io again and replaces its commands in {CARGO_BIN}."),
+            "Building a crate can take a few minutes.".to_string(),
+        ]
+    );
+    let mut session = Session::new(sys.clone(), false, false);
+    session.catalog = catalog();
+    let mut screen = Screen::new(false, false);
+    let done = session.start(&mut screen, &plan);
+    let Overlay::Running { note, .. } = &screen.overlay else { panic!("the running panel") };
+    assert_eq!(note, "cargo prints nothing until it ends. Building a crate can take a few minutes.");
+    let outcome = done.recv_timeout(Duration::from_secs(60)).expect("a result").expect("it ran");
+    assert_eq!(outcome.message, "rg: 14.1.1 to 14.2.0. Now current.");
+    sys.assert_clean();
+}
+
+#[test]
+fn a_crate_on_windows_is_named_without_exe() {
+    let bin = r"C:\Users\sam\.cargo\bin";
+    let mut sys = fixture("windows");
+    let path = sys.env("Path").expect("a Path");
+    sys.set_env("Path", &format!("{path};{bin}"));
+    sys.add_file(r"C:\Users\sam\.cargo\.crates2.json", &CRATES2.replace(r#"["rg"]"#, r#"["rg.exe"]"#));
+    sys.add_file(&format!(r"{bin}\rg.exe"), "MZ");
+    sys.add_file(&format!(r"{bin}\cargo.exe"), "MZ");
+    sys.add_web(web("https://index.crates.io/ri/pg/ripgrep", RIPGREP_INDEX));
+    let (_, report) = gather(sys);
+    let rg = row_at(&report, &format!(r"{bin}\rg.exe"));
+    assert_eq!((rg.install.kind, installed(rg)), (InstallKind::Cargo, "14.1.1"));
+    let update = rg.action(Verb::Update).expect("cargo updates it");
+    assert_eq!(update.command, [format!(r"{bin}\cargo.exe"), "install".to_string(), "ripgrep".to_string()]);
+    assert!(row_at(&report, &format!(r"{bin}\cargo.exe")).actions.is_empty());
+}
+
+// The catalog and the JSON
+
+#[test]
+fn the_catalog_names_mise_tools_and_checks_them() {
+    let catalog = catalog();
+    for id in ["gh", "helm", "kubectl", "skaffold", "flyctl", "mongosh", "pandoc"] {
+        assert_eq!(catalog.entry(id).and_then(|entry| entry.mise.as_deref()), Some(id), "{id}");
+    }
+    for id in ["concourse-fly", "uv", "yt-dlp", "postman", "muster", "mise"] {
+        assert_eq!(catalog.entry(id).and_then(|entry| entry.mise.clone()), None, "{id}");
+    }
+    let entry = |mise: &str| {
+        format!(
+            "format = 1\n[[program]]\nid = \"tool\"\nname = \"Tool\"\ncommands = [\"tool\"]\nmise = {mise:?}\n\
+             [[program.install]]\nkind = \"file\"\ncontains = \"example.org/tool\"\n[program.latest]\nsource = \"none\"\n"
+        )
+    };
+    for good in ["jq", "aqua:cli/cli", "npm:@biomejs/biome", "ubi:owner/repo"] {
+        let mut catalog = Catalog::default();
+        catalog.add_file("own.toml", &entry(good), false);
+        assert!(catalog.problems().is_empty(), "{good}: {:?}", catalog.problems());
+    }
+    for bad in ["", "-y", "jq tool", "jq;rm"] {
+        let mut catalog = Catalog::default();
+        catalog.add_file("own.toml", &entry(bad), false);
+        let problems = catalog.problems();
+        assert!(
+            problems.iter().any(|(_, problem)| problem.contains("must be a plain tool name")),
+            "{bad}: {problems:?}"
+        );
+    }
+}
+
+#[test]
+fn the_json_names_the_new_install_kinds_and_keeps_its_old_shape() {
+    let (_, report) = gather(with_mise(MISE_PATH));
+    let jq = serde_json::to_value(&row(&report, "jq").install).expect("JSON");
+    assert_eq!(jq, serde_json::json!({"kind": "mise", "package": "jq", "prefix": null, "requested": "1.7"}));
+    let (_, report) = gather(with_uv_tools());
+    let ruff = serde_json::to_value(&row(&report, "ruff").install).expect("JSON");
+    assert_eq!(ruff, serde_json::json!({"kind": "uv_tool", "package": "ruff", "prefix": null}));
+    let (_, report) = gather(with_crates());
+    let rg = serde_json::to_value(&row(&report, "rg").install).expect("JSON");
+    assert_eq!(rg["kind"], "cargo");
+    let text = serde_json::to_string(&report).expect("JSON");
+    let back: Report = serde_json::from_str(&text).expect("it reads back");
+    assert_eq!(back, report);
+}

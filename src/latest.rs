@@ -55,7 +55,7 @@ fn channel_of(sys: &dyn System, dirs: &Dirs, spec: &LatestSpec) -> Option<(Strin
     })
 }
 
-fn not_reached(url: &str, error: WebError) -> Latest {
+pub(crate) fn not_reached(url: &str, error: WebError) -> Latest {
     let host = host_of(url);
     match error {
         WebError::Offline(_) => Latest::not_checked(format!("offline: {host} could not be reached")),
@@ -67,7 +67,7 @@ fn not_reached(url: &str, error: WebError) -> Latest {
 }
 
 /// Sorts out answers that are not a plain success.
-fn refused(url: &str, answer: &WebAnswer) -> Option<Latest> {
+pub(crate) fn refused(url: &str, answer: &WebAnswer) -> Option<Latest> {
     let host = host_of(url);
     match answer.status {
         200..=399 => None,

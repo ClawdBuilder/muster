@@ -2,18 +2,20 @@
 //! latest versions from the web.
 //!
 //! Each reading runs on its own thread and reports over a channel, so the
-//! list can be shown at once and filled in as answers arrive.
+//! list can be shown at once and filled in as answers arrive. The latest
+//! versions of mise's tools come from one call on one thread.
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, LatestSpec, Source};
 use crate::latest;
+use crate::managers::{cargo, mise, uv_tool};
 use crate::model::{Evidence, Installed, InstalledState, Item, Latest, LatestState, Note, Report};
 use crate::platform::Dirs;
-use crate::probe::{self, Probe, version};
+use crate::probe::{self, LatestJobKind, Probe, version};
 use crate::system::System;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -47,15 +49,47 @@ pub fn start(sys: Arc<dyn System>, catalog: Arc<Catalog>, probe: &Probe, options
         }
         let (sys, catalog, sender) = (Arc::clone(&sys), Arc::clone(&catalog), sender.clone());
         thread::spawn(move || {
-            let dirs = Dirs::read(sys.as_ref());
-            let (latest, evidence) = match catalog.entry(&job.entry) {
-                Some(entry) => latest::check(sys.as_ref(), &dirs, &entry.latest),
-                None => (Latest::cannot_tell("its catalog entry is gone"), Vec::new()),
-            };
+            let (latest, evidence) = check_latest(sys.as_ref(), &catalog, &job.kind);
             let _ = sender.send(Event::Latest { id: job.id, latest, evidence });
         });
     }
+    // mise answers for all its tools at once.
+    if let Some(batch) = probe.mise_job.clone() {
+        if options.offline {
+            for tool in batch.tools {
+                let _ = sender.send(Event::Latest { id: tool.id, latest: latest::offline(), evidence: Vec::new() });
+            }
+        } else {
+            let (sys, sender) = (Arc::clone(&sys), sender.clone());
+            thread::spawn(move || {
+                for (id, latest, evidence) in mise::check_latest(sys.as_ref(), &batch) {
+                    let _ = sender.send(Event::Latest { id, latest, evidence });
+                }
+            });
+        }
+    }
     receiver
+}
+
+/// Reads one latest version from where the job says.
+fn check_latest(sys: &dyn System, catalog: &Catalog, job: &LatestJobKind) -> (Latest, Vec<Evidence>) {
+    match job {
+        LatestJobKind::Catalog { entry } => match catalog.entry(entry) {
+            Some(entry) => latest::check(sys, &Dirs::read(sys), &entry.latest),
+            None => (Latest::cannot_tell("its catalog entry is gone"), Vec::new()),
+        },
+        LatestJobKind::Npm { package, registry } => {
+            let spec = LatestSpec {
+                source: Source::Npm,
+                package: Some(package.clone()),
+                registry: registry.clone(),
+                ..LatestSpec::default()
+            };
+            latest::check(sys, &Dirs::read(sys), &spec)
+        }
+        LatestJobKind::PyPi { package } => uv_tool::check_latest(sys, package),
+        LatestJobKind::CratesIo { crate_name } => cargo::check_latest(sys, crate_name),
+    }
 }
 
 /// Puts a reading into its item and works out the item's status again.
