@@ -48,6 +48,9 @@ fn package_of_launcher(sys: &dyn System, found: &Found) -> Option<String> {
 struct Record {
     name: String,
     version: String,
+    /// True when `package.json` marks the package as private (not published to
+    /// the public npm registry).
+    private: bool,
     /// The registry it is published to, when it is not the public one.
     registry: Option<String>,
 }
@@ -55,6 +58,7 @@ struct Record {
 fn read_record(sys: &dyn System, path: &str) -> Option<Record> {
     let content = sys.read(path, 1024 * 1024).ok()?;
     let json: serde_json::Value = serde_json::from_slice(&content).ok()?;
+    let private = json.get("private").and_then(serde_json::Value::as_bool).unwrap_or(false);
     let registry = json
         .get("publishConfig")
         .and_then(|config| config.get("registry"))
@@ -64,6 +68,7 @@ fn read_record(sys: &dyn System, path: &str) -> Option<Record> {
     Some(Record {
         name: json.get("name")?.as_str()?.to_string(),
         version: json.get("version")?.as_str()?.to_string(),
+        private,
         registry,
     })
 }
@@ -109,23 +114,29 @@ pub fn claim<'a>(sys: &dyn System, npm: Option<&str>, found: &Found) -> Option<M
     if let Some(registry) = &record.registry {
         evidence.push(Evidence::new("registry", registry.clone(), format!("`publishConfig` in {file}")));
     }
+    let unpublished = record.private && record.registry.is_none();
+    if unpublished {
+        evidence.push(Evidence::new("private", "true", format!("`private` in {file}")));
+    }
     let target = format!("{package}@latest");
-    let actions = manager_actions(npm, "npm", Some(&["install", "-g", &target]), &["uninstall", "-g", &package]);
+    let update = ["install", "-g", target.as_str()];
+    let actions =
+        manager_actions(npm, "npm", (!unpublished).then_some(update.as_slice()), &["uninstall", "-g", &package]);
     let main = package.rsplit('/').next().unwrap_or(&package).to_string();
+    let latest = if unpublished {
+        LatestSource::None
+    } else {
+        LatestSource::Job(LatestJobKind::Npm { package: package.clone(), registry: record.registry })
+    };
     Some(ManagerClaim {
         group: format!("npm:{}:{package}", kind.key(&prefix)),
         main,
         entry: None,
         owner: Owner::Npm,
-        install: Install {
-            kind: InstallKind::Npm,
-            package: Some(package.clone()),
-            prefix: Some(prefix),
-            requested: None,
-        },
+        install: Install { kind: InstallKind::Npm, package: Some(package), prefix: Some(prefix), requested: None },
         installed,
         evidence,
-        latest: LatestSource::Job(LatestJobKind::Npm { package, registry: record.registry }),
+        latest,
         actions,
         passive: None,
     })

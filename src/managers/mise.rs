@@ -30,7 +30,8 @@ pub const OUTDATED_LIMIT: Duration = Duration::from_secs(30);
 const OUTPUT_CAP: usize = 1024 * 1024;
 
 /// Added to the reason when mise was refused by GitHub.
-const RATE_LIMIT: &str = "GitHub API rate limit reached; set GITHUB_TOKEN (e.g. export GITHUB_TOKEN=$(gh auth token)).";
+pub const RATE_LIMIT: &str =
+    "GitHub API rate limit reached; set GITHUB_TOKEN (e.g. export GITHUB_TOKEN=$(gh auth token)).";
 
 /// mise's data folder: `MISE_DATA_DIR`, else its default.
 pub fn data_folder(sys: &dyn System, dirs: &Dirs) -> Option<String> {
@@ -234,7 +235,7 @@ impl Inventory {
             self.program.as_deref(),
             "mise",
             Some(&["upgrade", "--global", name]),
-            &["unuse", "--global", name],
+            &["unuse", "--global", "--no-prune", name],
         );
         Some(ManagerClaim {
             group: format!("mise:{name}"),
@@ -405,11 +406,70 @@ pub fn check_latest(sys: &dyn System, batch: &LatestBatch) -> Vec<(String, Lates
         .collect()
 }
 
-/// The command that removes a tool's installed files after `mise unuse`,
-/// when the installed version is known.
-pub fn uninstall_command(program: &str, tool: &str, version: &str) -> Option<Vec<String>> {
-    (is_mise_tool(tool) && looks_like_version(version))
-        .then(|| vec![program.to_string(), "uninstall".to_string(), format!("{tool}@{version}")])
+/// mise as the manager that takes over programs copied by hand:
+/// `mise use --global <tool>@<spec>` installs the tool and adds it to the
+/// global config, and its shim starts it.
+pub struct Adoption;
+
+impl super::Adopter for Adoption {
+    fn name(&self) -> &'static str {
+        "mise"
+    }
+
+    fn homepage(&self) -> &'static str {
+        "https://mise.jdx.dev"
+    }
+
+    fn package(&self, entry: &Entry) -> Option<String> {
+        entry.mise.clone().filter(|tool| is_mise_tool(tool))
+    }
+
+    fn install_command(&self, program: &str, package: &str, spec: &str) -> Vec<String> {
+        vec![program.to_string(), "use".to_string(), "--global".to_string(), format!("{package}@{spec}")]
+    }
+
+    fn launcher_folder(&self, sys: &dyn System, dirs: &Dirs) -> Option<String> {
+        shims_folder(sys, dirs)
+    }
+
+    fn path_advice(&self, sys: &dyn System, dirs: &Dirs, folder: &str) -> String {
+        let kind = sys.kind();
+        // The folder as the user would write it: from the home folder, or
+        // from the local application data folder on Windows.
+        let written = |base: Option<String>, name: &str| {
+            let base = base.filter(|base| kind.is_under(folder, base))?;
+            let rest = folder.get(base.len()..)?;
+            Some(format!("{name}{rest}"))
+        };
+        match kind {
+            SystemKind::Linux => {
+                let shown = written(dirs.home.clone(), "$HOME").unwrap_or_else(|| folder.to_string());
+                format!(
+                    "Add this line to your shell's startup file (such as ~/.bashrc), then open a new terminal: \
+                     export PATH=\"{shown}:$PATH\""
+                )
+            }
+            SystemKind::Windows => {
+                let shown =
+                    written(dirs.expand("{localappdata}"), "%LOCALAPPDATA%").unwrap_or_else(|| folder.to_string());
+                format!(
+                    "Add this folder to your user Path in the Windows settings for environment variables, then \
+                     open a new terminal: {shown}"
+                )
+            }
+        }
+    }
+
+    fn undo_command(&self, package: &str) -> String {
+        format!("mise unuse --global {package}")
+    }
+}
+
+/// The command that removes all installed versions of a tool and its shim
+/// after `mise unuse`.
+pub fn uninstall_command(program: &str, tool: &str) -> Option<Vec<String>> {
+    is_mise_tool(tool)
+        .then(|| vec![program.to_string(), "uninstall".to_string(), "--all".to_string(), tool.to_string()])
 }
 
 #[cfg(test)]
@@ -432,12 +492,11 @@ mod tests {
     }
 
     #[test]
-    fn uninstall_needs_a_plain_tool_and_version() {
+    fn uninstall_needs_a_plain_tool_name() {
         assert_eq!(
-            uninstall_command("/bin/mise", "jq", "1.8.2"),
-            Some(vec!["/bin/mise".to_string(), "uninstall".to_string(), "jq@1.8.2".to_string()])
+            uninstall_command("/bin/mise", "jq"),
+            Some(vec!["/bin/mise".to_string(), "uninstall".to_string(), "--all".to_string(), "jq".to_string()])
         );
-        assert_eq!(uninstall_command("/bin/mise", "-rf", "1.8.2"), None);
-        assert_eq!(uninstall_command("/bin/mise", "jq", "ref main"), None);
+        assert_eq!(uninstall_command("/bin/mise", "-rf"), None);
     }
 }

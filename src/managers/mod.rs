@@ -107,6 +107,11 @@ impl ManagerInventory {
         self.npm.as_deref()
     }
 
+    /// The mise program PATH leads to, when the catalog identified it.
+    pub fn mise_program(&self) -> Option<&str> {
+        self.mise.as_ref()?.program.as_deref()
+    }
+
     /// A claim that comes before the catalog: a file that mise put on PATH.
     pub fn claim_first<'a>(&self, sys: &dyn System, catalog: &'a Catalog, found: &Found) -> Option<ManagerClaim<'a>> {
         self.mise.as_ref()?.claim(sys, catalog, found)
@@ -138,6 +143,32 @@ impl ManagerInventory {
         })
     }
 }
+
+/// A manager that can take over a program copied by hand: it installs the
+/// same program as its own, and muster moves the hand copy aside once the
+/// manager's copy starts. mise is the first; another manager joins by
+/// answering these questions.
+pub trait Adopter: Sync {
+    /// The manager's name, as the user types it.
+    fn name(&self) -> &'static str;
+    /// Where to read how to install the manager.
+    fn homepage(&self) -> &'static str;
+    /// The manager's name for the program of a catalog entry. Only a name
+    /// the catalog gives, never one guessed from a file name.
+    fn package(&self, entry: &Entry) -> Option<String>;
+    /// The command that installs `package` at `spec`, such as `latest` or `3`.
+    fn install_command(&self, program: &str, package: &str, spec: &str) -> Vec<String>;
+    /// The folder the manager puts its launchers in. Its copy starts only
+    /// when this folder is on PATH.
+    fn launcher_folder(&self, sys: &dyn System, dirs: &Dirs) -> Option<String>;
+    /// How to put that folder on PATH, in words. The line to copy goes last.
+    fn path_advice(&self, sys: &dyn System, dirs: &Dirs, folder: &str) -> String;
+    /// The command that undoes the install, as the user would type it.
+    fn undo_command(&self, package: &str) -> String;
+}
+
+/// The manager muster hands programs to.
+pub static ADOPTER: &dyn Adopter = &mise::Adoption;
 
 /// The program PATH leads to for a command, unless it is a Windows file seen
 /// from WSL.

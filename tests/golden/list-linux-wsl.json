@@ -892,6 +892,12 @@
           "how": "move_aside",
           "command": [],
           "text": "move /home/sam/.local/bin/gh to muster's restore folder"
+        },
+        {
+          "verb": "adopt",
+          "how": "hint",
+          "command": [],
+          "text": "Install mise to manage GitHub CLI automatically (https://mise.jdx.dev), add its shims folder to PATH, then run: muster adopt gh"
         }
       ]
     },

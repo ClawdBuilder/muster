@@ -32,35 +32,42 @@ pub enum Identity<'a> {
     None,
 }
 
-const BLOCK: usize = 4 * 1024 * 1024;
+/// How much of a file is read at a time when looking inside it.
+pub const BLOCK: usize = 4 * 1024 * 1024;
 
 /// Looks for a text inside a file, reading it in blocks.
 pub fn file_contains(sys: &dyn System, path: &str, size: u64, text: &str) -> bool {
-    let needle = text.as_bytes();
+    find_in_file(sys, path, size, text.as_bytes(), 0).is_some()
+}
+
+/// The offset of the first copy of `needle` in a file at or after `from`,
+/// read in blocks. A copy that spans two blocks is found too.
+pub fn find_in_file(sys: &dyn System, path: &str, size: u64, needle: &[u8], from: u64) -> Option<u64> {
     if needle.is_empty() || size < needle.len() as u64 {
-        return false;
+        return None;
     }
     let finder = memmem::Finder::new(needle);
     let overlap = needle.len() - 1;
-    let mut offset = 0u64;
+    let mut offset = from;
+    // The bytes being searched, and where in the file they start.
     let mut carry: Vec<u8> = Vec::new();
+    let mut carry_start = from;
     loop {
-        let Ok(block) = sys.read_range(path, offset, BLOCK) else {
-            return false;
-        };
+        let block = sys.read_range(path, offset, BLOCK).ok()?;
         if block.is_empty() {
-            return false;
+            return None;
         }
         offset += block.len() as u64;
         carry.extend_from_slice(&block);
-        if finder.find(&carry).is_some() {
-            return true;
+        if let Some(at) = finder.find(&carry) {
+            return Some(carry_start + at as u64);
         }
         if block.len() < BLOCK {
-            return false;
+            return None;
         }
         let keep_from = carry.len() - overlap.min(carry.len());
         carry.drain(..keep_from);
+        carry_start += keep_from as u64;
     }
 }
 

@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
-use crate::actions::{self, Prompter, own, restore};
+use crate::actions::{self, Prompter, adopt, own, restore};
 use crate::catalog::Catalog;
 use crate::checks::{self, Options};
+use crate::holds;
 use crate::model::{Kind, Verb};
 use crate::output::{json, table};
 use crate::platform::Dirs;
@@ -66,6 +67,29 @@ pub enum Command {
         /// The entry to put back, as shown by `muster restore`.
         entry: Option<String>,
     },
+    /// Hand a program copied by hand to mise: mise installs it, muster checks that mise's copy starts, then moves the hand copy aside.
+    Adopt {
+        /// A row's id or path, or its catalog id or name when that names one row (for example: helm).
+        id: String,
+        /// The version mise installs, such as 3 or 3.14.0. The newest when not given.
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Hold a row at its version: it is still read, shown quietly, and not updated.
+    Hold {
+        /// A row's id or path, or its catalog id or name when that names one row.
+        id: String,
+        /// Why, in a few words. Shown with the row.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Release a hold. Works also when the row is gone.
+    Unhold {
+        /// The hold's id, or its catalog id, name or path when that names one hold.
+        id: String,
+    },
+    /// List the rows you hold.
+    Holds,
     /// Update muster itself to the newest release.
     SelfUpdate,
     /// Show where the catalog files are and check them.
@@ -143,6 +167,21 @@ pub fn run(
         Some(Command::Remove { id }) => actions::act(sys, catalog, id, Verb::Remove, options, prompter).map(|()| 0),
         Some(Command::Restore { entry }) => {
             restore_command(sys.as_ref(), &dirs, entry.as_deref(), prompter).map(|()| 0)
+        }
+        Some(Command::Adopt { id, version }) => {
+            adopt::act(sys, catalog, id, version.as_deref(), options, prompter).map(|()| 0)
+        }
+        Some(Command::Hold { id, reason }) => {
+            hold_command(sys, catalog, &dirs, id, reason.as_deref(), prompter).map(|()| 0)
+        }
+        Some(Command::Unhold { id }) => {
+            let entry = holds::release(sys.as_ref(), &dirs, id)?;
+            prompter.say(&format!("{} is no longer held.", entry.name));
+            Ok(0)
+        }
+        Some(Command::Holds) => {
+            holds_list(sys.as_ref(), &dirs, prompter)?;
+            Ok(0)
         }
         Some(Command::SelfUpdate) => self_update(sys.as_ref(), out).map(|()| 0),
         Some(Command::Catalog) => {
@@ -268,7 +307,8 @@ fn restore_command(
         for entry in &entries {
             let version = entry.version.as_deref().map(|version| format!(" {version}")).unwrap_or_default();
             prompter.say(&format!("  {}", entry.id));
-            prompter.say(&format!("      {}{version}, moved {} from {}", entry.name, entry.moved, entry.origin));
+            let link = entry.link.as_deref().map(|target| format!(" (a link to {target})")).unwrap_or_default();
+            prompter.say(&format!("      {}{version}, moved {} from {}{link}", entry.name, entry.moved, entry.origin));
         }
         return Ok(());
     };
@@ -284,6 +324,47 @@ fn restore_command(
     }
     restore::put_back(sys, entry)?;
     prompter.say(&format!("{} is back at {}.", entry.name, entry.origin));
+    Ok(())
+}
+
+/// `muster hold`: holds a row at its installed version. Only the installed
+/// version is read; no web request is made.
+fn hold_command(
+    sys: Arc<dyn System>,
+    catalog: Arc<Catalog>,
+    dirs: &Dirs,
+    wanted: &str,
+    reason: Option<&str>,
+    prompter: &mut dyn Prompter,
+) -> Result<(), String> {
+    let report = checks::gather(Arc::clone(&sys), catalog, Options { offline: true });
+    let item = actions::find_item(&report.items, wanted)?;
+    let entry = holds::add(sys.as_ref(), dirs, item, reason)?;
+    let at = entry.version.as_deref().map(|version| format!(" at {version}")).unwrap_or_default();
+    prompter.say(&format!("Held {}{at}. muster shows it quietly and does not update it.", entry.name));
+    prompter.say(&format!("Release it with: muster unhold {}", entry.key()));
+    Ok(())
+}
+
+/// `muster holds`: the rows the user holds.
+fn holds_list(sys: &dyn System, dirs: &Dirs, prompter: &mut dyn Prompter) -> Result<(), String> {
+    let entries = holds::read(sys, dirs)?;
+    if entries.is_empty() {
+        prompter.say("Nothing is held.");
+        return Ok(());
+    }
+    prompter.say("Held. Release one with: muster unhold <id>");
+    prompter.say("");
+    for entry in &entries {
+        let hold = crate::model::Hold {
+            reason: entry.reason.clone(),
+            version: entry.version.clone(),
+            since: entry.since.clone(),
+        };
+        prompter.say(&format!("  {}", entry.name));
+        prompter.say(&format!("      {}", holds::describe(&hold)));
+        prompter.say(&format!("      {}", entry.id));
+    }
     Ok(())
 }
 

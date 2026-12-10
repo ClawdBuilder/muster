@@ -8,10 +8,12 @@
 //! 5. Outside the user's home folder, or a link that leads outside it.
 //! 6. A text script that no manager put there: the user's own.
 //! 7. A file left behind by the updater of an identified item.
-//! 8. Otherwise unknown.
+//! 8. Otherwise unknown. A Go program's own build information is read from
+//!    its file and shown, and it stays unknown.
 
 use std::time::Duration;
 
+use super::gobuild;
 use super::identify::{Identified, Identity, confirms, identify, signs_wanted};
 use super::path_scan::{Found, Scan, Zone};
 use super::version::{RUN_LIMIT, VersionJob};
@@ -83,6 +85,7 @@ fn new_item(system: &SystemRef, kind: Kind, name: &str, key: &str, found: &Found
         status: Status::default(),
         evidence,
         actions: Vec::new(),
+        held: None,
     }
 }
 
@@ -141,6 +144,7 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
     });
     let managers = ManagerInventory::load(sys, dirs, scan, mise_program.map(|(_, path)| path));
     let npm = managers.npm();
+    let mise = managers.mise_program();
 
     let mut sorted: Vec<Sorted> = Vec::with_capacity(scan.found.len());
     for (index, found) in scan.found.iter().enumerate() {
@@ -190,7 +194,7 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
             Sorted::Identity(identity) => identity,
         };
         if let Identity::Identified(identified) = identity {
-            let (item, job) = identified_item(sys, &system, dirs, found, identified, npm);
+            let (item, job) = identified_item(sys, &system, dirs, found, identified, npm, mise);
             if item.latest.state == LatestState::Pending {
                 let kind = LatestJobKind::Catalog { entry: identified.entry.id.clone() };
                 latest_jobs.push(LatestJob { id: item.id.clone(), kind });
@@ -297,6 +301,7 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
                 "the first match on PATH is in a Windows folder; no Linux file comes before it",
             )],
             actions: Vec::new(),
+            held: None,
         });
     }
 
@@ -376,6 +381,7 @@ fn identified_item(
     found: &Found,
     identified: &Identified,
     npm: Option<&str>,
+    mise: Option<&str>,
 ) -> (Item, Option<VersionJob>) {
     let (entry, spec) = (identified.entry, identified.spec);
     let item_kind = match entry.kind {
@@ -447,7 +453,9 @@ fn identified_item(
         path: &found.path,
         is_link: found.is_link,
         in_home,
+        real_in_home: found.real.as_ref().is_ok_and(|real| dirs.in_home(real)),
         npm,
+        mise,
         values: &values,
     });
     item.refresh_status();
@@ -521,6 +529,10 @@ fn other_item(
     } else {
         item = new_item(system, Kind::Unknown, &found.name, &found.name, found);
         item.status = no_version("muster does not know this program and has not run it");
+        // A Go program names its module inside its file. It stays unknown.
+        if let Some(info) = gobuild::read_found(sys, dirs, found) {
+            gobuild::describe(&mut item, &info);
+        }
     }
 
     if !likely.is_empty() {

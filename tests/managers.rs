@@ -308,30 +308,33 @@ fn removing_a_mise_tool_takes_it_out_of_the_config_and_deletes_its_files() {
         } else {
             Vec::new()
         },
-        ..run(MISE, &["unuse", "--global", "jq"])
+        ..run(MISE, &["unuse", "--global", "--no-prune", "jq"])
     };
 
     let mut sys = with_mise(MISE_PATH);
     sys.add_run(unuse(0));
-    sys.add_simple_run(MISE, &["uninstall", "jq@1.7.1"], "mise jq@1.7.1 uninstalled\n");
+    sys.add_simple_run(MISE, &["uninstall", "--all", "jq"], "mise jq@1.7.1 uninstalled\n");
     let (sys, report) = gather(sys);
     let jq = row(&report, "jq");
     let plan = plan_of(&sys, jq, Verb::Remove);
-    assert_eq!(plan.action.command, [MISE, "unuse", "--global", "jq"]);
-    assert_eq!(plan.follow_up(), Some(vec![MISE.to_string(), "uninstall".to_string(), "jq@1.7.1".to_string()]));
+    assert_eq!(plan.action.command, [MISE, "unuse", "--global", "--no-prune", "jq"]);
+    assert_eq!(
+        plan.follow_up(),
+        Some(vec![MISE.to_string(), "uninstall".to_string(), "--all".to_string(), "jq".to_string()])
+    );
     assert_eq!(
         plan.changes,
         [
             "mise takes jq out of its global config.",
-            "Then muster runs `mise uninstall jq@1.7.1`, which deletes the installed files and the shim.",
+            "Then muster runs `mise uninstall --all jq`, which deletes the installed files and the shim.",
         ]
     );
     assert!(plan.asks_nothing());
     let outcome = actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Kept).expect("it runs");
-    assert_eq!(outcome.message, format!("Ran `mise uninstall jq@1.7.1` after it.\njq is no longer at {SHIMS}/jq."));
+    assert_eq!(outcome.message, format!("Ran `mise uninstall --all jq` after it.\njq is no longer at {SHIMS}/jq."));
     let ran = sys.ran();
     let at = |line: &str| ran.iter().position(|done| done == line).unwrap_or_else(|| panic!("{line}: {ran:?}"));
-    assert!(at(&format!("{MISE} unuse --global jq")) < at(&format!("{MISE} uninstall jq@1.7.1")));
+    assert!(at(&format!("{MISE} unuse --global --no-prune jq")) < at(&format!("{MISE} uninstall --all jq")));
     sys.assert_clean();
 
     // When the files are gone already, that is said and nothing else fails.
@@ -339,15 +342,15 @@ fn removing_a_mise_tool_takes_it_out_of_the_config_and_deletes_its_files() {
     sys.add_run(unuse(0));
     sys.add_run(FakeRun {
         exit: 1,
-        stderr: "mise ERROR jq@1.7.1 is not installed\n".to_string(),
-        ..run(MISE, &["uninstall", "jq@1.7.1"])
+        stderr: "mise ERROR jq is not installed\n".to_string(),
+        ..run(MISE, &["uninstall", "--all", "jq"])
     });
     let (sys, report) = gather(sys);
     let plan = plan_of(&sys, row(&report, "jq"), Verb::Remove);
     let outcome = actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Kept).expect("it runs");
     assert!(
         outcome.message.starts_with(
-            "`mise uninstall jq@1.7.1` ended with exit code 1. The installed files may have been deleted already."
+            "`mise uninstall --all jq` ended with exit code 1. The installed files may have been deleted already."
         ),
         "{}",
         outcome.message
@@ -479,8 +482,11 @@ fn mise_on_windows_reads_its_cmd_shims() {
 #[test]
 fn the_screen_names_the_manager_that_runs() {
     let mut sys = with_mise(MISE_PATH);
-    sys.add_run(FakeRun { removes: vec![format!("{SHIMS}/jq")], ..run(MISE, &["unuse", "--global", "jq"]) });
-    sys.add_simple_run(MISE, &["uninstall", "jq@1.7.1"], "");
+    sys.add_run(FakeRun {
+        removes: vec![format!("{SHIMS}/jq")],
+        ..run(MISE, &["unuse", "--global", "--no-prune", "jq"])
+    });
+    sys.add_simple_run(MISE, &["uninstall", "--all", "jq"], "");
     let (sys, report) = gather(sys);
     let plan = plan_of(&sys, row(&report, "jq"), Verb::Remove);
     let mut session = Session::new(sys.clone(), false, false);
@@ -489,10 +495,10 @@ fn the_screen_names_the_manager_that_runs() {
     let done = session.start(&mut screen, &plan);
     let Overlay::Running { title, what, note, .. } = &screen.overlay else { panic!("the running panel") };
     assert_eq!(title, "Remove jq");
-    assert_eq!(what, "mise unuse --global jq");
+    assert_eq!(what, "mise unuse --global --no-prune jq");
     assert_eq!(
         note,
-        "mise prints nothing until it ends. A download can take a few minutes. Then muster runs `mise uninstall jq@1.7.1`."
+        "mise prints nothing until it ends. A download can take a few minutes. Then muster runs `mise uninstall --all jq`."
     );
     done.recv_timeout(Duration::from_secs(60)).expect("a result").expect("it ran");
 }
@@ -562,6 +568,31 @@ fn a_package_published_to_its_own_registry_is_checked_there() {
     let lint = row(&report, "corp-lint");
     assert_eq!((lint.status.word, lint.latest.source.as_deref()), (StatusWord::Current, Some("npm.corp.example")));
     assert!(!sys.fetched().iter().any(|url| url.contains("registry.npmjs.org/-/package/@corp")), "{:?}", sys.fetched());
+}
+
+#[test]
+fn a_private_npm_package_is_not_asked_of_the_public_registry() {
+    let mut sys = fixture("linux-wsl");
+    sys.add_file(
+        &format!("{NODE}/lib/node_modules/internal-cli/package.json"),
+        r#"{"name": "internal-cli", "version": "1.2.0", "private": true}"#,
+    );
+    sys.add_file(&format!("{NODE}/lib/node_modules/internal-cli/cli.js"), "#!/usr/bin/env node\n");
+    sys.add_link(&format!("{NODE}/bin/internal-cli"), "../lib/node_modules/internal-cli/cli.js");
+    // Companion command of a multi-binary npm package collapses into managed.
+    sys.add_file(&format!("{NODE}/lib/node_modules/internal-cli/helper.js"), "#!/usr/bin/env node\n");
+    sys.add_link(&format!("{NODE}/bin/internal-helper"), "../lib/node_modules/internal-cli/helper.js");
+    let (sys, report) = gather(sys);
+
+    let cli = row(&report, "internal-cli");
+    assert_eq!((installed(cli), cli.status.word), ("1.2.0", StatusWord::CannotTell));
+    assert!(cli.action(Verb::Update).is_none(), "private package has no public update");
+    assert!(cli.action(Verb::Remove).is_some(), "private package can still be removed");
+    assert!(!sys.fetched().iter().any(|url| url.contains("internal-cli")), "{:?}", sys.fetched());
+
+    let helper = row(&report, "internal-helper");
+    assert_eq!(helper.status.reason, "comes with internal-cli");
+    assert!(is_managed(helper), "npm companion command collapses under managed");
 }
 
 #[test]

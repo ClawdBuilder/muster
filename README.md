@@ -21,6 +21,9 @@ The licence is MIT; see `LICENSE`.
 *   Reads the tools of mise's global config, npm global packages, `uv tool` tools and `cargo install` crates from those managers' own records, with no catalog entry needed.
 *   Updates an item through the item's own command or through the manager that installed it (npm, mise, uv, cargo), after showing the exact command and getting a "yes". A manager's command and muster's own update run inside the screen, which shows a moving bar and the time so far.
 *   Removes a package through its manager. Moves a hand-copied program to a restore folder instead of deleting it. Deletes a leftover of an update (an old copy that the updater left beside the program) after a "yes".
+*   Hands a program you copied into your home folder to mise (`muster adopt`), when the catalog names its mise tool. mise installs it, muster checks that mise's copy starts, and only then moves your copy to the restore folder.
+*   Holds a row at its version (`muster hold`). A held row is shown quietly, is not counted as needing you, and is not updated until you release it.
+*   Reads the Go build information inside an unknown program, without running it: the module, the Go version and the version built in. When the module is on GitHub it shows the `mise use` line that could manage it.
 *   On Windows, adds the rows of the WSL system with `--wsl`.
 *   Prints the same facts as JSON.
 
@@ -77,6 +80,10 @@ On Windows the build needs a C compiler for one dependency: either the Visual St
 | `muster update <id>` | Shows the command, asks, runs it, reads the item again. |
 | `muster remove <id>` | The same for removal. |
 | `muster restore` | Lists what was moved aside. `muster restore <entry>` puts one back. |
+| `muster adopt <id>` | Has mise install the program, checks mise's copy, then moves your copy aside. `--version 3` asks mise for that version instead of the newest. |
+| `muster hold <id>` | Keeps the row at its version. `--reason "…"` says why. |
+| `muster unhold <id>` | Releases a hold. |
+| `muster holds` | Lists what is held. |
 | `muster self-update` | Updates muster itself to the newest release. |
 | `muster catalog` | Shows where the catalog files are and checks them. |
 
@@ -94,6 +101,8 @@ Two options work with every command: `--offline` makes no web requests, and `--w
 | enter | Open or close the detail of the row |
 | `u` | Update the row: shows the command and asks first |
 | `x` | Remove the row: shows what will happen and asks first |
+| `a` | Hand the row to mise: shows the command and asks first |
+| `h` | Hold the row at its version, or release it |
 | `r` | Read everything again |
 | `m` | List the programs that something else manages |
 | `n` | Show the notes |
@@ -104,7 +113,7 @@ Two options work with every command: `--offline` makes no web requests, and `--w
 
 The screen uses the palette in `docs/design-reference.md` on a terminal with 24-bit colour, the nearest of 256 colours where that is all there is, and the terminal's own 16 colours otherwise. `NO_COLOR` turns colour off. `MUSTER_THEME=light` or `MUSTER_THEME=dark` sets the background when muster guesses it wrong.
 
-Colour means something needs you. A row that is current is plain text, a row with an update or an unfinished check is amber, and a broken row is coral. Lime marks the row you have open and nothing else. A box with a dashed edge is waiting: the confirmation before an action, or a list with nothing in it yet.
+Colour means something needs you. A row that is current or held is plain text, a row with an update or an unfinished check is amber, and a broken row is coral. Lime marks the row you have open and nothing else. A box with a dashed edge is waiting: the confirmation before an action, or a list with nothing in it yet.
 
 In a window of 132 columns or more a sidebar lists the groups with their counts. In a window of 192 columns or more the record of the open row is beside the list. In a narrower window it is under the list.
 
@@ -113,6 +122,7 @@ In a window of 132 columns or more a sidebar lists the groups with their counts.
 | What | Windows | Linux |
 | --- | --- | --- |
 | Your catalog entries | `%AppData%\muster\catalog\` | `~/.config/muster/catalog/` |
+| Holds | `%AppData%\muster\holds.toml` | `~/.config/muster/holds.toml` |
 | Restore folder, action log | `%LocalAppData%\muster\` | `~/.local/share/muster/` |
 
 ## Tests

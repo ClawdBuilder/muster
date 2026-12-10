@@ -10,8 +10,10 @@
 //! * [`managers`] reads the records of mise, npm, uv and cargo, and claims
 //!   the files they put on PATH.
 //! * [`model`] holds the item, its status, its owner and its evidence.
+//! * [`holds`] keeps the rows the user holds at their version.
 //! * [`checks`] runs the slow readings on threads and gathers a full report.
-//! * [`actions`] updates, removes and restores, always after confirmation.
+//! * [`actions`] updates, removes, restores and adopts, always after
+//!   confirmation.
 //! * [`wsl`] adds the rows of the WSL system when run on Windows.
 //! * [`output`] prints the table and the JSON.
 //! * [`ui`] is the terminal screen.
@@ -20,6 +22,7 @@ pub mod actions;
 pub mod catalog;
 pub mod checks;
 pub mod cli;
+pub mod holds;
 pub mod latest;
 pub mod managers;
 pub mod model;

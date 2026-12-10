@@ -776,6 +776,12 @@
           "how": "move_aside",
           "command": [],
           "text": "move C:\\Users\\sam\\tools\\helm.exe to muster's restore folder"
+        },
+        {
+          "verb": "adopt",
+          "how": "hint",
+          "command": [],
+          "text": "Install mise to manage Helm automatically (https://mise.jdx.dev), add its shims folder to PATH, then run: muster adopt helm"
         }
       ]
     },

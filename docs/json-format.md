@@ -16,7 +16,7 @@ reader must ignore fields it does not know.
 | `format` | number | 1 |
 | `system` | object | The system muster ran on: `kind` (`"windows"` or `"linux"`) and `wsl` (the distribution name inside WSL, else `null`). |
 | `items` | list | One object for each row. |
-| `notes` | list | Things about the machine that are not rows: `code` and `text`. For mise: `mise-shims-not-on-path` and `mise-list-failed`. |
+| `notes` | list | Things about the machine that are not rows: `code` and `text`. For mise: `mise-shims-not-on-path` and `mise-list-failed`. `holds-unreadable` when `holds.toml` could not be read; then no row is held. |
 | `summary` | object | The count of each status. See below. |
 
 With `--wsl` on Windows the items of the WSL system are added to `items`.
@@ -39,7 +39,8 @@ Each item says which system it is on.
 | `installed` | object | `state`: `read`, `cannot_tell`, `broken` or `none`. `version` when read. `reason` otherwise. |
 | `latest` | object | `state`: `read`, `not_checked`, `cannot_tell`, `no_source` or `none`. `version`, `channel` and `source` when read. `reason` otherwise. For a mise tool `source` is `mise`, and `channel` is the version its config asks for unless that is `latest`. |
 | `status` | object | `word` and `reason`. See below. |
-| `evidence` | list | How each fact was learned: `fact`, `value`, `source`. |
+| `evidence` | list | How each fact was learned: `fact`, `value`, `source`. For an unknown Go program, read without running it: `go module`, `go toolchain`, `embedded version`, and `adopt hint` (a `mise use --global github:owner/repo` line) when the module is on GitHub. |
+| `held` | object | Only on a held row: `version` (the version when it was held), `reason` and `since` (a date), each text or null. Left out when the row is not held. |
 | `actions` | list | What muster offers for the row. Empty when it offers nothing. |
 
 ### Status words
@@ -59,10 +60,10 @@ Each item says which system it is on.
 
 | Field | Meaning |
 | --- | --- |
-| `verb` | `update` or `remove` |
-| `how` | `run`: a command. `move_aside`: muster moves the file to its restore folder. `delete`: muster deletes the file; only for a leftover of an update. `hint`: muster runs nothing and shows a link, or a command for you to run. |
-| `command` | For `run`: the program and its arguments, one per element. Empty otherwise. |
-| `text` | For `move_aside`, `delete` and `hint`: what will happen, in words. For `run`: the catalog's note about the command, or null. |
+| `verb` | `update`, `remove` or `adopt` |
+| `how` | `run`: a command. `move_aside`: muster moves the file to its restore folder. `delete`: muster deletes the file; only for a leftover of an update. `hint`: muster runs nothing and shows a link, or a command for you to run. `adopt`: muster runs the command, which has mise install the program, checks that mise's copy starts, and only then moves the file to its restore folder. |
+| `command` | For `run` and `adopt`: the program and its arguments, one per element. Empty otherwise. |
+| `text` | For `move_aside`, `delete`, `hint` and `adopt`: what will happen, in words. For `run`: the catalog's note about the command, or null. |
 
 Items read from WSL on Windows have no actions.
 
@@ -70,8 +71,10 @@ Items read from WSL on Windows have no actions.
 
 `items` is the number of rows. `current`, `update_available`, `not_checked`,
 `cannot_tell`, `broken` and `no_version` count each status and add up to
-`items`. `all_current` is true only when at least one row has a version and
-every such row is current.
+`items`. A held row is counted under its status as usual. `held` is the
+number of held rows, and is left out when none is held. `all_current` is true
+only when at least one row has a version and every such row is current or
+held.
 
 With `--kind` the items and the summary cover that kind only.
 

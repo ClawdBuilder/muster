@@ -215,8 +215,14 @@ impl System for RealSystem {
     }
 
     fn move_file(&self, from: &str, to: &str) -> io::Result<()> {
-        if fs::rename(from, to).is_ok() {
+        let renamed = fs::rename(from, to);
+        if renamed.is_ok() {
             return Ok(());
+        }
+        // A link is moved as a link or not at all: a copy would follow it and
+        // put the file it points to in its place.
+        if fs::symlink_metadata(from).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return renamed;
         }
         // Another drive: copy, then remove the original.
         fs::copy(from, to)?;

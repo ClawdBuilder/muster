@@ -1,9 +1,10 @@
-//! Update and remove.
+//! Update, remove and adopt.
 //!
 //! muster runs an item's own command, or the command of the manager that
 //! installed it (npm, mise, uv, cargo), and only after the user has seen the
 //! exact command and confirmed it. It never asks for more rights: a command
-//! that needs them is shown and left to the user.
+//! that needs them is shown and left to the user. [`adopt`] hands a program
+//! copied by hand to a manager.
 
 use std::io;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use crate::output::table::human_size;
 use crate::platform::{Dirs, SystemKind};
 use crate::system::{FileKind, RunOutput, RunRequest, System, exists};
 
+pub mod adopt;
 pub mod log;
 pub mod own;
 pub mod restore;
@@ -30,8 +32,13 @@ pub struct Offer<'a> {
     pub path: &'a str,
     pub is_link: bool,
     pub in_home: bool,
+    /// The file after following links is inside the home folder.
+    pub real_in_home: bool,
     /// The npm that PATH leads to.
     pub npm: Option<&'a str>,
+    /// The mise that PATH leads to, when the catalog identified it. A program
+    /// copied by hand can be handed to it.
+    pub mise: Option<&'a str>,
     /// The values the program's settings hold for its update command, when
     /// the catalog names such a file.
     pub values: &'a [String],
@@ -117,6 +124,7 @@ pub fn offered(offer: &Offer) -> Vec<Action> {
             text: Some(format!("move {} to muster's restore folder", offer.path)),
         });
     }
+    actions.extend(adopt::offered(offer));
     actions
 }
 
@@ -153,7 +161,7 @@ impl Plan {
     /// deletion that muster does itself. The screen stays open for these.
     pub fn asks_nothing(&self) -> bool {
         match self.action.how {
-            How::MoveAside | How::Delete => true,
+            How::MoveAside | How::Delete | How::Adopt => true,
             How::Run => self.item.install.kind.manager().is_some() || self.is_own(),
             How::Hint => false,
         }
@@ -166,9 +174,8 @@ impl Plan {
         if self.verb != Verb::Remove || item.install.kind != InstallKind::Mise || self.action.how != How::Run {
             return None;
         }
-        let (program, tool, version) =
-            (self.action.command.first()?, item.install.package.as_deref()?, item.installed.version.as_deref()?);
-        mise::uninstall_command(program, tool, version)
+        let (program, tool) = (self.action.command.first()?, item.install.package.as_deref()?);
+        mise::uninstall_command(program, tool)
     }
 
     /// True when the action is muster's own update: `muster self-update`.
@@ -360,11 +367,18 @@ fn running_from(sys: &dyn System, item: &Item) -> Vec<u32> {
 /// on PATH owns the item's folder, that the user can write there, and whether
 /// the program is running.
 pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb: Verb) -> Result<Plan, String> {
+    if verb == Verb::Adopt {
+        return adopt::plan(sys, catalog, dirs, item, None);
+    }
     let kind = sys.kind();
     let action = item.action(verb).cloned().ok_or_else(|| why_not(item, verb))?;
     let mut plan = Plan { verb, item: item.clone(), action, changes: Vec::new(), warnings: Vec::new(), blocked: None };
     let name = &item.name;
 
+    if verb == Verb::Update && item.is_held() {
+        plan.blocked = Some(held_message(item));
+        return Ok(plan);
+    }
     if plan.action.how == How::Hint {
         plan.blocked = plan.action.text.clone();
         return Ok(plan);
@@ -394,7 +408,7 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
             let prefix = item.install.prefix.clone().unwrap_or_default();
             plan.changes.push(match verb {
                 Verb::Update => format!("npm replaces the package {package} under {prefix}."),
-                Verb::Remove => format!("npm removes the package {package} from {prefix}."),
+                Verb::Remove | Verb::Adopt => format!("npm removes the package {package} from {prefix}."),
             });
             // The npm on PATH must be the one that owns the item's folder.
             let npm = plan.action.command[0].clone();
@@ -494,6 +508,18 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
     Ok(plan)
 }
 
+/// Why a held row is not changed, and how to release it.
+fn held_message(item: &Item) -> String {
+    let reason = item.held.as_ref().and_then(|hold| hold.reason.as_deref()).map(|reason| format!(" ({reason})"));
+    let key = item.catalog.as_deref().unwrap_or(&item.name);
+    let key = if key.contains(' ') { format!("\"{key}\"") } else { key.to_string() };
+    format!(
+        "{} is held{}. Unhold it first with `muster unhold {key}` or press h.",
+        item.name,
+        reason.unwrap_or_default()
+    )
+}
+
 /// A command as the user would type it.
 fn join_short(command: &[String]) -> String {
     let action = Action { verb: Verb::Remove, how: How::Run, command: command.to_vec(), text: None };
@@ -548,12 +574,14 @@ pub fn describe(plan: &Plan) -> String {
     lines.push(format!("{} {}{version}", capitalised(plan.verb.as_str()), item.name));
     lines.push(String::new());
     match plan.action.how {
-        How::Run => {
+        How::Run | How::Adopt => {
             lines.push(format!("  Command:  {}", plan.action.short_command().unwrap_or_default()));
             lines.push(format!("  Program:  {}", plan.action.command.first().cloned().unwrap_or_default()));
         }
-        How::MoveAside | How::Delete => lines.push(format!("  File:     {}", item.paths.found)),
-        How::Hint => {}
+        How::MoveAside | How::Delete | How::Hint => {}
+    }
+    if matches!(plan.action.how, How::MoveAside | How::Delete | How::Adopt) {
+        lines.push(format!("  File:     {}", item.paths.found));
     }
     for (index, change) in plan.changes.iter().enumerate() {
         lines.push(format!("  {}  {change}", if index == 0 { "Changes:" } else { "        " }));
@@ -662,6 +690,7 @@ pub fn carry_out(
             }
         }
         How::Hint => return Err(plan.action.text.clone().unwrap_or_default()),
+        How::Adopt => return adopt::carry_out(sys, catalog, plan, options, output),
     }
 
     let report = checks::gather(Arc::clone(&sys), Arc::clone(&catalog), options);
@@ -715,6 +744,7 @@ pub fn carry_out(
                 lines.push(format!("Its settings were left in place: {}.", settings.join(", ")));
             }
         }
+        (_, Verb::Adopt) => {}
     }
     Ok(Outcome { exit, before, after, message: lines.join("\n") })
 }
@@ -729,10 +759,26 @@ pub fn act(
     options: Options,
     prompter: &mut dyn Prompter,
 ) -> Result<(), String> {
+    act_with(sys, catalog, wanted, options, prompter, &|sys, catalog, dirs, item| plan(sys, catalog, dirs, item, verb))
+}
+
+/// Works out a plan for a row: `plan`, or `adopt::plan` with a version.
+pub(crate) type Planner<'a> = dyn Fn(&dyn System, &Catalog, &Dirs, &Item) -> Result<Plan, String> + 'a;
+
+/// Finds the row, makes its plan, shows it, asks, carries it out and shows
+/// the result.
+pub(crate) fn act_with(
+    sys: Arc<dyn System>,
+    catalog: Arc<Catalog>,
+    wanted: &str,
+    options: Options,
+    prompter: &mut dyn Prompter,
+    make_plan: &Planner,
+) -> Result<(), String> {
     let dirs = Dirs::read(sys.as_ref());
     let report = checks::gather(Arc::clone(&sys), Arc::clone(&catalog), options);
     let item = find_item(&report.items, wanted)?;
-    let plan = plan(sys.as_ref(), &catalog, &dirs, item, verb)?;
+    let plan = make_plan(sys.as_ref(), &catalog, &dirs, item)?;
     prompter.say(&describe(&plan));
     if plan.blocked.is_some() {
         return Ok(());
@@ -741,6 +787,7 @@ pub fn act(
     let question = match plan.action.how {
         How::MoveAside => "Move it?",
         How::Delete => "Delete it?",
+        How::Adopt => "Adopt it?",
         _ => "Run this command?",
     };
     if !prompter.confirm(question) {

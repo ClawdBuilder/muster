@@ -308,6 +308,13 @@ impl FakeSystem {
         self
     }
 
+    /// Adds a file with any bytes in it, such as a made-up program.
+    pub fn add_binary(&mut self, path: &str, content: &[u8]) -> &mut Self {
+        let size = content.len() as u64;
+        self.put(path, What::File { content: content.to_vec(), size, modified: DEFAULT_MODIFIED, executable: true });
+        self
+    }
+
     pub fn add_folder(&mut self, path: &str) -> &mut Self {
         self.put(path, What::Folder);
         self

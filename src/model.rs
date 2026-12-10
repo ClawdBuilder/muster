@@ -347,6 +347,9 @@ impl Evidence {
 pub enum Verb {
     Update,
     Remove,
+    /// Hand a program copied by hand to a manager: the manager installs the
+    /// same tool, and the hand copy goes to the restore folder.
+    Adopt,
 }
 
 impl Verb {
@@ -354,6 +357,7 @@ impl Verb {
         match self {
             Verb::Update => "update",
             Verb::Remove => "remove",
+            Verb::Adopt => "adopt",
         }
     }
 }
@@ -370,6 +374,10 @@ pub enum How {
     Delete,
     /// muster only shows `text`; the user acts.
     Hint,
+    /// muster runs `command`, which has a manager install the program,
+    /// checks that the manager's copy starts, and only then moves the hand
+    /// copy to its restore folder.
+    Adopt,
 }
 
 /// What muster offers for a row.
@@ -411,6 +419,21 @@ fn join_command<'a>(parts: impl Iterator<Item = &'a str>) -> String {
         .join(" ")
 }
 
+/// A row the user holds: muster still reads its versions, and does not offer
+/// to update it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hold {
+    /// Why, in the user's words.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// The installed version when it was held.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// When it was held, as `2026-12-10T18:00:00Z`.
+    #[serde(default)]
+    pub since: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     /// System, kind, name and the path found on PATH, joined. Stable between runs.
@@ -442,11 +465,19 @@ pub struct Item {
     pub evidence: Vec<Evidence>,
     #[serde(default)]
     pub actions: Vec<Action>,
+    /// Set when the user holds the row. Left out of the JSON otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<Hold>,
 }
 
 impl Item {
     pub fn action(&self, verb: Verb) -> Option<&Action> {
         self.actions.iter().find(|action| action.verb == verb)
+    }
+
+    /// True when the user holds the row.
+    pub fn is_held(&self) -> bool {
+        self.held.is_some()
     }
 
     /// Works out the status from the installed and latest readings. Call it
@@ -561,15 +592,33 @@ pub struct Summary {
     pub broken: usize,
     pub no_version: usize,
     /// True only when there is at least one row with a version and every such
-    /// row is current.
+    /// row that is not held is current.
     pub all_current: bool,
+    /// How many rows the user holds. Each is also counted under its status.
+    /// Left out of the JSON when no row is held.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub held: usize,
+    /// The held rows of each status, in the order of [`StatusWord::ALL`].
+    /// Only for [`Summary::line`].
+    #[serde(skip)]
+    held_by_word: [usize; 6],
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+/// The place of a status word in [`StatusWord::ALL`].
+fn word_index(word: StatusWord) -> usize {
+    StatusWord::ALL.iter().position(|known| *known == word).unwrap_or_default()
 }
 
 impl Summary {
     pub fn of(items: &[Item]) -> Summary {
         let mut summary = Summary { items: items.len(), ..Summary::default() };
         for item in items {
-            match item.status.word {
+            let word = item.status.word;
+            match word {
                 StatusWord::Current => summary.current += 1,
                 StatusWord::UpdateAvailable => summary.update_available += 1,
                 StatusWord::NotChecked => summary.not_checked += 1,
@@ -577,10 +626,21 @@ impl Summary {
                 StatusWord::Broken => summary.broken += 1,
                 StatusWord::NoVersion => summary.no_version += 1,
             }
+            if item.is_held() {
+                summary.held += 1;
+                summary.held_by_word[word_index(word)] += 1;
+            }
         }
+        // A held row counts as settled: the user chose to keep its version.
         let versioned = summary.items - summary.no_version;
-        summary.all_current = versioned > 0 && summary.current == versioned;
+        let held_current = summary.held_by_word[word_index(StatusWord::Current)];
+        summary.all_current = versioned > 0 && summary.current - held_current == versioned - summary.held_versioned();
         summary
+    }
+
+    /// The held rows that have a version.
+    fn held_versioned(&self) -> usize {
+        self.held - self.held_by_word[word_index(StatusWord::NoVersion)]
     }
 
     pub fn count(&self, word: StatusWord) -> usize {
@@ -608,18 +668,25 @@ impl Summary {
                 1 => " 1 other row has no version.".to_string(),
                 count => format!(" {count} other rows have no version."),
             };
-            let all = if versioned == 1 {
-                "The 1 row with a version is current.".to_string()
-            } else {
-                format!("All {versioned} rows with a version are current.")
+            let all = match (versioned, self.held_versioned()) {
+                (1, 0) => "The 1 row with a version is current.".to_string(),
+                (1, _) => "The 1 row with a version is held.".to_string(),
+                (_, 0) => format!("All {versioned} rows with a version are current."),
+                (_, held) => format!("All {versioned} rows with a version are current or held ({held} held)."),
             };
             return format!("{all}{others}");
         }
-        let counts: Vec<String> = StatusWord::ALL
+        // A held row is counted as held and not under its status, so that an
+        // update the user chose not to take does not read as one to do.
+        let mut counts: Vec<String> = StatusWord::ALL
             .iter()
-            .filter(|word| self.count(**word) > 0)
-            .map(|word| format!("{} {}", self.count(*word), word.as_str()))
+            .map(|word| (word, self.count(*word) - self.held_by_word[word_index(*word)]))
+            .filter(|(_, count)| *count > 0)
+            .map(|(word, count)| format!("{count} {}", word.as_str()))
             .collect();
+        if self.held > 0 {
+            counts.push(format!("{} held", self.held));
+        }
         format!("{}: {}.", rows(self.items), counts.join(", "))
     }
 }

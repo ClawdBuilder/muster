@@ -21,6 +21,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::theme::{Depth, Theme};
 use super::{Line, MANAGED, Overlay, Screen};
 use crate::actions;
+use crate::holds;
 use crate::model::{Action, How, InstalledState, Item, Kind, LatestState, StatusWord, Verb};
 use crate::output::table;
 
@@ -71,7 +72,8 @@ const RECORD_FROM: u16 = 164;
 /// What the list keeps when the record is beside it.
 const LIST_KEEPS: u16 = 104;
 
-/// The states that are counted under a group in the sidebar.
+/// The states that are counted under a group in the sidebar. A held row is
+/// not counted: the user chose its version.
 const NEEDS_YOU: [StatusWord; 4] =
     [StatusWord::UpdateAvailable, StatusWord::Broken, StatusWord::NotChecked, StatusWord::CannotTell];
 
@@ -192,7 +194,12 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme) {
         entry(buf, y, name, group.rows.len(), style);
         y += 1;
         for word in NEEDS_YOU {
-            let count = group.rows.iter().filter(|&&index| screen.items[index].status.word == word).count();
+            let count = group
+                .rows
+                .iter()
+                .map(|&index| &screen.items[index])
+                .filter(|item| item.status.word == word && !item.is_held())
+                .count();
             if count > 0 && y < inner.bottom() {
                 let text = format!("{count} {}", word.as_str());
                 put(buf, inner.x + 4, y, inner.width.saturating_sub(5), &text, panel.patch(theme.status(word)));
@@ -413,6 +420,12 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) {
                 }
                 let word = item.status.word;
                 let quiet = if word == StatusWord::NoVersion { theme.muted() } else { theme.second() };
+                // A held row is quiet whatever its versions say.
+                let (status_style, chip) = if item.is_held() {
+                    (base.patch(theme.muted()), None)
+                } else {
+                    (base.patch(theme.status(word)), theme.chip(word))
+                };
                 cells(
                     buf,
                     here,
@@ -421,12 +434,7 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) {
                         cell(item.system.label(), widths.system, base.patch(quiet)),
                         cell(table::installed_cell(item), widths.installed, base),
                         cell(table::latest_cell(item), widths.latest, base),
-                        Cell {
-                            text: word.as_str().to_string(),
-                            width: widths.status,
-                            style: base.patch(theme.status(word)),
-                            chip: theme.chip(word),
-                        },
+                        Cell { text: table::status_cell(item), width: widths.status, style: status_style, chip },
                         cell(about(item), 1, base.patch(quiet)),
                     ],
                 );
@@ -438,7 +446,7 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) {
 /// What an action will run or do, in full.
 fn action_text(action: &Action) -> String {
     match action.how {
-        How::Run => action.full_command().unwrap_or_default(),
+        How::Run | How::Adopt => action.full_command().unwrap_or_default(),
         How::MoveAside | How::Delete | How::Hint => action.text.clone().unwrap_or_default(),
     }
 }
@@ -545,11 +553,15 @@ fn record_lines(item: &Item, theme: &Theme, width: usize) -> Vec<TextLine<'stati
     };
     let (second, muted) = (theme.second(), theme.muted());
 
-    let mut status = vec![(item.status.word.as_str().to_string(), theme.status(item.status.word))];
+    let word_style = if item.is_held() { muted } else { theme.status(item.status.word) };
+    let mut status = vec![(item.status.word.as_str().to_string(), word_style)];
     if !item.status.reason.is_empty() {
         status.push((format!("  {}", item.status.reason), second));
     }
     field("Status", &status);
+    if let Some(hold) = &item.held {
+        field("Held", &[(holds::describe(hold), second), ("  (h to unhold)".to_string(), theme.strong())]);
+    }
     if item.installed.state != InstalledState::None || item.latest.state != LatestState::None {
         let from = item.latest.source.as_deref().map(|source| format!(" from {source}")).unwrap_or_default();
         field(
@@ -584,7 +596,8 @@ fn record_lines(item: &Item, theme: &Theme, width: usize) -> Vec<TextLine<'stati
     if !item.likely.is_empty() {
         field("Likely", &[(format!("{}, not confirmed. muster has not run it.", item.likely.join(" or ")), second)]);
     }
-    for (verb, name, key) in [(Verb::Update, "Update", "u"), (Verb::Remove, "Remove", "x")] {
+    for (verb, name, key) in [(Verb::Update, "Update", "u"), (Verb::Remove, "Remove", "x"), (Verb::Adopt, "Adopt", "a")]
+    {
         if let Some(action) = item.action(verb) {
             let mut pieces = vec![(action_text(action), second)];
             if action.how != How::Hint {
@@ -778,6 +791,8 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
             ("enter", "back to the list", 0),
             ("u", "update", 1),
             ("x", "remove", 1),
+            ("h", "hold", 2),
+            ("a", "adopt", 2),
             ("?", "help", 0),
             ("q", "quit", 0),
         ]
@@ -789,6 +804,8 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
             ("enter", "detail", 2),
             ("u", "update", 1),
             ("x", "remove", 1),
+            ("h", "hold", 5),
+            ("a", "adopt", 5),
             ("r", "refresh", 4),
             ("m", "managed", 6),
             ("n", "notes", 6),
@@ -821,6 +838,8 @@ Keys
   enter             open or close the detail of the row
   u                 update the row: shows the command and asks first
   x                 remove the row: shows what will happen and asks first
+  h                 hold the row at its version, or release the hold
+  a                 adopt the row: hand a copy made by hand to mise
   r                 read everything again
   m                 list the programs that something else manages
   n                 show the notes
@@ -833,6 +852,7 @@ Status words
   cannot tell       muster cannot compare the two versions
   broken            the file does not start, or its link leads nowhere
   no version        muster reads no version for this row
+  held              you hold the row at its version; it is not updated
 
 muster runs only programs it has identified, and asks before every action.";
 
@@ -1005,6 +1025,7 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
             let question = match plan.action.how {
                 How::MoveAside => " Move it? ",
                 How::Delete => " Delete it? ",
+                How::Adopt => " Adopt it? ",
                 _ => " Run this command? ",
             };
             let foot = TextLine::from(vec![

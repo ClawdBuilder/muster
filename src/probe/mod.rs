@@ -13,6 +13,7 @@ use crate::platform::Dirs;
 use crate::system::System;
 
 pub mod classify;
+pub mod gobuild;
 pub mod identify;
 pub mod path_scan;
 pub mod version;
@@ -60,7 +61,11 @@ impl Probe {
     }
 }
 
+/// Scans PATH, sorts each file into its group and marks the rows the user
+/// holds.
 pub fn probe(sys: &dyn System, catalog: &Catalog, dirs: &Dirs) -> Probe {
     let scan = path_scan::scan(sys, catalog, dirs);
-    classify::classify(sys, catalog, dirs, &scan)
+    let mut probe = classify::classify(sys, catalog, dirs, &scan);
+    crate::holds::mark(sys, dirs, &mut probe.items, &mut probe.notes);
+    probe
 }

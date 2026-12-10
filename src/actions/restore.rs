@@ -3,13 +3,16 @@
 //! Removing a hand-copied program moves it to
 //! `<data folder>/restore/<time>-<name>/` beside an `origin.toml` that
 //! records where it came from. Nothing is deleted.
+//!
+//! A plain file is moved. So is a link, as a link and never followed, when
+//! it and the file it leads to are both inside the home folder: a program
+//! unpacked into a folder of its own with a link to it on PATH.
 
 use serde::{Deserialize, Serialize};
 
-use super::is_plain_file;
 use crate::model::Item;
 use crate::platform::{Dirs, rfc3339, stamp};
-use crate::system::{System, exists};
+use crate::system::{FileKind, System, exists, resolve};
 
 const ORIGIN: &str = "origin.toml";
 
@@ -26,6 +29,9 @@ struct Origin {
     version: Option<String>,
     /// When it was moved.
     moved: String,
+    /// For a link: where it points, as written in the link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<String>,
 }
 
 /// One program that was moved aside.
@@ -43,15 +49,40 @@ pub struct Moved {
     pub catalog: Option<String>,
     pub version: Option<String>,
     pub moved: String,
+    /// For a link: where it points, as written in the link.
+    pub link: Option<String>,
+}
+
+/// What may be moved aside: a plain file, or a link inside the home folder
+/// to a file inside it. Returns the link's target for a link.
+fn movable(sys: &dyn System, dirs: &Dirs, path: &str) -> Result<Option<String>, String> {
+    let refused = || format!("{path} is not a plain file, so muster does not move it.");
+    let info = sys.info(path).map_err(|_| refused())?;
+    match info.kind {
+        FileKind::File => Ok(None),
+        FileKind::Link => {
+            let (real, real_info) = resolve(sys, path).map_err(|broken| {
+                format!("{path} is a broken link ({}: {}), so muster does not move it.", broken.reason, broken.at)
+            })?;
+            if !dirs.in_home(path) || !dirs.in_home(&real) {
+                return Err(format!(
+                    "{path} is a link to {real}, outside your home folder, so muster does not move it."
+                ));
+            }
+            if real_info.kind != FileKind::File {
+                return Err(format!("{path} is a link to {real}, which is not a file, so muster does not move it."));
+            }
+            Ok(info.link_target)
+        }
+        FileKind::Folder | FileKind::Other => Err(refused()),
+    }
 }
 
 pub fn move_aside(sys: &dyn System, dirs: &Dirs, item: &Item) -> Result<Moved, String> {
     let kind = sys.kind();
     let base = dirs.restore_folder().ok_or("muster does not know where its data folder is on this system.")?;
     let from = item.paths.found.clone();
-    if !is_plain_file(sys, &from) {
-        return Err(format!("{from} is not a plain file, so muster does not move it."));
-    }
+    let link = movable(sys, dirs, &from)?;
     let file_name = kind.file_name(&from);
     let stem = file_name.split('.').next().filter(|stem| !stem.is_empty()).unwrap_or(&file_name);
     let now = sys.now();
@@ -72,6 +103,7 @@ pub fn move_aside(sys: &dyn System, dirs: &Dirs, item: &Item) -> Result<Moved, S
         catalog: item.catalog.clone(),
         version: item.installed.version.clone(),
         moved: rfc3339(now),
+        link,
     };
     let text = toml::to_string(&origin).map_err(|error| format!("the origin note could not be written: {error}"))?;
     let note = kind.join(&folder, ORIGIN);
@@ -93,6 +125,7 @@ pub fn move_aside(sys: &dyn System, dirs: &Dirs, item: &Item) -> Result<Moved, S
         catalog: origin.catalog,
         version: origin.version,
         moved: origin.moved,
+        link: origin.link,
     })
 }
 
@@ -121,6 +154,7 @@ pub fn list(sys: &dyn System, dirs: &Dirs) -> Vec<Moved> {
                 catalog: origin.catalog,
                 version: origin.version,
                 moved: origin.moved,
+                link: origin.link,
             })
         })
         .collect()

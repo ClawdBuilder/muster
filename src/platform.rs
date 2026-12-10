@@ -396,6 +396,11 @@ impl Dirs {
         self.settings.as_ref().map(|base| self.kind.join(base, "catalog"))
     }
 
+    /// The rows the user holds.
+    pub fn holds_file(&self) -> Option<String> {
+        self.settings.as_ref().map(|base| self.kind.join(base, "holds.toml"))
+    }
+
     pub fn restore_folder(&self) -> Option<String> {
         self.data.as_ref().map(|base| self.kind.join(base, "restore"))
     }

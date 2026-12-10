@@ -1,5 +1,6 @@
 //! The plain table: rows grouped by kind, then the notes and the summary line.
 
+use crate::holds;
 use crate::model::{InstallKind, InstalledState, Item, Kind, LatestState, Owner, Report, StatusWord};
 
 #[derive(Clone, Debug, Default)]
@@ -88,10 +89,30 @@ pub fn names_of(item: &Item) -> Vec<String> {
 pub fn is_managed(item: &Item) -> bool {
     item.kind == Kind::Program
         && item.catalog.is_none()
-        && matches!(item.owner, Owner::Manager { .. })
+        && matches!(item.owner, Owner::Manager { .. } | Owner::Npm)
         && item.install.kind == InstallKind::Unknown
         && item.actions.is_empty()
         && item.installed.state == InstalledState::None
+}
+
+/// The status as the list shows it: `held` for a row the user holds, so
+/// that it reads as settled whatever its versions say.
+pub fn status_cell(item: &Item) -> String {
+    if item.is_held() { "held".to_string() } else { item.status.word.as_str().to_string() }
+}
+
+/// For a held row: the hold, then what its status would say.
+pub fn held_line(item: &Item) -> Option<String> {
+    let hold = item.held.as_ref()?;
+    let mut text = holds::describe(hold);
+    let word = item.status.word;
+    if !matches!(word, StatusWord::Current | StatusWord::NoVersion) {
+        text.push_str(&format!("; {}", word.as_str()));
+        if !item.status.reason.is_empty() {
+            text.push_str(&format!(": {}", item.status.reason));
+        }
+    }
+    Some(text)
 }
 
 /// The line under a row that says more than its columns do.
@@ -99,7 +120,9 @@ pub fn detail_line(item: &Item) -> Option<String> {
     let mut parts = Vec::new();
     let explains = matches!(item.status.word, StatusWord::NotChecked | StatusWord::CannotTell | StatusWord::Broken)
         || (item.status.word == StatusWord::NoVersion && !item.likely.is_empty());
-    if explains && !item.status.reason.is_empty() {
+    if let Some(held) = held_line(item) {
+        parts.push(held);
+    } else if explains && !item.status.reason.is_empty() {
         parts.push(item.status.reason.clone());
     }
     if let Some(earlier) = &item.paths.shadowed_by {
@@ -198,7 +221,7 @@ pub fn render(report: &Report, options: &TableOptions) -> String {
                             item.system.label(),
                             installed_cell(item),
                             latest_cell(item),
-                            item.status.word.as_str().to_string(),
+                            status_cell(item),
                             item.owner.label(),
                             item.paths.found.clone(),
                         ]
@@ -212,7 +235,9 @@ pub fn render(report: &Report, options: &TableOptions) -> String {
                             item.paths.found.clone(),
                         ]
                     };
-                    (cells, Some(item.status.word), if versioned { detail_line(item) } else { None })
+                    // A held row is not coloured: it needs nothing.
+                    let word = (!item.is_held()).then_some(item.status.word);
+                    (cells, word, if versioned { detail_line(item) } else { None })
                 })
                 .collect(),
         };

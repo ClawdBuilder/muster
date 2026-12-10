@@ -19,8 +19,9 @@ use ratatui::crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, Key
 use crate::actions::{self, Outcome, Output, Plan};
 use crate::catalog::Catalog;
 use crate::checks::{self, Event, Options};
+use crate::holds;
 use crate::latest;
-use crate::model::{How, InstallKind, Item, Kind, Note, Summary, SystemRef, Verb};
+use crate::model::{self, How, InstallKind, Item, Kind, Note, Summary, SystemRef, Verb};
 use crate::output::table;
 use crate::platform::Dirs;
 use crate::probe::{self, Probe, version};
@@ -98,6 +99,8 @@ pub enum Request {
     Plan(Verb),
     /// The user said yes to this plan.
     Run(Box<Plan>),
+    /// Hold the selected row at its version, or release its hold.
+    Hold,
 }
 
 /// Everything the screen shows.
@@ -164,13 +167,14 @@ impl Screen {
             return true;
         }
         let row = format!(
-            "{} {} {} {} {} {}",
+            "{} {} {} {} {} {}{}",
             item.name,
             item.status.word.as_str(),
             item.owner.label(),
             item.system.label(),
             item.paths.found,
-            item.kind.as_str()
+            item.kind.as_str(),
+            if item.is_held() { " held" } else { "" }
         )
         .to_lowercase();
         wanted.split_whitespace().all(|word| row.contains(word))
@@ -446,6 +450,8 @@ impl Screen {
             }
             KeyCode::Char('u') => return Some(Request::Plan(Verb::Update)),
             KeyCode::Char('x') | KeyCode::Delete => return Some(Request::Plan(Verb::Remove)),
+            KeyCode::Char('a') => return Some(Request::Plan(Verb::Adopt)),
+            KeyCode::Char('h') => return Some(Request::Hold),
             KeyCode::Char('r') => return Some(Request::Refresh),
             KeyCode::Char('m') => self.show_managed = !self.show_managed,
             KeyCode::Char('n') => {
@@ -525,7 +531,7 @@ impl Session {
     /// confirm. Nothing is changed here.
     pub fn open_plan(&self, screen: &mut Screen, verb: Verb) {
         let Some(item) = screen.selected().cloned() else { return };
-        let title = format!("{} {}", if verb == Verb::Update { "Update" } else { "Remove" }, item.name);
+        let title = format!("{} {}", verb_title(verb), item.name);
         if item.system.kind != self.sys.kind() {
             let text = format!(
                 "This row is in {}. From here it can only be read. Run muster inside that system to {} it.",
@@ -561,8 +567,15 @@ impl Session {
                 format!("Deleting {}", plan.item.paths.found),
                 "muster then reads the row again.".to_string(),
             ),
+            (How::Adopt, _) => (
+                format!("Adopt {name}"),
+                plan.action.short_command().unwrap_or_default(),
+                "mise prints nothing until it ends. A download can take a few minutes. muster then starts mise's \
+                 copy to check it, and only then moves the hand copy aside."
+                    .to_string(),
+            ),
             (_, verb) => (
-                format!("{} {name}", if verb == Verb::Update { "Update" } else { "Remove" }),
+                format!("{} {name}", verb_title(verb)),
                 plan.action.short_command().unwrap_or_default(),
                 running_note(plan),
             ),
@@ -586,6 +599,42 @@ impl Session {
         self.finish(screen, result)
     }
 
+    /// Holds the selected row at its installed version, or releases its
+    /// hold. The row is marked at once; nothing else is read again.
+    pub fn toggle_hold(&self, screen: &mut Screen) {
+        let Some(index) = screen.selected_index() else { return };
+        let item = screen.items[index].clone();
+        let verb = if item.is_held() { "Release" } else { "Hold" };
+        let title = format!("{verb} {}", item.name);
+        if item.system.kind != self.sys.kind() {
+            let text = format!(
+                "This row is in {}. From here it can only be read. Run muster inside that system to hold it.",
+                item.system.label()
+            );
+            screen.overlay = Overlay::Notice { title, text };
+            return;
+        }
+        let dirs = Dirs::read(self.sys.as_ref());
+        let result = if item.is_held() {
+            holds::release(self.sys.as_ref(), &dirs, &item.id).map(|_| None)
+        } else {
+            holds::add(self.sys.as_ref(), &dirs, &item, None).map(Some)
+        };
+        match result {
+            Ok(Some(entry)) => {
+                let at = entry.version.as_deref().map(|version| format!(" at {version}")).unwrap_or_default();
+                screen.items[index].held =
+                    Some(model::Hold { reason: entry.reason, version: entry.version.clone(), since: entry.since });
+                screen.message = Some(format!("Held {}{at}. It is not updated until h releases it.", item.name));
+            }
+            Ok(None) => {
+                screen.items[index].held = None;
+                screen.message = Some(format!("{} is no longer held.", item.name));
+            }
+            Err(why) => screen.overlay = Overlay::Notice { title, text: why },
+        }
+    }
+
     /// Puts the row as read after an action into the list. Returns the
     /// lines for the user.
     pub fn finish(&self, screen: &mut Screen, result: Result<Outcome, String>) -> String {
@@ -598,6 +647,15 @@ impl Session {
         };
         screen.message = text.lines().last().map(str::to_string);
         text
+    }
+}
+
+/// The verb as the title of a panel.
+fn verb_title(verb: Verb) -> &'static str {
+    match verb {
+        Verb::Update => "Update",
+        Verb::Remove => "Remove",
+        Verb::Adopt => "Adopt",
     }
 }
 
@@ -700,6 +758,7 @@ fn event_loop(
                 inbox = session.load();
             }
             Some(Request::Plan(verb)) => session.open_plan(screen, verb),
+            Some(Request::Hold) => session.toggle_hold(screen),
             // npm and a move ask nothing, so the screen stays open and shows
             // that the action is running.
             Some(Request::Run(plan)) if plan.asks_nothing() => {
