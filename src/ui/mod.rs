@@ -21,7 +21,7 @@ use crate::catalog::Catalog;
 use crate::checks::{self, Event, Options};
 use crate::holds;
 use crate::latest;
-use crate::model::{self, How, InstallKind, Item, Kind, Note, Summary, SystemRef, Verb};
+use crate::model::{self, How, InstallKind, Item, Kind, Note, StatusWord, Summary, SystemRef, Verb};
 use crate::output::table;
 use crate::platform::Dirs;
 use crate::probe::{self, Probe, version};
@@ -31,6 +31,17 @@ use theme::Theme;
 
 /// The heading of the rows that something else manages.
 pub const MANAGED: &str = "Managed by something else";
+
+/// True for a row that needs the user: an update, a failure, or a reading
+/// that did not end in an answer. A held row never does: the user chose its
+/// version.
+pub fn needs_attention(item: &Item) -> bool {
+    !item.is_held()
+        && matches!(
+            item.status.word,
+            StatusWord::UpdateAvailable | StatusWord::Broken | StatusWord::NotChecked | StatusWord::CannotTell
+        )
+}
 
 /// What the loading thread reports.
 pub enum Msg {
@@ -122,6 +133,8 @@ pub struct Screen {
     pub show_managed: bool,
     /// The detail of the selected row fills the screen.
     pub expanded: bool,
+    /// Only the rows that need the user are listed.
+    pub attention_only: bool,
     pub overlay: Overlay,
     /// One line for the user, shown until the next key.
     pub message: Option<String>,
@@ -132,8 +145,10 @@ pub struct Screen {
     pub top: usize,
     /// How far a page key moves. Set by the view.
     pub page: usize,
-    /// The first line of the expanded detail in sight.
+    /// The first line of the detail in sight.
     pub detail_top: usize,
+    /// How far a page key moves the expanded detail. Set by the view.
+    pub detail_page: usize,
 }
 
 impl Screen {
@@ -150,6 +165,7 @@ impl Screen {
             typing: false,
             show_managed: false,
             expanded: false,
+            attention_only: false,
             overlay: Overlay::None,
             message: None,
             selected: None,
@@ -157,11 +173,16 @@ impl Screen {
             top: 0,
             page: 10,
             detail_top: 0,
+            detail_page: 10,
         }
     }
 
-    /// True when every word of the filter is somewhere in the row.
+    /// True when every word of the filter is somewhere in the row, and the
+    /// row needs the user when only those are listed.
     fn matches(&self, item: &Item) -> bool {
+        if self.attention_only && !needs_attention(item) {
+            return false;
+        }
         let wanted = self.filter.trim().to_lowercase();
         if wanted.is_empty() {
             return true;
@@ -274,6 +295,35 @@ impl Screen {
         let next = if forward { (at + 1) % groups.len() } else { (at + groups.len() - 1) % groups.len() };
         if let Some(position) = visible.iter().position(|&index| index == groups[next].rows[0]) {
             self.select(position);
+        }
+    }
+
+    /// Moves to the next row that needs the user, or to the one before. Past
+    /// the last such row comes the first.
+    fn next_attention(&mut self, forward: bool) {
+        let visible = self.visible();
+        let count = visible.len();
+        let at = self.position().unwrap_or(0);
+        let found = (1..=count)
+            .map(|step| if forward { (at + step) % count } else { (at + 2 * count - step) % count })
+            .find(|&position| needs_attention(&self.items[visible[position]]));
+        match found {
+            Some(position) => self.select(position),
+            None => self.message = Some("No visible row needs attention.".to_string()),
+        }
+    }
+
+    /// Selects the first row of the group at this place in the sidebar. The
+    /// rows something else manages are listed first when they are only
+    /// counted.
+    fn go_to_group(&mut self, place: usize) {
+        let Some(group) = self.groups().into_iter().nth(place) else { return };
+        if !group.listed {
+            self.show_managed = true;
+        }
+        if let Some(&first) = group.rows.first() {
+            let id = self.items[first].id.clone();
+            self.select_id(&id);
         }
     }
 
@@ -426,12 +476,31 @@ impl Screen {
             return None;
         }
         let page = self.page.max(1) as isize;
+        let detail_page = self.detail_page.max(1);
         match key.code {
             KeyCode::Char('q') => return Some(Request::Quit),
             KeyCode::Esc if self.expanded => self.expanded = false,
-            KeyCode::Esc => self.filter.clear(),
+            // Esc takes back the filter first, then the view of what needs the user.
+            KeyCode::Esc if !self.filter.is_empty() => self.filter.clear(),
+            KeyCode::Esc => self.attention_only = false,
             KeyCode::Up | KeyCode::Char('k') if self.expanded => self.detail_top = self.detail_top.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') if self.expanded => self.detail_top += 1,
+            KeyCode::Down | KeyCode::Char('j') if self.expanded => self.detail_top = self.detail_top.saturating_add(1),
+            KeyCode::PageUp if self.expanded => self.detail_top = self.detail_top.saturating_sub(detail_page),
+            KeyCode::PageDown if self.expanded => self.detail_top = self.detail_top.saturating_add(detail_page),
+            KeyCode::Home | KeyCode::Char('g') if self.expanded => self.detail_top = 0,
+            KeyCode::End | KeyCode::Char('G') if self.expanded => self.detail_top = usize::MAX,
+            // The detail beside or under the list scrolls and the list stays.
+            KeyCode::Char('J') => self.detail_top = self.detail_top.saturating_add(1),
+            KeyCode::Char('K') => self.detail_top = self.detail_top.saturating_sub(1),
+            KeyCode::Char('!') => {
+                self.attention_only = !self.attention_only;
+                self.expanded = false;
+                self.top = 0;
+                self.detail_top = 0;
+            }
+            KeyCode::Char(']') if !self.expanded => self.next_attention(true),
+            KeyCode::Char('[') if !self.expanded => self.next_attention(false),
+            KeyCode::Char(digit @ '1'..='6') if !self.expanded => self.go_to_group(usize::from(digit as u8 - b'1')),
             KeyCode::Up | KeyCode::Char('k') => self.step(-1),
             KeyCode::Down | KeyCode::Char('j') => self.step(1),
             KeyCode::PageUp => self.step(-page),
@@ -458,7 +527,9 @@ impl Screen {
                 let text = if self.notes.is_empty() {
                     "There are no notes.".to_string()
                 } else {
-                    self.notes.iter().map(|note| note.text.clone()).collect::<Vec<_>>().join("\n\n")
+                    // More than one note: each starts with a bullet.
+                    let bullet = if self.notes.len() > 1 { "• " } else { "" };
+                    self.notes.iter().map(|note| format!("{bullet}{}", note.text)).collect::<Vec<_>>().join("\n\n")
                 };
                 self.overlay = Overlay::Notice { title: "Notes".to_string(), text };
             }

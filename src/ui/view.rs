@@ -19,7 +19,7 @@ use ratatui::widgets::{Block, Clear, Padding, Paragraph, Widget, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::theme::{Depth, Theme};
-use super::{Line, MANAGED, Overlay, Screen};
+use super::{Line, MANAGED, Overlay, Screen, needs_attention};
 use crate::actions;
 use crate::holds;
 use crate::model::{Action, How, InstalledState, Item, Kind, LatestState, StatusWord, Verb};
@@ -97,63 +97,140 @@ pub fn draw(frame: &mut Frame, screen: &mut Screen, theme: &Theme) {
         frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }).style(theme.base()), area);
         return;
     }
-    let [head, body, status, keys] =
-        Layout::vertical([Constraint::Length(2), Constraint::Min(1), Constraint::Length(1), Constraint::Length(1)])
-            .areas(area);
-    header(frame.buffer_mut(), head, screen, theme);
+    // From 14 rows a rule sets the status bar apart from the rows above it.
+    // In a smaller window those rows are kept for the list.
+    let (head, body, foot_rule, status, keys) = if area.height >= 14 {
+        let [head, body, rule, status, keys] = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        (head, body, Some(rule), status, keys)
+    } else {
+        let [head, body, status, keys] =
+            Layout::vertical([Constraint::Length(2), Constraint::Min(1), Constraint::Length(1), Constraint::Length(1)])
+                .areas(area);
+        (head, body, None, status, keys)
+    };
     let side = if body.width >= SIDEBAR_FROM && body.height >= 8 { SIDEBAR } else { 0 };
     let [left, main] = Layout::horizontal([Constraint::Length(side), Constraint::Min(1)]).areas(body);
+    // The upright rules that meet the rule under the header and the one
+    // over the status bar.
+    let mut uprights: Vec<u16> = Vec::new();
     if side > 0 {
-        sidebar(frame.buffer_mut(), left, screen, theme);
+        uprights.push(left.right() - 1);
     }
+    // Whether the main view has a rule on its second line, which the
+    // sidebar's rule meets.
+    let (ruled, place);
     let item = screen.selected().cloned();
     if screen.expanded && item.is_some() {
         record(frame, main, item.as_ref(), screen, theme, false);
+        (ruled, place) = (main.height >= 2, None);
     } else {
         screen.expanded = false;
         if main.width >= RECORD_FROM && main.height >= 8 {
             let wide = (main.width - LIST_KEEPS).clamp(60, 78);
             let [rows, beside] = Layout::horizontal([Constraint::Min(1), Constraint::Length(wide)]).areas(main);
-            list(frame.buffer_mut(), rows, screen, theme);
+            let listed = list(frame.buffer_mut(), rows, screen, theme);
+            (ruled, place) = (listed.ruled, listed.place);
             record(frame, beside, item.as_ref(), screen, theme, true);
+            uprights.push(beside.x);
+            if ruled && item.is_some() {
+                // The list's rule meets the record's rule under its tab.
+                put(frame.buffer_mut(), beside.x, beside.y + 1, 1, "┼", theme.panel().patch(theme.line_strong()));
+            }
         } else {
-            let pane = if main.height >= 16 { (main.height * 2 / 5).clamp(7, 14) } else { 0 };
+            let pane = if main.height >= 16 { (main.height * 2 / 5).clamp(8, 14) } else { 0 };
             let [rows, below] = Layout::vertical([Constraint::Min(1), Constraint::Length(pane)]).areas(main);
-            list(frame.buffer_mut(), rows, screen, theme);
+            let listed = list(frame.buffer_mut(), rows, screen, theme);
+            (ruled, place) = (listed.ruled, listed.place);
             if pane > 0 {
                 record(frame, below, item.as_ref(), screen, theme, false);
+            } else {
+                screen.detail_top = 0;
             }
         }
     }
-    status_bar(frame.buffer_mut(), status, screen, theme);
+    let buf = frame.buffer_mut();
+    if side > 0 {
+        sidebar(buf, left, screen, theme, ruled);
+    }
+    header(buf, head, screen, theme, place.as_deref());
+    if let Some(rule) = foot_rule {
+        put(buf, rule.x, rule.y, rule.width, &"─".repeat(usize::from(rule.width)), theme.line_strong());
+    }
+    for x in uprights {
+        put(buf, x, head.y + 1, 1, "┬", theme.line_strong());
+        if let Some(rule) = foot_rule {
+            put(buf, x, rule.y, 1, "┴", theme.line_strong());
+        }
+    }
+    status_bar(buf, status, screen, theme);
     keys_line(frame, keys, screen, theme);
     overlay(frame, area, screen, theme);
 }
 
-/// The name on its rule, and on the right the filter and the system.
-fn header(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme) {
-    let x = area.x + 1 + put(buf, area.x + 1, area.y, area.width.saturating_sub(1), "muster", theme.strong());
-    let mut parts = Vec::new();
-    if !screen.filter.is_empty() && !screen.typing {
-        parts.push(format!("filter: {}", screen.filter));
+/// Writes a word of the header when all of it fits before `end`, with a
+/// column of its own fill on each side when it is filled. Moves `x` past it.
+fn badge(buf: &mut Buffer, x: &mut u16, y: u16, end: u16, text: &str, style: Style, filled: bool) -> bool {
+    let pad = u16::from(filled);
+    let wide = UnicodeWidthStr::width(text) as u16 + 2 * pad;
+    if *x + wide > end {
+        return false;
+    }
+    if filled {
+        buf.set_style(Rect { x: *x, y, width: wide, height: 1 }, style);
+    }
+    put(buf, *x + pad, y, wide, text, style);
+    *x += wide + 2;
+    true
+}
+
+/// The name on its rule. Beside it what narrows the list, and on the right
+/// the place of the selection when the list had no room for it, and the
+/// system.
+fn header(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme, place: Option<&str>) {
+    let start = area.x + 1 + put(buf, area.x + 1, area.y, area.width.saturating_sub(1), "muster", theme.strong());
+    let system = screen.system.as_ref().map(|system| system.label());
+    let both = [place, system.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("  ");
+    let mut end = area.right();
+    for right in [both, system.unwrap_or_default()] {
+        let wide = UnicodeWidthStr::width(right.as_str()) as u16;
+        if !right.is_empty() && wide + 2 < area.right().saturating_sub(start) {
+            end = area.right() - wide - 1;
+            put(buf, end, area.y, wide, &right, theme.muted());
+            break;
+        }
+    }
+    let end = end.saturating_sub(2);
+    let mut x = start + 3;
+    let kept = !screen.filter.is_empty() && !screen.typing;
+    let mut narrowed = false;
+    if screen.attention_only {
+        narrowed |= badge(buf, &mut x, area.y, end, "attention only", theme.badge(), theme.fills());
+    }
+    if kept {
+        let text = format!("filter: {}", screen.filter);
+        narrowed |= badge(buf, &mut x, area.y, end, &text, theme.ask(), false);
+    }
+    if narrowed {
+        badge(buf, &mut x, area.y, end, "(esc clears)", theme.muted(), false);
     }
     if screen.offline {
-        parts.push("offline".to_string());
-    }
-    if let Some(system) = &screen.system {
-        parts.push(system.label());
-    }
-    let right = parts.join("  ");
-    let wide = UnicodeWidthStr::width(right.as_str()) as u16;
-    if wide + 2 < area.right().saturating_sub(x) {
-        put(buf, area.right() - wide - 1, area.y, wide, &right, theme.muted());
+        badge(buf, &mut x, area.y, end, "offline", theme.ask(), false);
     }
     put(buf, area.x, area.y + 1, area.width, &"─".repeat(usize::from(area.width)), theme.line_strong());
 }
 
 /// The groups with their counts, and under a group what needs the user in
-/// it. The group of the selected row is marked.
-fn sidebar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme) {
+/// it. The group of the selected row is marked. Below them the views and the
+/// notes, where there is room. `ruled`: the main view has a rule on its
+/// second line, which the rule under `GROUPS` meets.
+fn sidebar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme, ruled: bool) {
     let panel = theme.panel();
     buf.set_style(area, panel);
     if area.width < 8 {
@@ -163,18 +240,23 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme) {
         put(buf, area.right() - 1, y, 1, "│", panel.patch(theme.line_strong()));
     }
     let inner = Rect { width: area.width - 1, ..area };
-    let entry = |buf: &mut Buffer, y: u16, name: &str, count: usize, style: Style| {
+    let entry = |buf: &mut Buffer, y: u16, name: &str, count: usize, style: Style, boxed: Style| {
         let count = format!(" {count} ");
         let wide = count.len() as u16;
         put(buf, inner.x + 2, y, inner.width.saturating_sub(wide + 4), name, style);
         if inner.width > wide + 4 {
-            put(buf, inner.right() - wide - 1, y, wide, &count, theme.count());
+            put(buf, inner.right() - wide - 1, y, wide, &count, boxed);
         }
     };
     let chosen = screen.selected_index();
     let mut y = inner.y;
     put(buf, inner.x + 2, y, inner.width.saturating_sub(3), "GROUPS", panel.patch(theme.label()));
     y += 1;
+    if area.height >= 10 {
+        put(buf, inner.x, y, inner.width, &"─".repeat(usize::from(inner.width)), panel.patch(theme.line()));
+        put(buf, area.right() - 1, y, 1, if ruled { "┼" } else { "┤" }, panel.patch(theme.line_strong()));
+        y += 1;
+    }
     for group in screen.groups() {
         if y >= inner.bottom() {
             return;
@@ -191,7 +273,7 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme) {
         } else {
             panel.patch(theme.muted())
         };
-        entry(buf, y, name, group.rows.len(), style);
+        entry(buf, y, name, group.rows.len(), style, theme.count());
         y += 1;
         for word in NEEDS_YOU {
             let count = group
@@ -224,9 +306,40 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme) {
             if y >= inner.bottom() {
                 return;
             }
-            entry(buf, y, &name, count, panel.patch(theme.second()));
+            entry(buf, y, &name, count, panel.patch(theme.second()), theme.count());
             y += 1;
         }
+    }
+    // The two views of the list: every row, or only what needs the user.
+    if y + 4 < inner.bottom() {
+        y += 1;
+        put(buf, inner.x + 2, y, inner.width.saturating_sub(3), "VIEWS", panel.patch(theme.label()));
+        y += 1;
+        let all = if screen.attention_only { panel.patch(theme.muted()) } else { panel.patch(theme.strong()) };
+        entry(buf, y, "All rows", screen.items.len(), all, theme.count());
+        y += 1;
+        let needing = screen.items.iter().filter(|item| needs_attention(item)).count();
+        let name = if inner.width >= 24 { "Needs attention" } else { "Attention" };
+        if screen.attention_only {
+            let style = theme.selected();
+            buf.set_style(Rect { y, height: 1, ..inner }, style);
+            put(buf, inner.x, y, 1, marker(theme), style.patch(theme.accent_line()));
+            entry(buf, y, name, needing, style, theme.count());
+        } else {
+            let boxed = if needing > 0 { theme.count_ask() } else { theme.count() };
+            entry(buf, y, name, needing, panel.patch(theme.second()), boxed);
+        }
+        y += 1;
+        if y + 1 < inner.bottom() {
+            put(buf, inner.x + 2, y, inner.width.saturating_sub(3), "! toggles   ] next", panel.patch(theme.muted()));
+            y += 1;
+        }
+    }
+    if !screen.notes.is_empty() && y + 3 < inner.bottom() {
+        y += 1;
+        entry(buf, y, "NOTES", screen.notes.len(), panel.patch(theme.label()), theme.count());
+        y += 1;
+        put(buf, inner.x + 2, y, inner.width.saturating_sub(3), "n shows them", panel.patch(theme.muted()));
     }
 }
 
@@ -246,8 +359,14 @@ fn columns(screen: &Screen, rows: &[usize], width: u16) -> Columns {
         most.clamp(low, high) as u16
     };
     let systems: BTreeSet<String> = screen.items.iter().map(|item| item.system.label()).collect();
+    // One long name must not take half of a narrow window.
+    let most = match width {
+        102.. => 28,
+        88..102 => 20,
+        _ => 16,
+    };
     let mut columns = Columns {
-        name: widest(&|item| item.name.clone(), 12, 30),
+        name: widest(&|item| item.name.clone(), 12, most),
         // One system: it is named in the header and needs no column.
         system: if systems.len() > 1 { widest(&|item| item.system.label(), 6, 18) } else { 0 },
         installed: widest(&table::installed_cell, 9, 14),
@@ -320,7 +439,15 @@ fn cells(buf: &mut Buffer, area: Rect, cells: &[Cell]) {
     }
 }
 
-fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) {
+/// What drawing the list left for the rest of the screen.
+struct Listed {
+    /// A rule is under the names of the columns.
+    ruled: bool,
+    /// The place of the selection, when the list had no room for it.
+    place: Option<String>,
+}
+
+fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Listed {
     let lines = screen.lines();
     let visible = screen.visible();
     let position = screen.position();
@@ -338,9 +465,15 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) {
     let last = area.x + 2 + before;
     let place = position.map(|position| format!("{} of {}", position + 1, visible.len())).unwrap_or_default();
     let place_at = area.right().saturating_sub(place.len() as u16 + 1);
-    // "STATUS" is 6 wide and "MANAGED BY" is 10.
-    let place_fits = !place.is_empty() && place_at >= (last + 6).saturating_sub(widths.status);
-    let about_fits = !place_fits || last + 12 <= place_at;
+    // "MANAGED BY" is 10 wide. The last column is never left without its
+    // name while it has room for it: the place then goes to the header.
+    let (about_fits, place_fits) = if !place.is_empty() && last + 12 <= place_at {
+        (true, true)
+    } else if area.right().saturating_sub(last) >= 10 {
+        (true, false)
+    } else {
+        (false, !place.is_empty() && place_at >= last)
+    };
     cells(
         buf,
         top_line,
@@ -356,18 +489,26 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) {
     if place_fits {
         put(buf, place_at, area.y, place.len() as u16, &place, theme.muted());
     }
+    let listed = Listed { ruled: area.height >= 10, place: (!place_fits && !place.is_empty()).then_some(place) };
+    // A rule sets the names of the columns apart from the first heading.
+    if listed.ruled {
+        put(buf, area.x, area.y + 1, area.width, &"─".repeat(usize::from(area.width)), theme.line());
+    }
 
-    let rows = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
+    let skip = 1 + u16::from(listed.ruled);
+    let rows = Rect { y: area.y + skip, height: area.height.saturating_sub(skip), ..area };
     let height = usize::from(rows.height);
     screen.page = height.saturating_sub(2).max(1);
     if height == 0 {
-        return;
+        return listed;
     }
     if lines.is_empty() {
         let text = if screen.scanning {
             "Reading the folders on PATH...".to_string()
         } else if !screen.filter.trim().is_empty() {
             format!("No row matches \"{}\".", screen.filter.trim())
+        } else if screen.attention_only {
+            "Nothing needs attention. Press ! or esc to show all rows.".to_string()
         } else {
             "Nothing was found on PATH.".to_string()
         };
@@ -380,7 +521,7 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) {
         } else {
             put(buf, rows.x + 2, rows.y + rows.height.min(2) - 1, rows.width.saturating_sub(2), &text, theme.second());
         }
-        return;
+        return listed;
     }
 
     // Keep the selected row in sight, with its heading when it is the first of its group.
@@ -396,18 +537,28 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) {
     }
     screen.top = top;
 
+    // A list longer than the window has a track on its right with a thumb
+    // for the part in sight. Without colour the rows stay plain text.
+    let bar = lines.len() > height && theme.depth != Depth::None && rows.width >= 20;
+    let (content, tint) = if bar { (rows.width - 2, rows.width - 1) } else { (rows.width, rows.width) };
     for (offset, line) in lines.iter().skip(top).take(height).enumerate() {
-        let here = Rect { y: rows.y + offset as u16, height: 1, ..rows };
+        let here = Rect { y: rows.y + offset as u16, height: 1, width: content, ..rows };
         match line {
             Line::Gap => {}
             Line::Heading { title, count } => {
-                // A label names the group below it, with its count.
+                // A label names the group below it, with its count, then a
+                // hairline to the edge.
                 let room = |x: u16| here.right().saturating_sub(x);
                 let mut x = here.x + 2;
                 x += put(buf, x, here.y, room(x), &title.to_uppercase(), label) + 2;
                 x += put(buf, x, here.y, room(x), &count.to_string(), theme.muted()) + 2;
                 if title == MANAGED && !screen.managed_listed() {
-                    put(buf, x, here.y, room(x), "m lists them", theme.muted());
+                    x += put(buf, x, here.y, room(x), "m lists them", theme.muted()) + 2;
+                }
+                let end = here.right().saturating_sub(1);
+                if end.saturating_sub(x) >= 4 {
+                    let wide = end - x;
+                    put(buf, x, here.y, wide, &"─".repeat(usize::from(wide)), theme.line());
                 }
             }
             Line::Row(index) => {
@@ -415,11 +566,30 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) {
                 let chosen = Some(*index) == selected;
                 let base = if chosen { theme.selected() } else { theme.base() };
                 if chosen {
-                    buf.set_style(here, base);
+                    buf.set_style(Rect { width: tint, ..here }, base);
                     put(buf, here.x, here.y, 1, marker(theme), base.patch(theme.accent_line()));
                 }
                 let word = item.status.word;
                 let quiet = if word == StatusWord::NoVersion { theme.muted() } else { theme.second() };
+                // The selected row keeps its bold ink.
+                let plain = if chosen { base } else { base.patch(theme.second()) };
+                let installed = table::installed_cell(item);
+                let installed_style = if installed == "-" {
+                    base.patch(theme.muted())
+                } else if installed == "?" && word == StatusWord::Broken {
+                    base.patch(theme.deny())
+                } else {
+                    plain
+                };
+                let latest = table::latest_cell(item);
+                // The version an update would bring stands out beside the installed one.
+                let latest_style = if latest == "-" {
+                    base.patch(theme.muted())
+                } else if word == StatusWord::UpdateAvailable && !item.is_held() {
+                    base.patch(theme.ask())
+                } else {
+                    plain
+                };
                 // A held row is quiet whatever its versions say.
                 let (status_style, chip) = if item.is_held() {
                     (base.patch(theme.muted()), None)
@@ -432,8 +602,8 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) {
                     &[
                         cell(item.name.clone(), widths.name, base),
                         cell(item.system.label(), widths.system, base.patch(quiet)),
-                        cell(table::installed_cell(item), widths.installed, base),
-                        cell(table::latest_cell(item), widths.latest, base),
+                        cell(installed, widths.installed, installed_style),
+                        cell(latest, widths.latest, latest_style),
                         Cell { text: table::status_cell(item), width: widths.status, style: status_style, chip },
                         cell(about(item), 1, base.patch(quiet)),
                     ],
@@ -441,6 +611,18 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) {
             }
         }
     }
+    if bar {
+        let x = rows.right() - 1;
+        let size = (height * height / lines.len()).max(1);
+        let room = height - size;
+        let at = (top * room / (lines.len() - height)).min(room);
+        for offset in 0..height {
+            let thumb = (at..at + size).contains(&offset);
+            let (mark, style) = if thumb { ("┃", theme.line_strong()) } else { ("│", theme.line()) };
+            put(buf, x, rows.y + offset as u16, 1, mark, style);
+        }
+    }
+    listed
 }
 
 /// What an action will run or do, in full.
@@ -564,14 +746,32 @@ fn record_lines(item: &Item, theme: &Theme, width: usize) -> Vec<TextLine<'stati
     }
     if item.installed.state != InstalledState::None || item.latest.state != LatestState::None {
         let from = item.latest.source.as_deref().map(|source| format!(" from {source}")).unwrap_or_default();
-        field(
-            "Installed",
-            &[
-                (format!("{:<14}", table::installed_cell(item)), second),
-                ("Latest".to_string(), muted),
-                (format!("  {}{from}", table::latest_cell(item)), second),
-            ],
-        );
+        let (installed, latest) = (table::installed_cell(item), table::latest_cell(item));
+        let installed_style = if installed == "-" { muted } else { second };
+        let latest_style = if latest == "-" {
+            muted
+        } else if item.status.word == StatusWord::UpdateAvailable && !item.is_held() {
+            theme.ask()
+        } else {
+            second
+        };
+        // Both versions on one line where it fits, and one under the other
+        // where it would wrap.
+        let compact = format!("{installed:<14}Latest  {latest}{from}");
+        if UnicodeWidthStr::width(compact.as_str()) <= width.saturating_sub(LABEL) {
+            field(
+                "Installed",
+                &[
+                    (format!("{installed:<14}"), installed_style),
+                    ("Latest".to_string(), muted),
+                    (format!("  {latest}"), latest_style),
+                    (from, muted),
+                ],
+            );
+        } else {
+            field("Installed", &[(installed, installed_style)]);
+            field("Latest", &[(latest, latest_style), (from, muted)]);
+        }
     }
     field("Managed by", &[(format!("{} (install: {})", item.owner.label(), item.install.kind.label()), second)]);
     field("Path", &[(item.paths.found.clone(), second)]);
@@ -599,10 +799,15 @@ fn record_lines(item: &Item, theme: &Theme, width: usize) -> Vec<TextLine<'stati
     for (verb, name, key) in [(Verb::Update, "Update", "u"), (Verb::Remove, "Remove", "x"), (Verb::Adopt, "Adopt", "a")]
     {
         if let Some(action) = item.action(verb) {
-            let mut pieces = vec![(action_text(action), second)];
-            if action.how != How::Hint {
-                pieces.push((format!("  ({key})"), theme.strong()));
-            }
+            // A hint only says what to do by hand, and a held row's update or
+            // adoption is paused, so both are quieter than an active key.
+            let pieces = if action.how == How::Hint {
+                vec![(action_text(action), muted)]
+            } else if item.is_held() && matches!(verb, Verb::Update | Verb::Adopt) {
+                vec![(action_text(action), muted), ("  (held)".to_string(), muted)]
+            } else {
+                vec![(action_text(action), second), (format!("  ({key})"), theme.strong())]
+            };
             field(name, &pieces);
         }
     }
@@ -610,7 +815,12 @@ fn record_lines(item: &Item, theme: &Theme, width: usize) -> Vec<TextLine<'stati
         field("Actions", &[("none: muster only reads this row".to_string(), second)]);
     }
 
-    lines.push(TextLine::from(Span::styled("EVIDENCE", theme.label())));
+    lines.push(TextLine::default());
+    let mut heading = vec![Span::styled("EVIDENCE", theme.label())];
+    if width > 12 {
+        heading.push(Span::styled(format!(" {}", "─".repeat(width - 9)), theme.line()));
+    }
+    lines.push(TextLine::from(heading));
     let room = width.saturating_sub(2);
     let node = |mark: &str, style: Style| Span::styled(format!("{mark} "), style);
     let mut noded = |first: Span<'static>, rest: &str, rest_style: Style, pieces: &[(String, Style)]| {
@@ -658,36 +868,69 @@ fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Scree
             put(buf, area.x, y, 1, "│", ground.patch(theme.line_strong()));
         }
         inner = Rect { x: area.x + 1, width: area.width - 1, ..area };
+    } else if !screen.expanded && area.height >= 8 {
+        // Under the list: a blank line keeps the tab off the last row.
+        inner = Rect { y: area.y + 1, height: area.height - 1, ..area };
     }
     let rule = "─".repeat(usize::from(inner.width));
     let Some(item) = item else {
         put(buf, inner.x, inner.y, inner.width, &rule, ground.patch(theme.line_strong()));
         return;
     };
-    let mut x = inner.x + put(buf, inner.x, inner.y, inner.width, &format!(" {} ", item.name), theme.tab());
-    if theme.depth == Depth::Full {
-        // The tab's slanted edge.
-        x += put(buf, x, inner.y, 1, "◣", ground.patch(theme.accent_line()));
-    }
-    let kind = format!("{} on {}", item.kind.as_str(), item.system.label());
-    put(buf, x + 2, inner.y, inner.right().saturating_sub(x + 3), &kind, ground.patch(theme.muted()));
-    if inner.height < 2 {
-        return;
-    }
-    put(buf, inner.x, inner.y + 1, inner.width, &rule, ground.patch(theme.accent_line()));
     let text = Rect {
         x: inner.x + 2,
         y: inner.y + 2,
         width: inner.width.saturating_sub(4),
         height: inner.height.saturating_sub(2),
     };
-    if text.width == 0 || text.height == 0 {
+    let shown = usize::from(text.height);
+    let lines =
+        if text.width == 0 || shown == 0 { Vec::new() } else { record_lines(item, theme, usize::from(text.width)) };
+    // The last line of the record can be brought up to the last line of the window, and no further.
+    screen.detail_top = screen.detail_top.min(lines.len().saturating_sub(shown));
+    screen.detail_page = shown.saturating_sub(1).max(1);
+    // When the record is longer than its room the tab line says how much
+    // more there is, or which lines are in sight.
+    let mut cues = Vec::new();
+    if shown > 0 && lines.len() > shown {
+        let (start, end, all) = (screen.detail_top + 1, (screen.detail_top + shown).min(lines.len()), lines.len());
+        if screen.expanded {
+            cues.push(format!("{start}-{end} of {all}"));
+        } else if screen.detail_top == 0 {
+            cues.push(format!("+{} more · enter", all - shown));
+            cues.push(format!("+{} · enter", all - shown));
+        } else {
+            cues.push(format!("{start}-{end} of {all} · enter"));
+            cues.push(format!("{start}-{end} of {all}"));
+        }
+    }
+
+    let mut x = inner.x + put(buf, inner.x, inner.y, inner.width, &format!(" {} ", item.name), theme.tab());
+    if theme.depth == Depth::Full {
+        // The tab's slanted edge.
+        x += put(buf, x, inner.y, 1, "◣", ground.patch(theme.accent_line()));
+    }
+    let kind = format!("{} on {}", item.kind.as_str(), item.system.label());
+    let mut room = inner.right().saturating_sub(x + 3);
+    let kind_wide = UnicodeWidthStr::width(kind.as_str()) as u16;
+    // The cue goes at the right edge. What the row is gives way to it, down
+    // to a few letters.
+    if let Some(cue) =
+        cues.iter().find(|cue| UnicodeWidthStr::width(cue.as_str()) as u16 + 2 + kind_wide.min(8) <= room)
+    {
+        let wide = UnicodeWidthStr::width(cue.as_str()) as u16;
+        put(buf, inner.right() - 1 - wide, inner.y, wide, cue, ground.patch(theme.muted()));
+        room -= wide + 2;
+    }
+    put(buf, x + 2, inner.y, room, &kind, ground.patch(theme.muted()));
+    if inner.height < 2 {
         return;
     }
-    let lines = record_lines(item, theme, usize::from(text.width));
-    // The last line of the record can be brought up to the last line of the window, and no further.
-    screen.detail_top = screen.detail_top.min(lines.len().saturating_sub(usize::from(text.height)));
-    let scroll = if screen.expanded { u16::try_from(screen.detail_top).unwrap_or(u16::MAX) } else { 0 };
+    put(buf, inner.x, inner.y + 1, inner.width, &rule, ground.patch(theme.accent_line()));
+    if lines.is_empty() {
+        return;
+    }
+    let scroll = u16::try_from(screen.detail_top).unwrap_or(u16::MAX);
     frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)).style(ground), text);
 }
 
@@ -771,11 +1014,19 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
     let buf = frame.buffer_mut();
     if screen.typing {
         let mut x = area.x + 1;
-        x += put(buf, x, area.y, area.width, "Filter: ", theme.strong());
+        x += put(buf, x, area.y, area.width, "Filter: ", theme.ask().add_modifier(Modifier::BOLD));
         x += put(buf, x, area.y, area.right().saturating_sub(x + 1), &screen.filter, theme.base());
         let hint = "enter keeps it   esc clears it";
-        if area.right().saturating_sub(x) > hint.len() as u16 + 4 {
-            put(buf, area.right() - hint.len() as u16 - 1, area.y, hint.len() as u16, hint, theme.muted());
+        let found = screen.visible().len();
+        let count = format!("{found} {}", if found == 1 { "match" } else { "matches" });
+        let (hint_wide, count_wide) = (hint.len() as u16, count.len() as u16);
+        let room = area.right().saturating_sub(x);
+        if room > hint_wide + count_wide + 7 {
+            let at = area.right() - hint_wide - 1;
+            put(buf, at, area.y, hint_wide, hint, theme.muted());
+            put(buf, at - count_wide - 3, area.y, count_wide, &count, theme.second());
+        } else if room > count_wide + 4 {
+            put(buf, area.right() - count_wide - 1, area.y, count_wide, &count, theme.second());
         }
         frame.set_cursor_position((x.min(area.right() - 1), area.y));
         return;
@@ -784,90 +1035,253 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
         put(buf, area.x + 1, area.y, area.width.saturating_sub(2), message, theme.strong());
         return;
     }
-    // Each key, and how early it leaves a narrow window: the highest first.
-    let keys: &[(&str, &str, u8)] = if screen.expanded {
-        &[
-            ("↑↓", "scroll", 2),
-            ("enter", "back to the list", 0),
-            ("u", "update", 1),
-            ("x", "remove", 1),
-            ("h", "hold", 2),
-            ("a", "adopt", 2),
-            ("?", "help", 0),
-            ("q", "quit", 0),
+    // What the selected row allows. A key it does not allow stays in its
+    // place, dimmed, so that no key moves when the selection does.
+    let item = screen.selected();
+    let local = item.is_some_and(|item| screen.system.as_ref().is_some_and(|system| system.kind == item.system.kind));
+    let held = item.is_some_and(Item::is_held);
+    let usable =
+        |verb: Verb| local && item.and_then(|item| item.action(verb)).is_some_and(|action| action.how != How::Hint);
+    let can_update = !held && usable(Verb::Update);
+    let can_remove = usable(Verb::Remove);
+    let can_adopt = !held && usable(Verb::Adopt);
+    let can_hold = local && item.is_some_and(|item| item.is_held() || item.installed.version.is_some());
+    let hold = if held { "unhold" } else { "hold" };
+    // Each key, how early it leaves a narrow window (the highest first), and
+    // how it looks.
+    let keys: Vec<(&str, &str, u8, Look)> = if screen.expanded {
+        vec![
+            ("↑↓", "scroll", 2, Look::On),
+            ("enter", "back to the list", 0, Look::On),
+            ("u", "update", 1, Look::when(can_update)),
+            ("x", "remove", 1, Look::when(can_remove)),
+            ("h", hold, 2, Look::when(can_hold)),
+            ("a", "adopt", 2, Look::when(can_adopt)),
+            ("?", "help", 0, Look::On),
+            ("q", "quit", 0, Look::On),
         ]
     } else {
-        &[
-            ("↑↓", "move", 5),
-            ("tab", "group", 7),
-            ("/", "filter", 3),
-            ("enter", "detail", 2),
-            ("u", "update", 1),
-            ("x", "remove", 1),
-            ("h", "hold", 5),
-            ("a", "adopt", 5),
-            ("r", "refresh", 4),
-            ("m", "managed", 6),
-            ("n", "notes", 6),
-            ("?", "help", 0),
-            ("q", "quit", 0),
+        let (attention, attention_look) =
+            if screen.attention_only { ("all", Look::Ask) } else { ("attention", Look::On) };
+        vec![
+            ("↑↓", "move", 5, Look::On),
+            ("tab", "group", 5, Look::On),
+            ("/", "filter", 2, Look::On),
+            ("!", attention, 2, attention_look),
+            ("enter", "detail", 1, Look::On),
+            ("u", "update", 1, Look::when(can_update)),
+            ("x", "remove", 1, Look::when(can_remove)),
+            ("h", hold, 4, Look::when(can_hold)),
+            ("a", "adopt", 4, Look::when(can_adopt)),
+            ("r", "refresh", 3, Look::On),
+            ("m", "managed", 6, if screen.show_managed { Look::Active } else { Look::On }),
+            ("n", "notes", 6, Look::On),
+            ("?", "help", 0, Look::On),
+            ("q", "quit", 0, Look::On),
         ]
     };
-    let wide = |entry: &(&str, &str, u8)| UnicodeWidthStr::width(entry.0) + entry.1.len() + 3;
+    let wide = |entry: &(&str, &str, u8, Look)| UnicodeWidthStr::width(entry.0) + entry.1.len() + 3;
     let mut rank = 7;
-    while rank > 0 && keys.iter().filter(|entry| entry.2 <= rank).map(wide).sum::<usize>() > usize::from(area.width) {
+    // The last key needs no gap after it.
+    while rank > 0 && keys.iter().filter(|entry| entry.2 <= rank).map(wide).sum::<usize>() > usize::from(area.width) + 2
+    {
         rank -= 1;
     }
     let mut x = area.x + 1;
     for entry in keys.iter().filter(|entry| entry.2 <= rank) {
-        let (key, what, _) = entry;
+        let (key, what, _, look) = entry;
         let wide = wide(entry) as u16;
         if x + wide > area.right() + 2 {
             break;
         }
-        x += put(buf, x, area.y, wide, key, theme.strong());
-        x += put(buf, x + 1, area.y, wide, what, theme.muted()) + 3;
+        let (key_style, what_style) = match look {
+            Look::On => (theme.strong(), theme.muted()),
+            Look::Off => (theme.line_strong(), theme.line_strong()),
+            Look::Active => (theme.strong(), theme.second()),
+            Look::Ask => (theme.ask().add_modifier(Modifier::BOLD), theme.second()),
+        };
+        x += put(buf, x, area.y, wide, key, key_style);
+        x += put(buf, x + 1, area.y, wide, what, what_style) + 3;
     }
 }
 
-const HELP: &str = "\
-Keys
-  up, down, k, j    move. page up, page down, home and end move further
-  tab, shift+tab    go to the next group, or the one before
-  /                 filter by name, status, owner, system or path
-  enter             open or close the detail of the row
-  u                 update the row: shows the command and asks first
-  x                 remove the row: shows what will happen and asks first
-  h                 hold the row at its version, or release the hold
-  a                 adopt the row: hand a copy made by hand to mise
-  r                 read everything again
-  m                 list the programs that something else manages
-  n                 show the notes
-  q                 quit
+/// How a key looks on the keys line.
+#[derive(Clone, Copy)]
+enum Look {
+    On,
+    /// The selected row does not allow it.
+    Off,
+    /// A view it turns on is on.
+    Active,
+    /// The view of what needs the user is on.
+    Ask,
+}
 
-Status words
-  current           the installed version is the published one
-  update available  the published version is a different one
-  not checked       the latest version could not be asked for
-  cannot tell       muster cannot compare the two versions
-  broken            the file does not start, or its link leads nowhere
-  no version        muster reads no version for this row
-  held              you hold the row at its version; it is not updated
+impl Look {
+    fn when(allowed: bool) -> Look {
+        if allowed { Look::On } else { Look::Off }
+    }
+}
 
-muster runs only programs it has identified, and asks before every action.";
+/// The keys in the help, and what each does.
+const HELP_KEYS: [(&str, &str); 15] = [
+    ("up, down, k, j", "move (page up/down, home/g, end/G move further)"),
+    ("tab, shift+tab", "go to the next group, or the one before"),
+    ("1–6", "jump straight to a group"),
+    ("] / [", "jump to the next or previous row needing attention"),
+    ("!", "toggle needs-attention view (updates, broken, unread)"),
+    ("/", "filter by name, status, owner, system or path"),
+    ("enter", "open or close the detail of the row (J/K scrolls in place)"),
+    ("u", "update the row: shows the command and asks first"),
+    ("x", "remove the row: shows what will happen and asks first"),
+    ("h", "hold the row at its version, or release the hold"),
+    ("a", "adopt the row: hand a copy made by hand to mise"),
+    ("r", "read everything again"),
+    ("m", "list the programs that something else manages"),
+    ("n", "show the notes"),
+    ("q", "quit"),
+];
+
+/// The status words in the help: none is the word "held".
+const HELP_WORDS: [(Option<StatusWord>, &str); 7] = [
+    (Some(StatusWord::Current), "the installed version is the published one"),
+    (Some(StatusWord::UpdateAvailable), "the published version is a different one"),
+    (Some(StatusWord::NotChecked), "the latest version could not be asked for"),
+    (Some(StatusWord::CannotTell), "muster cannot compare the two versions"),
+    (Some(StatusWord::Broken), "the file does not start, or its link leads nowhere"),
+    (Some(StatusWord::NoVersion), "muster reads no version for this row"),
+    (None, "you hold the row at its version; it is not updated"),
+];
+
+/// The width of the first column of the help.
+const HELP_COLUMN: usize = 20;
+
+/// The help: the keys, then the status words in the colours the list gives
+/// them, so that it is also the key to the colours.
+fn help_lines(inside: usize, theme: &Theme) -> Vec<TextLine<'static>> {
+    let mut lines = vec![TextLine::from(Span::styled("KEYS", theme.label()))];
+    let row = |lines: &mut Vec<TextLine<'static>>, lead: Vec<Span<'static>>, what: &str| {
+        let used: usize = lead.iter().map(Span::width).sum();
+        let pad = Span::raw(" ".repeat(HELP_COLUMN.saturating_sub(used)));
+        let pieces = [(what.to_string(), theme.second())];
+        for (index, spans) in flow(&pieces, inside.saturating_sub(HELP_COLUMN)).into_iter().enumerate() {
+            let mut all = if index == 0 {
+                let mut first = lead.clone();
+                first.push(pad.clone());
+                first
+            } else {
+                vec![Span::raw(" ".repeat(HELP_COLUMN))]
+            };
+            all.extend(spans);
+            lines.push(TextLine::from(all));
+        }
+    };
+    for (key, what) in HELP_KEYS {
+        row(&mut lines, vec![Span::raw("  "), Span::styled(key, theme.strong())], what);
+    }
+    lines.push(TextLine::default());
+    lines.push(TextLine::from(Span::styled("STATUS WORDS", theme.label())));
+    for (word, what) in HELP_WORDS {
+        let lead = match word {
+            // A loud word is a chip where the terminal can fill one, as in the list.
+            Some(word) => match theme.chip(word) {
+                Some(chip) => vec![Span::raw(" "), Span::styled(format!(" {} ", word.as_str()), chip)],
+                None => vec![Span::raw("  "), Span::styled(word.as_str(), theme.status(word))],
+            },
+            None => vec![Span::raw("  "), Span::styled("held", theme.muted())],
+        };
+        row(&mut lines, lead, what);
+    }
+    lines.push(TextLine::default());
+    let last = "muster runs only programs it has identified, and asks before every action.";
+    lines.extend(wrap(last, inside).into_iter().map(|line| TextLine::from(Span::styled(line, theme.muted()))));
+    lines
+}
+
+/// The field names of a description of an action, as `actions::describe`
+/// writes them.
+const FIELDS: [&str; 8] = [
+    "  Program:  ",
+    "  File:     ",
+    "  Changes:  ",
+    "  Backup:   ",
+    "  Note:     ",
+    "  Running:  ",
+    "  Blocked:  ",
+    "  Details:  ",
+];
+
+/// The description of an action in the confirmation, its words as they are:
+/// the title and the command stand out, a warning is amber, the names of the
+/// fields are muted. A wrapped line keeps the style of its value.
+fn confirm_lines(text: &str, inside: usize, theme: &Theme) -> Vec<TextLine<'static>> {
+    let mut lines: Vec<TextLine<'static>> = Vec::new();
+    let mut titled = false;
+    let mut blank = true;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            // A run of empty lines is shown as one.
+            if !blank {
+                lines.push(TextLine::default());
+            }
+            blank = true;
+            continue;
+        }
+        blank = false;
+        let (name, name_style, value_style) = if !titled {
+            titled = true;
+            ("", theme.strong(), theme.strong())
+        } else if line.starts_with("  Command:  ") {
+            ("  Command:  ", theme.muted(), theme.strong())
+        } else if line.starts_with("  Warning:  ") {
+            ("  Warning:  ", theme.ask().add_modifier(Modifier::BOLD), theme.ask())
+        } else {
+            let name = FIELDS.iter().find(|name| line.starts_with(**name)).copied().unwrap_or("");
+            (name, theme.muted(), theme.second())
+        };
+        for (index, piece) in wrap(line.trim_end(), inside).into_iter().enumerate() {
+            let spans = match piece.strip_prefix(name) {
+                Some(value) if index == 0 && !name.is_empty() => {
+                    vec![Span::styled(name, name_style), Span::styled(value.to_string(), value_style)]
+                }
+                _ => vec![Span::styled(piece, value_style)],
+            };
+            lines.push(TextLine::from(spans));
+        }
+    }
+    lines
+}
+
+/// Text as lines of one style, wrapped, with a run of empty lines shown as one.
+fn text_lines(text: &str, inside: usize) -> Vec<TextLine<'static>> {
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() && lines.last().is_none_or(|last| last.is_empty()) {
+            continue;
+        }
+        lines.extend(wrap(line.trim_end(), inside));
+    }
+    lines.into_iter().map(TextLine::from).collect()
+}
 
 /// Breaks a line into pieces no wider than `width`, at spaces where it can.
-/// A word longer than a line is cut. Later pieces keep the line's indent.
+/// A word longer than a line is cut. Later pieces keep the line's indent,
+/// and stay under the text of a line that starts with a bullet.
 fn wrap(line: &str, width: usize) -> Vec<String> {
     let width = width.max(8);
     if UnicodeWidthStr::width(line) <= width {
         return vec![line.to_string()];
     }
-    let indent: String = line.chars().take_while(|letter| *letter == ' ').collect();
-    let indent = if indent.len() + 8 > width { String::new() } else { indent };
+    let lead = line.chars().take_while(|letter| *letter == ' ').count();
+    let hang = if line[lead..].starts_with("• ") { 2 } else { 0 };
+    let (first, indent) = if lead + hang + 8 > width {
+        (String::new(), String::new())
+    } else {
+        (" ".repeat(lead), " ".repeat(lead + hang))
+    };
     let mut out = Vec::new();
-    let mut current = indent.clone();
-    let mut used = indent.len();
+    let mut current = first.clone();
+    let mut used = first.len();
     // True while the current piece holds nothing but its indent.
     let mut fresh = true;
     for word in line.trim_start().split(' ') {
@@ -925,38 +1339,21 @@ const DASHED: border::Set = border::Set {
     horizontal_bottom: "╌",
 };
 
-/// A panel over the middle of the screen. The foot is part of its lower
-/// edge, so it stays in sight when the text is longer than the window. A
-/// gate is the panel that waits for the user's answer: amber, with a dashed
-/// edge.
-fn popup(
-    frame: &mut Frame,
-    area: Rect,
-    title: &str,
-    text: &str,
-    foot: Option<TextLine<'static>>,
-    gate: bool,
-    theme: &Theme,
-) {
-    let inside = panel_inside(area);
-    // A run of empty lines is shown as one.
-    let mut lines: Vec<String> = Vec::new();
-    for line in text.lines() {
-        if line.trim().is_empty() && lines.last().is_none_or(|last| last.is_empty()) {
-            continue;
-        }
-        lines.extend(wrap(line.trim_end(), inside));
-    }
-    let lines: Vec<TextLine<'static>> = lines.into_iter().map(TextLine::from).collect();
-    panel(frame, area, title, lines, foot, gate, theme);
+/// The widest a panel is in this window.
+fn panel_most(area: Rect) -> u16 {
+    area.width.saturating_sub(4).min(92)
 }
 
-/// How wide the text inside a panel can be in this window.
+/// How wide the text inside a panel can be in this window: the widest panel
+/// less its edges and its margins.
 fn panel_inside(area: Rect) -> usize {
-    usize::from(area.width.saturating_sub(4).min(96).saturating_sub(4))
+    usize::from(panel_most(area).saturating_sub(6))
 }
 
-/// The panel itself, around lines that already fit.
+/// A panel over the middle of the screen, as wide as its text needs. The
+/// foot is part of its lower edge, so it stays in sight when the text is
+/// longer than the window. A gate is the panel that waits for the user's
+/// answer: amber, with a dashed edge.
 fn panel(
     frame: &mut Frame,
     area: Rect,
@@ -966,11 +1363,26 @@ fn panel(
     gate: bool,
     theme: &Theme,
 ) {
-    let width = area.width.saturating_sub(4).min(96);
-    if width < 12 || area.height < 5 {
+    let most = panel_most(area);
+    if most < 12 || area.height < 5 {
         return;
     }
-    let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX).min(area.height - 2);
+    let widest = lines
+        .iter()
+        .map(TextLine::width)
+        .max()
+        .unwrap_or(0)
+        .max(UnicodeWidthStr::width(title) + 4)
+        .max(foot.as_ref().map_or(0, |foot| foot.width() + 4));
+    let width = u16::try_from(widest + 6).unwrap_or(u16::MAX).clamp(52, 92).min(most);
+    // With room, a line of margin above and below the text.
+    let roomy = area.height >= 16 && lines.len() + 4 <= usize::from(area.height - 2);
+    let (height, padding) = if roomy {
+        (lines.len() + 4, Padding::new(2, 2, 1, 1))
+    } else {
+        ((lines.len() + 2).min(usize::from(area.height - 2)), Padding::horizontal(1))
+    };
+    let height = u16::try_from(height).unwrap_or(u16::MAX);
     let rect = Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
     frame.render_widget(Clear, rect);
     let mut block = if gate {
@@ -985,7 +1397,7 @@ fn panel(
             .border_style(theme.line_strong())
             .style(theme.panel())
     };
-    block = block.padding(Padding::horizontal(1));
+    block = block.padding(padding);
     if let Some(foot) = foot {
         block = block.title_bottom(foot);
     }
@@ -1028,18 +1440,21 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
                 How::Adopt => " Adopt it? ",
                 _ => " Run this command? ",
             };
+            // The question starts one column in from the corner.
             let foot = TextLine::from(vec![
+                Span::styled("╌", theme.gate_line()),
                 Span::styled(question, theme.ask().add_modifier(Modifier::BOLD)),
                 Span::styled(" y", theme.strong()),
                 Span::styled(" yes  ", theme.muted()),
                 Span::styled("n", theme.strong()),
                 Span::styled(" no ", theme.muted()),
             ]);
-            popup(frame, area, "Confirm", &actions::describe(plan), Some(foot), true, theme);
+            let lines = confirm_lines(&actions::describe(plan), panel_inside(area), theme);
+            panel(frame, area, "Confirm", lines, Some(foot), true, theme);
         }
         Overlay::Notice { title, text } => {
             let foot = TextLine::from(Span::styled(" Press any key. ", theme.muted()));
-            popup(frame, area, title, text, Some(foot), false, theme);
+            panel(frame, area, title, text_lines(text, panel_inside(area)), Some(foot), false, theme);
         }
         Overlay::Running { title, what, note, elapsed } => {
             let inside = panel_inside(area);
@@ -1055,7 +1470,7 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
         }
         Overlay::Help => {
             let foot = TextLine::from(Span::styled(" Press any key. ", theme.muted()));
-            popup(frame, area, "Help", HELP, Some(foot), false, theme);
+            panel(frame, area, "Help", help_lines(panel_inside(area), theme), Some(foot), false, theme);
         }
     }
 }

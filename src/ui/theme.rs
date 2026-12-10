@@ -201,7 +201,7 @@ impl Theme {
     }
 
     /// True when the terminal has enough colours for the palette's fills.
-    fn fills(&self) -> bool {
+    pub fn fills(&self) -> bool {
         matches!(self.depth, Depth::Full | Depth::Indexed)
     }
 
@@ -270,6 +270,18 @@ impl Theme {
     /// The box that holds a count.
     pub fn count(&self) -> Style {
         self.on(self.fg(self.palette().muted), self.palette().raised)
+    }
+
+    /// The box of a count of rows that need the user.
+    pub fn count_ask(&self) -> Style {
+        self.on(self.fg(self.palette().ask), self.palette().raised)
+    }
+
+    /// A word that says the user narrowed what is shown: amber, on the amber
+    /// fill where the terminal can fill it.
+    pub fn badge(&self) -> Style {
+        let style = self.ask().add_modifier(Modifier::BOLD);
+        if self.fills() { self.on(style, self.palette().ask_bg) } else { style }
     }
 
     /// Text that says the user is needed.

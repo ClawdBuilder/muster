@@ -14,7 +14,7 @@ use muster::platform::Dirs;
 use muster::probe;
 use muster::system::fake::FakeSystem;
 use muster::ui::theme::{Depth, Ground, Theme};
-use muster::ui::{Msg, Overlay, Request, Screen, Session, view};
+use muster::ui::{Msg, Overlay, Request, Screen, Session, needs_attention, view};
 use muster::wsl::WslRows;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -86,7 +86,9 @@ fn find(screen: &mut Screen, name: &str) {
 #[test]
 fn the_list_the_detail_and_the_summary_are_drawn() {
     let (_, _, mut screen) = loaded("windows");
-    let seen = text(&mut screen, 130, 46);
+    // The rules under the column names and over the status bar take a row
+    // each: 48 rows keep every group in sight.
+    let seen = text(&mut screen, 130, 48);
     for part in [
         " muster ",
         "NAME",
@@ -621,9 +623,16 @@ fn a_wide_window_lists_the_groups_and_puts_the_record_beside_the_list() {
     let lines: Vec<&str> = seen.lines().collect();
     // The sidebar: each group with its count, and what needs the user in it.
     assert!(lines[2].starts_with("  GROUPS"), "{seen}");
-    let side: String = lines[3].chars().take(27).collect();
+    // One rule runs under the names of the groups, the columns and the tab,
+    // and meets the uprights in a cross.
+    assert!(lines[3].starts_with("───") && lines[3].matches('┼').count() == 2, "{seen}");
+    assert!(lines[1].matches('┬').count() == 2 && lines[37].matches('┴').count() == 2, "{seen}");
+    let side: String = lines[4].chars().take(27).collect();
     assert!(side.starts_with("> Agents") && side.trim_end().ends_with('6'), "{seen}");
-    assert!(lines[4].trim_start().starts_with("4 update available"), "{seen}");
+    assert!(lines[5].trim_start().starts_with("4 update available"), "{seen}");
+    // The views and the notes are under the groups.
+    assert!(seen.contains("  VIEWS") && seen.contains("Needs attention       8"), "{seen}");
+    assert!(seen.contains("  NOTES                 3"), "{seen}");
     assert!(seen.contains("  Managed elsewhere") && seen.contains("  Unknown programs"), "{seen}");
     assert!(!seen.contains("SYSTEMS"), "one system needs no list of systems:\n{seen}");
     // The list is in the middle and the record is beside it, not under it.
@@ -676,7 +685,8 @@ fn a_reading_that_stopped_is_a_bar_on_the_rows_line_and_the_question_is_a_dashed
     find(&mut screen, "codex");
     session.open_plan(&mut screen, Verb::Update);
     let seen = text(&mut screen, 120, 40);
-    assert!(seen.contains("┌ Confirm ╌╌") && seen.contains("╎ Update Codex CLI 0.166.0"), "{seen}");
+    assert!(seen.contains("┌ Confirm ╌╌") && seen.contains("╎  Update Codex CLI 0.166.0"), "{seen}");
+    assert!(seen.contains("└╌ Run this command?  y yes  n no ╌"), "{seen}");
     // A notice does not wait: its edge is solid.
     assert!(press(&mut screen, KeyCode::Char('n')).is_none());
     find(&mut screen, "helm");
@@ -720,6 +730,9 @@ fn each_colour_depth_uses_only_its_own_colours() {
     find(&mut asking, "codex");
     session.open_plan(&mut asking, Verb::Update);
     screens.push(asking);
+    let mut attention = screen.clone();
+    press(&mut attention, KeyCode::Char('!'));
+    screens.push(attention);
 
     for screen in &mut screens {
         let colours = |screen: &mut Screen, theme: Theme| -> Vec<Color> {
@@ -779,15 +792,249 @@ fn every_window_size_is_drawn() {
     session.open_plan(&mut asking, Verb::Update);
     screens.push(asking);
     screens.push(Screen::new(true, true));
+    // Only what needs the user, with and without a filter, and with nothing
+    // that needs the user.
+    let mut attention = screen.clone();
+    press(&mut attention, KeyCode::Char('!'));
+    screens.push(attention.clone());
+    press(&mut attention, KeyCode::Char('/'));
+    type_text(&mut attention, "npm");
+    press(&mut attention, KeyCode::Enter);
+    screens.push(attention);
+    let mut calm = screen.clone();
+    calm.items.retain(|item| !needs_attention(item));
+    press(&mut calm, KeyCode::Char('!'));
+    screens.push(calm);
+    // The detail scrolled in place, and scrolled to its end when expanded.
+    let mut scrolled = screen.clone();
+    for _ in 0..40 {
+        press(&mut scrolled, KeyCode::Char('J'));
+    }
+    screens.push(scrolled.clone());
+    press(&mut scrolled, KeyCode::Enter);
+    press(&mut scrolled, KeyCode::End);
+    screens.push(scrolled);
 
-    let theme = Theme { depth: Depth::Full, ground: Ground::Dark };
-    for screen in &mut screens {
-        for width in [1, 2, 9, 30, 59, 60, 61, 79, 80, 100, 132, 250] {
-            for height in [1, 2, 5, 11, 12, 13, 15, 16, 17, 24, 40, 70] {
-                drawn(screen, &theme, width, height);
+    let themes = [
+        Theme { depth: Depth::Full, ground: Ground::Dark },
+        Theme { depth: Depth::Full, ground: Ground::Light },
+        Theme { depth: Depth::Indexed, ground: Ground::Dark },
+        Theme { depth: Depth::Sixteen, ground: Ground::Dark },
+        PLAIN,
+    ];
+    for theme in &themes {
+        for screen in &mut screens {
+            for width in [1, 2, 9, 30, 59, 60, 61, 79, 80, 100, 132, 250] {
+                for height in [1, 2, 5, 11, 12, 13, 14, 15, 16, 17, 24, 40, 70] {
+                    let buffer = drawn(screen, theme, width, height);
+                    if theme.depth == Depth::None {
+                        assert!(
+                            buffer.content.iter().all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset),
+                            "NO_COLOR must print no colour at {width} by {height}"
+                        );
+                    }
+                }
             }
         }
     }
     let small = text(&mut screens[0], 50, 10);
     assert!(small.contains("muster needs a window of at least 60 by 12."), "{small}");
+}
+
+#[test]
+fn bang_lists_only_what_needs_attention_and_esc_takes_back_the_filter_first() {
+    let (_, _, mut screen) = loaded("windows");
+    let all = screen.visible().len();
+    assert!(press(&mut screen, KeyCode::Char('!')).is_none());
+    assert!(screen.attention_only);
+    let visible = screen.visible();
+    assert_eq!(visible.len(), 8, "the eight rows with an update");
+    assert!(visible.iter().all(|&index| needs_attention(&screen.items[index])));
+    let seen = text(&mut screen, 130, 48);
+    assert!(seen.lines().next().is_some_and(|line| line.contains("attention only  (esc clears)")), "{seen}");
+    assert!(seen.contains("! all") && !seen.contains("Claude Code") && !seen.contains("kubectl"), "{seen}");
+
+    // The filter narrows the view further.
+    press(&mut screen, KeyCode::Char('/'));
+    type_text(&mut screen, "npm");
+    press(&mut screen, KeyCode::Enter);
+    let narrowed = screen.visible();
+    assert!(!narrowed.is_empty() && narrowed.len() < 8, "{narrowed:?}");
+    assert!(narrowed.iter().all(|&index| needs_attention(&screen.items[index])));
+    assert_eq!(selected_name(&screen), "Codex CLI");
+    let header = text(&mut screen, 130, 48).lines().next().unwrap_or_default().to_string();
+    assert!(header.contains("attention only") && header.contains("filter: npm"), "{header}");
+
+    // Esc takes back the filter, then the view.
+    press(&mut screen, KeyCode::Esc);
+    assert!(screen.filter.is_empty() && screen.attention_only);
+    assert_eq!(screen.visible().len(), 8);
+    press(&mut screen, KeyCode::Esc);
+    assert!(!screen.attention_only);
+    assert_eq!(screen.visible().len(), all);
+
+    // ! leaves the expanded detail and toggles back.
+    press(&mut screen, KeyCode::Enter);
+    assert!(screen.expanded);
+    press(&mut screen, KeyCode::Char('!'));
+    assert!(screen.attention_only && !screen.expanded);
+    press(&mut screen, KeyCode::Char('!'));
+    assert!(!screen.attention_only);
+}
+
+#[test]
+fn with_nothing_to_attend_to_the_view_says_so_in_a_dashed_box() {
+    let (_, _, mut screen) = loaded("windows");
+    screen.items.retain(|item| !needs_attention(item));
+    press(&mut screen, KeyCode::Char('!'));
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("Nothing needs attention. Press ! or esc to show all rows."), "{seen}");
+    assert!(seen.contains("┌╌╌"), "{seen}");
+    press(&mut screen, KeyCode::Esc);
+    assert!(!screen.attention_only && !screen.visible().is_empty());
+}
+
+#[test]
+fn brackets_jump_between_the_rows_that_need_attention() {
+    let (_, _, mut screen) = loaded("windows");
+    assert_eq!(selected_name(&screen), "Antigravity");
+    press(&mut screen, KeyCode::Char(']'));
+    assert_eq!(selected_name(&screen), "Codex CLI", "Claude Code is current and is passed over");
+    press(&mut screen, KeyCode::Char(']'));
+    assert_eq!(selected_name(&screen), "Droid");
+    press(&mut screen, KeyCode::Char('['));
+    assert_eq!(selected_name(&screen), "Codex CLI");
+    // Before the first comes the last, and after the last the first.
+    press(&mut screen, KeyCode::Home);
+    press(&mut screen, KeyCode::Char('['));
+    assert_eq!(selected_name(&screen), "yt-dlp");
+    press(&mut screen, KeyCode::Char(']'));
+    assert_eq!(selected_name(&screen), "Antigravity");
+
+    // With no such row the selection stays and a line says why.
+    screen.items.retain(|item| !needs_attention(item));
+    press(&mut screen, KeyCode::Home);
+    let before = selected_name(&screen);
+    press(&mut screen, KeyCode::Char(']'));
+    assert_eq!(selected_name(&screen), before);
+    assert_eq!(screen.message.as_deref(), Some("No visible row needs attention."));
+    assert!(text(&mut screen, 120, 40).contains("No visible row needs attention."));
+}
+
+#[test]
+fn a_digit_jumps_to_the_group_at_that_place_in_the_sidebar() {
+    let (_, _, mut screen) = loaded("windows");
+    press(&mut screen, KeyCode::Char('2'));
+    assert_eq!(selected_name(&screen), "GitHub CLI");
+    press(&mut screen, KeyCode::Char('4'));
+    assert!(selected_name(&screen).starts_with("agy.exe"), "{}", selected_name(&screen));
+    press(&mut screen, KeyCode::Char('1'));
+    assert_eq!(selected_name(&screen), "Antigravity");
+    // The sixth group is only counted: the digit lists it and goes to it.
+    assert!(!screen.show_managed);
+    let managed = screen.groups()[5].clone();
+    press(&mut screen, KeyCode::Char('6'));
+    assert!(screen.show_managed);
+    assert_eq!(screen.selected_index(), Some(managed.rows[0]));
+    // A place with no group changes nothing.
+    press(&mut screen, KeyCode::Char('1'));
+    press(&mut screen, KeyCode::Char('7'));
+    assert_eq!(selected_name(&screen), "Antigravity");
+}
+
+#[test]
+fn shift_j_and_k_scroll_the_detail_beside_the_list() {
+    let (_, _, mut screen) = loaded("windows");
+    let seen = text(&mut screen, 130, 48);
+    let tab = seen.lines().find(|line| line.starts_with(" Antigravity ")).expect("the tab").to_string();
+    assert!(tab.trim_end().ends_with(" more · enter") && tab.contains(" +"), "the record says it is cut:\n{seen}");
+    assert!(seen.contains("Status     update available"), "{seen}");
+
+    press(&mut screen, KeyCode::Char('J'));
+    press(&mut screen, KeyCode::Char('J'));
+    let seen = text(&mut screen, 130, 48);
+    assert_eq!(selected_name(&screen), "Antigravity", "the selection stays");
+    assert_eq!(screen.detail_top, 2);
+    assert!(!seen.contains("Status     update available"), "{seen}");
+    let tab = seen.lines().find(|line| line.starts_with(" Antigravity ")).expect("the tab").to_string();
+    assert!(tab.contains("3-") && tab.trim_end().ends_with(" · enter"), "{tab}");
+
+    // Far past the end it stops at the last line.
+    for _ in 0..50 {
+        press(&mut screen, KeyCode::Char('J'));
+    }
+    let seen = text(&mut screen, 130, 48);
+    assert!(seen.contains("identified: it sits where its installer puts it"), "{seen}");
+    let end = screen.detail_top;
+    press(&mut screen, KeyCode::Char('K'));
+    text(&mut screen, 130, 48);
+    assert_eq!(screen.detail_top, end - 1);
+    // Moving to another row starts its record at the top.
+    press(&mut screen, KeyCode::Char('j'));
+    assert_eq!((selected_name(&screen).as_str(), screen.detail_top), ("Claude Code", 0));
+
+    // Expanded, the page keys, home and end move the detail.
+    find(&mut screen, "codex");
+    press(&mut screen, KeyCode::Enter);
+    press(&mut screen, KeyCode::End);
+    let seen = text(&mut screen, 120, 20);
+    assert!(screen.detail_top > 0, "{seen}");
+    let tab = seen.lines().find(|line| line.starts_with(" Codex CLI ")).expect("the tab").to_string();
+    assert!(tab.contains(" of ") && !tab.contains("enter"), "{tab}");
+    press(&mut screen, KeyCode::Home);
+    assert_eq!(screen.detail_top, 0);
+    press(&mut screen, KeyCode::PageDown);
+    assert!(screen.detail_top > 1);
+}
+
+#[test]
+fn the_keys_line_follows_the_selected_row() {
+    let (_, session, mut screen) = loaded("windows");
+    find(&mut screen, "github");
+    session.toggle_hold(&mut screen);
+    press(&mut screen, KeyCode::Esc);
+    find(&mut screen, "github");
+    assert!(screen.selected().is_some_and(|item| item.is_held()));
+    let seen = text(&mut screen, 130, 48);
+    let keys = seen.lines().rfind(|line| !line.is_empty()).unwrap_or_default().to_string();
+    assert!(keys.contains("h unhold") && keys.contains("u update"), "{keys}");
+
+    // A key the row does not allow keeps its place and is dimmed.
+    let dark = Theme { depth: Depth::Full, ground: Ground::Dark };
+    let buffer = drawn(&mut screen, &dark, 130, 48);
+    let (ink, dim) = (Color::Rgb(0xf0, 0xef, 0xe9), Color::Rgb(0x4a, 0x4a, 0x43));
+    assert_eq!(cell_at(&buffer, "u update").fg, dim, "a held row is not updated");
+    assert_eq!(cell_at(&buffer, "h unhold").fg, ink);
+    assert_eq!(cell_at(&buffer, "q quit").fg, ink);
+
+    // The view of what needs the user is named on its key while it is on.
+    press(&mut screen, KeyCode::Esc);
+    press(&mut screen, KeyCode::Char('!'));
+    let buffer = drawn(&mut screen, &dark, 130, 48);
+    assert_eq!(cell_at(&buffer, "! all").fg, Color::Rgb(0xf2, 0xdc, 0x6d));
+    // While the filter is typed the line says how many rows match.
+    press(&mut screen, KeyCode::Esc);
+    press(&mut screen, KeyCode::Char('/'));
+    type_text(&mut screen, "codex");
+    assert!(text(&mut screen, 120, 40).contains("1 match   enter keeps it   esc clears it"));
+}
+
+#[test]
+fn the_help_is_a_key_to_the_colours() {
+    let (_, _, mut screen) = loaded("windows");
+    press(&mut screen, KeyCode::Char('?'));
+    let seen = text(&mut screen, 120, 44);
+    for part in ["KEYS", "STATUS WORDS", "1–6", "jump straight to a group", "] / [", "J/K scrolls in place"] {
+        assert!(seen.contains(part), "{part:?} is not in the help:\n{seen}");
+    }
+    let dark = Theme { depth: Depth::Full, ground: Ground::Dark };
+    let buffer = drawn(&mut screen, &dark, 120, 44);
+    let word = cell_at(&buffer, "update available  the published");
+    assert_eq!((word.fg, word.bg), (Color::Rgb(0xf2, 0xdc, 0x6d), Color::Rgb(0x32, 0x2c, 0x14)));
+    assert_eq!(cell_at(&buffer, "current           the installed").fg, Color::Rgb(0xd9, 0xd8, 0xd0));
+    // The panel is only as wide as its text needs.
+    let top = seen.lines().find(|line| line.contains(" Help ")).expect("the top edge");
+    let edge: String = top.chars().skip_while(|letter| *letter != '┌').collect();
+    let wide = edge.chars().position(|letter| letter == '┐').expect("the corner") + 1;
+    assert!((52..=92).contains(&wide) && wide < 116, "{top}");
 }

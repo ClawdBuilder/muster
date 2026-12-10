@@ -240,8 +240,12 @@ Two options work with every command: `--offline` makes no web requests, so every
 | --- | --- |
 | up, down, `k`, `j`, page up, page down, home, end | Move |
 | tab, shift+tab | Go to the next group, or the one before |
-| `/` | Filter by name, status, owner, system or path |
+| `1` to `6` | Go to the group at that place in the sidebar. `6` also lists the programs that something else manages |
+| `!` | List only the rows that need you: an update, a broken file, or a check that did not end. `!` or esc lists all rows again |
+| `]`, `[` | Go to the next or the previous row that needs you |
+| `/` | Filter by name, status, owner, system or path. Esc clears the filter first, then the `!` view |
 | enter | Open or close the detail of the row |
+| `J`, `K` | Scroll the detail beside or under the list without leaving the row |
 | `u` | Update the row: shows the command and asks first |
 | `x` | Remove the row: shows what will happen and asks first |
 | `a` | Hand the row to mise: shows the command and asks first |
