@@ -8,11 +8,40 @@ use muster::actions::Prompter;
 use muster::catalog::Catalog;
 use muster::checks::{self, Options};
 use muster::model::{Item, Report};
-use muster::system::fake::FakeSystem;
+use muster::system::fake::{FakeRun, FakeSystem, FakeWeb};
 
 /// One of the made-up machines in `tests/fixtures`.
 pub fn fixture(name: &str) -> FakeSystem {
     FakeSystem::from_fixture(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join(name))
+}
+
+/// Where muster is on the Windows machine of `windows_with_muster`.
+pub const MUSTER: &str = r"C:\Users\sam\.local\bin\muster.exe";
+
+/// The Windows machine with muster 0.1.3 on PATH and release 0.2.0 published.
+/// Its update leaves a file that answers with the new version.
+pub fn windows_with_muster() -> FakeSystem {
+    let mut sys = fixture("windows");
+    sys.add_file(MUSTER, "\u{0}muster-json-begin\u{0}");
+    sys.add_simple_run(MUSTER, &["--version"], "muster 0.1.3\n");
+    sys.add_web(FakeWeb {
+        url: "https://github.com/ClawdBuilder/muster/releases/latest".to_string(),
+        location: Some("https://github.com/ClawdBuilder/muster/releases/tag/v0.2.0".to_string()),
+        ..FakeWeb::default()
+    });
+    sys.add_run(FakeRun {
+        program: MUSTER.to_string(),
+        args: vec!["self-update".to_string()],
+        stdout: "muster 0.2.0 is installed\n".to_string(),
+        then: vec![FakeRun {
+            program: MUSTER.to_string(),
+            args: vec!["--version".to_string()],
+            stdout: "muster 0.2.0\n".to_string(),
+            ..FakeRun::default()
+        }],
+        ..FakeRun::default()
+    });
+    sys
 }
 
 pub fn catalog() -> Arc<Catalog> {

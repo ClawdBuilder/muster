@@ -4,16 +4,19 @@
 //! after the user has seen the exact command and confirmed it. It never asks
 //! for more rights: a command that needs them is shown and left to the user.
 
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::catalog::{Catalog, Entry, InstallSpec, SpecKind};
 use crate::checks::{self, Options};
 use crate::model::{Action, How, InstallKind, Item, Kind, Owner, StatusWord, Verb};
+use crate::output::table::human_size;
 use crate::platform::{Dirs, SystemKind};
 use crate::system::{FileKind, RunOutput, RunRequest, System, exists};
 
 pub mod log;
+pub mod own;
 pub mod restore;
 
 /// What the probe knows about an identified file when it offers actions.
@@ -60,12 +63,18 @@ pub fn offered(offer: &Offer) -> Vec<Action> {
             actions.push(run(Verb::Update, command));
         }
         None => {
-            let how = if offer.in_home {
-                "muster has no update command for this install."
-            } else {
-                "It is outside your home folder; update it the way it was installed."
+            let text = match (offer.in_home, offer.kind, &offer.entry.winget) {
+                (true, _, _) => format!("muster has no update command for this install.{see}"),
+                // The command goes last, so that it is easy to copy.
+                (false, SystemKind::Windows, Some(id)) => format!(
+                    "It is installed for all users. Updating it needs administrator rights, which muster does \
+                     not ask for. Run this yourself: winget upgrade --id {id} --exact"
+                ),
+                (false, _, _) => {
+                    format!("It is outside your home folder; update it the way it was installed.{see}")
+                }
             };
-            actions.push(hint(Verb::Update, format!("{how}{see}")));
+            actions.push(hint(Verb::Update, text));
         }
     }
     if offer.spec.kind == SpecKind::File && offer.in_home && !offer.is_link {
@@ -77,6 +86,13 @@ pub fn offered(offer: &Offer) -> Vec<Action> {
         });
     }
     actions
+}
+
+/// The removal muster offers for a leftover of an update: the file is
+/// deleted. Moved to the restore folder, an old copy would free no space.
+pub fn offered_for_leftover() -> Action {
+    let text = "delete this file; it cannot be put back".to_string();
+    Action { verb: Verb::Remove, how: How::Delete, command: Vec::new(), text: Some(text) }
 }
 
 /// Something that shows text to the user and asks for a yes or no.
@@ -101,13 +117,21 @@ pub struct Plan {
 
 impl Plan {
     /// True when the action asks the user nothing while it runs: npm, or a
-    /// move that muster does itself. The screen stays open for these.
+    /// move or a deletion that muster does itself. The screen stays open for
+    /// these.
     pub fn asks_nothing(&self) -> bool {
         match self.action.how {
-            How::MoveAside => true,
-            How::Run => self.item.install.kind == InstallKind::Npm,
+            How::MoveAside | How::Delete => true,
+            How::Run => self.item.install.kind == InstallKind::Npm || self.is_own(),
             How::Hint => false,
         }
+    }
+
+    /// True when the action is muster's own update: `muster self-update`.
+    pub fn is_own(&self) -> bool {
+        self.verb == Verb::Update
+            && self.item.catalog.as_deref() == Some(own::ID)
+            && self.action.command.get(1).is_some_and(|argument| argument == own::COMMAND)
     }
 }
 
@@ -175,11 +199,15 @@ fn why_not(item: &Item, verb: Verb) -> String {
         return format!("{name} is inside WSL. Run muster there to {verb} it.");
     }
     match (&item.owner, item.kind) {
+        (_, Kind::Leftover) if verb == "update" => {
+            format!("{name} is an old copy that an update left behind. There is nothing to update.")
+        }
+        (_, Kind::Leftover) => format!("muster offers no {verb} for {name}: it is a link, not a plain file."),
         (Owner::Manager { name: manager, .. }, _) => {
             format!("muster offers no {verb} for {name}: it is managed by {manager}.")
         }
         (_, Kind::Script) => format!("muster offers no {verb} for {name}: it is your own script."),
-        (_, Kind::Unknown | Kind::Leftover) => {
+        (_, Kind::Unknown) => {
             format!("muster offers no {verb} for {name}: muster does not act on files it has not identified.")
         }
         _ => format!("muster has no way to {verb} this install of {name}."),
@@ -286,6 +314,18 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
         return Ok(plan);
     }
 
+    let own = plan.is_own();
+    // A muster from before `self-update` would only answer with an error.
+    if let (true, Some(version)) = (own, item.installed.version.as_deref())
+        && !own::updates_itself(version)
+    {
+        plan.blocked = Some(format!(
+            "This muster is {version}, and {} is the first that can update itself. Run the install line again: {}",
+            own::FIRST,
+            own::INSTALL_PAGE
+        ));
+        return Ok(plan);
+    }
     let settings = settings_of(sys, catalog, dirs, item);
     let target_folder = match (item.install.kind, verb, plan.action.how) {
         (InstallKind::Npm, _, _) => {
@@ -330,8 +370,27 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
             }
             kind.parent(&item.paths.found).unwrap_or_default()
         }
+        (_, _, How::Delete) => {
+            plan.changes.push(format!(
+                "muster deletes this file ({}). It is not moved to the restore folder, so it cannot be put back.",
+                human_size(item.file.size)
+            ));
+            if let Owner::Manager { name: owner, .. } = &item.owner {
+                plan.changes.push(format!(
+                    "It is an old copy that an update of {owner} left behind. {owner} itself is not touched."
+                ));
+            }
+            kind.parent(&item.paths.found).unwrap_or_default()
+        }
         _ => {
-            plan.changes.push(format!("{name} updates itself. muster only starts it."));
+            plan.changes.push(if own {
+                format!(
+                    "muster downloads its newest release, checks it against SHA256SUMS and replaces {}.",
+                    item.paths.real
+                )
+            } else {
+                format!("{name} updates itself. muster only starts it.")
+            });
             kind.parent(&item.paths.real).unwrap_or_default()
         }
     };
@@ -343,12 +402,26 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
             "You cannot write to {target_folder}. muster does not ask for more rights. Run the command yourself with the rights it needs."
         ));
     }
-    let pids = running_from(sys, item);
+    // muster's own update works while muster runs: the muster that asks is
+    // one of the processes.
+    let pids = if own { Vec::new() } else { running_from(sys, item) };
     if !pids.is_empty() {
         let list: Vec<String> = pids.iter().map(u32::to_string).collect();
-        let windows =
-            if kind == SystemKind::Windows { " On Windows a running program cannot be replaced." } else { "" };
-        plan.warnings.push(format!("{name} is running (process {}).{windows} Close it first.", list.join(", ")));
+        let list = list.join(", ");
+        let process = if pids.len() == 1 { "process" } else { "processes" };
+        let windows = kind == SystemKind::Windows;
+        if plan.action.how == How::Delete {
+            // The old copy of a program that was updated while it ran.
+            let still = format!("A running program still uses this file ({process} {list}).");
+            if !windows {
+                plan.warnings.push(format!("{still} The disk space is freed when that program ends."));
+            } else if plan.blocked.is_none() {
+                plan.blocked = Some(format!("{still} Windows cannot delete it until that program is closed."));
+            }
+        } else {
+            let windows = if windows { " On Windows a running program cannot be replaced." } else { "" };
+            plan.warnings.push(format!("{name} is running ({process} {list}).{windows} Close it first."));
+        }
     }
     Ok(plan)
 }
@@ -365,7 +438,7 @@ pub fn describe(plan: &Plan) -> String {
             lines.push(format!("  Command:  {}", plan.action.short_command().unwrap_or_default()));
             lines.push(format!("  Program:  {}", plan.action.command.first().cloned().unwrap_or_default()));
         }
-        How::MoveAside => lines.push(format!("  File:     {}", item.paths.found)),
+        How::MoveAside | How::Delete => lines.push(format!("  File:     {}", item.paths.found)),
         How::Hint => {}
     }
     for (index, change) in plan.changes.iter().enumerate() {
@@ -447,6 +520,24 @@ pub fn carry_out(
             })?;
             lines.push(format!("Moved to {}. `muster restore {}` puts it back.", moved.file, moved.id));
         }
+        How::Delete => {
+            let path = &before.paths.found;
+            let refused = if before.kind != Kind::Leftover {
+                Some(format!("{path} is not a leftover of an update, so muster does not delete it."))
+            } else if !is_plain_file(sys.as_ref(), path) {
+                Some(format!("{path} is not a plain file, so muster does not delete it."))
+            } else {
+                sys.remove_file(path).err().map(|error| {
+                    let in_use = sys.kind() == SystemKind::Windows && error.kind() == io::ErrorKind::PermissionDenied;
+                    let hint = if in_use { " A running program may still use it." } else { "" };
+                    format!("{path} could not be deleted: {error}.{hint} Nothing was changed.")
+                })
+            };
+            if let Some(message) = refused {
+                log::append(sys.as_ref(), &dirs, &log::Entry::new(sys.now(), plan, None, None, Some(&message)));
+                return Err(message);
+            }
+        }
         How::Hint => return Err(plan.action.text.clone().unwrap_or_default()),
     }
 
@@ -484,10 +575,16 @@ pub fn carry_out(
                 lines.push(format!("{name} {outcome} {was} ({}).", after.status.word.as_str()));
             } else {
                 lines.push(format!("{name}: {was} to {now}. Now {}.", after.status.word.as_str()));
+                if plan.is_own() && output == Output::Kept {
+                    lines.push(format!("This window is still muster {was}. Close it and open muster again."));
+                }
             }
         }
         (None, Verb::Update) => lines.push(format!("{name} is no longer at {}.", before.paths.found)),
         (Some(_), Verb::Remove) => lines.push(format!("{name} is still at {}.", before.paths.found)),
+        (None, Verb::Remove) if plan.action.how == How::Delete => {
+            lines.push(format!("{name} was deleted. {} freed.", human_size(before.file.size)));
+        }
         (None, Verb::Remove) => {
             lines.push(format!("{name} is no longer at {}.", before.paths.found));
             let settings = settings_of(sys.as_ref(), &catalog, &dirs, &before);
@@ -520,6 +617,7 @@ pub fn act(
     prompter.say("");
     let question = match plan.action.how {
         How::MoveAside => "Move it?",
+        How::Delete => "Delete it?",
         _ => "Run this command?",
     };
     if !prompter.confirm(question) {

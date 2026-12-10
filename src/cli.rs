@@ -2,10 +2,11 @@
 
 use std::io::{self, IsTerminal, Write};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
-use crate::actions::{self, Prompter, restore};
+use crate::actions::{self, Prompter, own, restore};
 use crate::catalog::Catalog;
 use crate::checks::{self, Options};
 use crate::model::{Kind, Verb};
@@ -65,6 +66,8 @@ pub enum Command {
         /// The entry to put back, as shown by `muster restore`.
         entry: Option<String>,
     },
+    /// Update muster itself to the newest release.
+    SelfUpdate,
     /// Show where the catalog files are and check them.
     Catalog,
 }
@@ -141,12 +144,78 @@ pub fn run(
         Some(Command::Restore { entry }) => {
             restore_command(sys.as_ref(), &dirs, entry.as_deref(), prompter).map(|()| 0)
         }
+        Some(Command::SelfUpdate) => self_update(sys.as_ref(), out).map(|()| 0),
         Some(Command::Catalog) => {
             let (text, passed) = catalog_report(&catalog, &dirs);
             written(out.write_all(text.as_bytes()))?;
             Ok(if passed { 0 } else { 1 })
         }
     }
+}
+
+/// Shows `muster self-update` at work: its lines on the output, and the
+/// download as a bar on the terminal when a person is watching.
+struct Progress<'a> {
+    out: &'a mut dyn Write,
+    /// The error stream is a terminal.
+    live: bool,
+    /// How wide the bar on the terminal is. 0 when there is none.
+    width: usize,
+    drawn: Option<Instant>,
+}
+
+impl Progress<'_> {
+    /// Takes the bar off the terminal.
+    fn clear(&mut self) {
+        if self.width > 0 {
+            eprint!("\r{:width$}\r", "", width = self.width);
+            let _ = io::stderr().flush();
+            self.width = 0;
+        }
+    }
+}
+
+impl own::Watcher for Progress<'_> {
+    fn say(&mut self, text: &str) {
+        self.clear();
+        let _ = writeln!(self.out, "{text}");
+        let _ = self.out.flush();
+    }
+
+    fn fetched(&mut self, done: u64, total: Option<u64>) {
+        if !self.live {
+            return;
+        }
+        let last = total == Some(done);
+        if !last && self.drawn.is_some_and(|at| at.elapsed() < Duration::from_millis(80)) {
+            return;
+        }
+        self.drawn = Some(Instant::now());
+        let line = format!("  {}", own::progress_line(done, total));
+        let width = line.chars().count();
+        eprint!("\r{line}{:pad$}", "", pad = self.width.saturating_sub(width));
+        let _ = io::stderr().flush();
+        self.width = self.width.max(width);
+    }
+}
+
+/// `muster self-update`: replaces the file this muster runs from with the
+/// newest release.
+fn self_update(sys: &dyn System, out: &mut dyn Write) -> Result<(), String> {
+    if !cfg!(target_arch = "x86_64") {
+        return Err(format!(
+            "muster publishes release files for x86-64 only, and this one was built for {}. Build the new version from source.",
+            std::env::consts::ARCH
+        ));
+    }
+    let exe = std::env::current_exe().map_err(|error| format!("muster could not find its own file: {error}"))?;
+    let exe = exe.to_string_lossy().into_owned();
+    let mut progress = Progress { out, live: io::stderr().is_terminal(), width: 0, drawn: None };
+    let done = own::update(sys, &exe, env!("CARGO_PKG_VERSION"), &mut progress);
+    progress.clear();
+    let text = own::report(&done?, &exe);
+    let _ = writeln!(progress.out, "{text}");
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

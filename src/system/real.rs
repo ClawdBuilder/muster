@@ -17,6 +17,8 @@ use crate::platform::SystemKind;
 
 /// The most text muster keeps from one web answer.
 const WEB_BODY_CAP: u64 = 256 * 1024;
+/// The largest file muster downloads.
+const DOWNLOAD_CAP: u64 = 256 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct RealSystem {
@@ -235,6 +237,68 @@ impl System for RealSystem {
 
     fn remove_empty_folder(&self, path: &str) -> io::Result<()> {
         fs::remove_dir(path)
+    }
+
+    fn download(
+        &self,
+        url: &str,
+        path: &str,
+        time_limit: Duration,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<u64, WebError> {
+        // The connect limit moves on to the host's next address when one
+        // does not answer, well before the limit for the whole download.
+        let result = self
+            .agent()
+            .get(url)
+            .config()
+            .timeout_global(Some(time_limit))
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .max_redirects(5)
+            .build()
+            .call();
+        let mut response = result.map_err(web_error)?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(WebError::Other(format!("the server answered with status {status}")));
+        }
+        let total = response.body().content_length();
+        let mut reader = response.body_mut().with_config().limit(DOWNLOAD_CAP).reader();
+        let unwritten = |error: io::Error| WebError::Other(format!("{path} could not be written: {error}"));
+        let mut file = fs::File::create(path).map_err(unwritten)?;
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut done = 0u64;
+        progress(done, total);
+        loop {
+            let count = match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => return Err(WebError::TimedOut),
+                Err(error) => return Err(WebError::Other(format!("the download stopped: {error}"))),
+            };
+            file.write_all(&buffer[..count]).map_err(unwritten)?;
+            done += count as u64;
+            progress(done, total);
+        }
+        file.flush().map_err(unwritten)?;
+        match total {
+            Some(total) if total != done => {
+                Err(WebError::Other(format!("the download ended after {done} of {total} bytes")))
+            }
+            _ => Ok(done),
+        }
+    }
+
+    fn make_executable(&self, path: &str) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        }
+        #[cfg(not(unix))]
+        let _ = path;
+        Ok(())
     }
 
     fn can_write(&self, folder: &str) -> bool {

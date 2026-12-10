@@ -13,7 +13,7 @@ use super::identify::{Identified, Identity, identify, signs_wanted};
 use super::path_scan::{Found, Scan, Zone};
 use super::version::{RUN_LIMIT, VersionJob};
 use super::{LatestJob, Probe};
-use crate::actions::{Offer, offered};
+use crate::actions::{Offer, offered, offered_for_leftover};
 use crate::catalog::{Catalog, DEFAULT_VERSION_PATTERN, Entry, EntryKind, Source, SpecKind};
 use crate::model::{
     Evidence, FileFacts, Install, InstallKind, Installed, Item, Kind, Latest, Owner, Paths, Status, StatusWord,
@@ -181,7 +181,7 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
                 is_link: false,
                 shadowed_by: None,
             };
-            items.push(leftover_item(&system, &found, companion.entry));
+            items.push(leftover_item(&system, dirs, &found, companion.entry));
         }
     }
 
@@ -297,12 +297,16 @@ fn identified_item(
     (item, job)
 }
 
-fn leftover_item(system: &SystemRef, found: &Found, entry: &Entry) -> Item {
+fn leftover_item(system: &SystemRef, dirs: &Dirs, found: &Found, entry: &Entry) -> Item {
     let name = system.kind.file_name(&found.path);
     let mut item = new_item(system, Kind::Leftover, &name, &name, found);
     item.owner = Owner::Manager { id: entry.id.clone(), name: entry.name.clone() };
     item.status = no_version(format!("left behind by an update of {}", entry.name));
     item.evidence.push(Evidence::new("owner", entry.name.clone(), "its name fits a leftover pattern of that item"));
+    // Only a plain file in the user's own folders is offered for deletion.
+    if dirs.in_home(&found.path) && !found.is_link && found.info.kind == FileKind::File {
+        item.actions.push(offered_for_leftover());
+    }
     item
 }
 
@@ -356,7 +360,7 @@ fn other_item(
         item.owner = Owner::User;
         item.status = no_version("your own script");
     } else if let Some(companion) = leftover {
-        item = leftover_item(system, found, companion.entry);
+        item = leftover_item(system, dirs, found, companion.entry);
     } else {
         item = new_item(system, Kind::Unknown, &found.name, &found.name, found);
         item.status = no_version("muster does not know this program and has not run it");

@@ -11,6 +11,7 @@ id = "gh"
 name = "GitHub CLI"
 commands = ["gh"]
 homepage = "https://github.com/cli/cli/releases"
+winget = "GitHub.cli"
 
   [[program.install]]
   kind = "file"
@@ -158,6 +159,7 @@ id = "pandoc"
 name = "pandoc"
 commands = ["pandoc"]
 homepage = "https://github.com/jgm/pandoc/releases"
+winget = "JohnMacFarlane.Pandoc"
 
   [[program.install]]
   kind = "file"
@@ -170,7 +172,8 @@ homepage = "https://github.com/jgm/pandoc/releases"
   repo = "jgm/pandoc"
 
 # muster itself, so it does not list its own file as unknown. Its latest
-# version is the newest release of its own repository.
+# version is the newest release of its own repository, and it updates itself
+# from there.
 [[program]]
 id = "muster"
 name = "muster"
@@ -182,6 +185,7 @@ homepage = "https://github.com/ClawdBuilder/muster/releases"
   contains = "muster-json-begin"
   version_args = ["--version"]
   version_pattern = '^muster (\S+)'
+  update = ["self-update"]
 
   [program.latest]
   source = "github"

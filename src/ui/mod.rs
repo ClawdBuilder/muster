@@ -556,10 +556,19 @@ impl Session {
                 format!("Moving {} to muster's restore folder", plan.item.paths.found),
                 "muster then reads the row again.".to_string(),
             ),
+            (How::Delete, _) => (
+                format!("Remove {name}"),
+                format!("Deleting {}", plan.item.paths.found),
+                "muster then reads the row again.".to_string(),
+            ),
             (_, verb) => (
                 format!("{} {name}", if verb == Verb::Update { "Update" } else { "Remove" }),
                 plan.action.short_command().unwrap_or_default(),
-                "npm prints nothing until it ends. A large package can take a few minutes.".to_string(),
+                if plan.is_own() {
+                    "muster checks the new file before it replaces the old one.".to_string()
+                } else {
+                    "npm prints nothing until it ends. A large package can take a few minutes.".to_string()
+                },
             ),
         };
         screen.overlay = Overlay::Running { title, what, note, elapsed: Duration::ZERO };

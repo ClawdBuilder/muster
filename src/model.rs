@@ -340,6 +340,9 @@ pub enum How {
     Run,
     /// muster moves the file to its restore folder after the user confirms.
     MoveAside,
+    /// muster deletes the file after the user confirms. Only for a leftover
+    /// of an update.
+    Delete,
     /// muster only shows `text`; the user acts.
     Hint,
 }

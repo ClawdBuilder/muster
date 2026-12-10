@@ -18,8 +18,8 @@ The licence is MIT; see `LICENSE`.
 
 *   Lists every program in your own PATH folders in one of these groups: agents, programs, your scripts, leftovers of updates, unknown programs, and programs that something else manages.
 *   Shows the installed version, the latest version and a status for each agent and program it identifies.
-*   Updates an item through the item's own command or through npm, after showing the exact command and getting a "yes". An npm command runs inside the screen, which shows a moving bar and the time so far.
-*   Removes an npm package through npm. Moves a hand-copied program to a restore folder instead of deleting it.
+*   Updates an item through the item's own command or through npm, after showing the exact command and getting a "yes". An npm command and muster's own update run inside the screen, which shows a moving bar and the time so far.
+*   Removes an npm package through npm. Moves a hand-copied program to a restore folder instead of deleting it. Deletes a leftover of an update (an old copy that the updater left beside the program) after a "yes".
 *   On Windows, adds the rows of the WSL system with `--wsl`.
 *   Prints the same facts as JSON.
 
@@ -43,7 +43,7 @@ Each script downloads the newest release, checks the file against `SHA256SUMS` a
 
 There is no setup window. muster is one file and has nothing else to set up.
 
-*   **Update:** run the same line again. muster lists itself under Programs and shows when a newer release exists.
+*   **Update:** run `muster self-update`, or press `u` on muster's own row in the screen. muster downloads its newest release, checks the file against `SHA256SUMS`, makes sure it runs and then replaces its own file. muster lists itself under Programs and shows when a newer release exists. A muster older than 0.1.3 has no `self-update`: run the install line again.
 *   **Remove:** delete the file. The folders muster writes to are listed under "Where muster keeps its files".
 *   **By hand:** download `muster-windows-x86_64.exe` or `muster-linux-x86_64` from the [releases](https://github.com/ClawdBuilder/muster/releases), check it against `SHA256SUMS`, name it `muster.exe` or `muster` and copy it to a folder on your PATH. The Windows file is not signed, so Windows may warn before running a copy that a browser downloaded.
 *   **Settings:** `MUSTER_INSTALL_DIR` names another folder, `MUSTER_VERSION` names a release tag such as `v0.1.1`, and `MUSTER_NO_MODIFY_PATH=1` (Windows) leaves PATH alone.
@@ -76,6 +76,7 @@ On Windows the build needs a C compiler for one dependency: either the Visual St
 | `muster update <id>` | Shows the command, asks, runs it, reads the item again. |
 | `muster remove <id>` | The same for removal. |
 | `muster restore` | Lists what was moved aside. `muster restore <entry>` puts one back. |
+| `muster self-update` | Updates muster itself to the newest release. |
 | `muster catalog` | Shows where the catalog files are and checks them. |
 
 `<id>` is a row's id from `muster list --json`, its path, or its catalog id or name when that names one row (`muster update codex`).

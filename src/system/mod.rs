@@ -110,6 +110,18 @@ pub trait System: Send + Sync {
     fn append(&self, path: &str, content: &[u8]) -> io::Result<()>;
     fn remove_file(&self, path: &str) -> io::Result<()>;
     fn remove_empty_folder(&self, path: &str) -> io::Result<()>;
+    /// Fetches a web address into a file, following redirects. `progress` is
+    /// told the bytes written so far, and the size of the file when the
+    /// server gives it. Returns the size of the file.
+    fn download(
+        &self,
+        url: &str,
+        path: &str,
+        time_limit: Duration,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<u64, WebError>;
+    /// Lets a file be run. Nothing to do on Windows, where the name decides.
+    fn make_executable(&self, path: &str) -> io::Result<()>;
     /// Whether the user can create files in this folder.
     fn can_write(&self, folder: &str) -> bool;
 }

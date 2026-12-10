@@ -115,6 +115,7 @@ group the row is listed under.
 | `name` | yes | The name shown in the list. |
 | `commands` | yes | The command names, as plain names without a path or an extension. Two entries may share a name (two programs are called `fly`); the sign tells them apart. |
 | `homepage` | no | An https address, shown when muster has no update command. |
+| `winget` | no | The program's id in winget, such as `GitHub.cli`. When the program is installed for all users on Windows, updating it needs administrator rights. muster then shows the winget command for you to run; it does not run it. |
 | `settings` | no | Folders with the program's settings. muster never touches them. It names them when the program is removed. |
 | `install` | yes | One or more ways the program can be installed. See below. |
 | `latest` | yes | Where the latest version is published. See below. |

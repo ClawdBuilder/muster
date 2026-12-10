@@ -71,7 +71,8 @@ Three facts make a simple list wrong:
 *   **Remove under the same rule.** Where the item's manager has a remove
     command, muster shows it and runs it after confirmation. A hand-copied
     program that the catalog identifies is moved to a muster folder from which
-    it can be restored. It is not deleted.
+    it can be restored. It is not deleted. A leftover of an update is the one
+    exception: it is deleted, after the same confirmation (added 2026-12-10).
 *   **Two systems.** One executable for Windows (PowerShell) and one for Linux
     (bash), with nothing else to install. From Windows, an option adds the WSL
     rows, read through a login shell.
@@ -128,7 +129,8 @@ Three facts make a simple list wrong:
     newest release, checks it against `SHA256SUMS` and puts it in
     `~/.local/bin`. Running the script again updates. muster lists itself and
     reads its latest version from its own releases. There is no setup window:
-    muster is one file.
+    muster is one file. Added 2026-12-10: `muster self-update` does the
+    update from inside muster, and muster's own row offers it.
 
 ## Critical User Journeys (CUJs)
 
@@ -358,17 +360,28 @@ The catalog names one source per item:
     <package>@<tag>`). For npm, muster first checks that the `npm` on PATH owns
     the folder the item is in. If it does not, muster shows the command and does
     not run it.
+*   **muster's own update.** muster's row has the command `muster
+    self-update`. It reads the tag of the newest release, downloads that
+    release's file for this system, checks it against the release's
+    `SHA256SUMS`, and runs the new file once to see that it answers as
+    muster. Only then does it replace its own file. On Linux that is one
+    rename. On Windows a running program cannot be replaced, so the old file
+    is first renamed to `muster.exe.old`; the next start of muster removes
+    it. A failure before the swap removes the downloaded file and changes
+    nothing. A muster older than 0.1.3 has no such command; for its row
+    muster names the install page instead.
 *   **Before running.** The confirmation shows the full command, the full path
     of the program that will run, and what it will change. If a process is
     running from the item's file, muster says so first: on Windows a running
     program cannot be replaced.
-*   **Running.** npm and a move by muster ask the user nothing. For these the
-    screen stays open and shows the command, a bar that moves and a clock.
-    muster keeps npm's output and shows its last lines when npm fails. No key
-    ends muster while the action runs, and a command that has not ended
-    after 30 minutes is stopped. An item's own update command may ask a
-    question, so for it muster leaves its screen and runs the command
-    attached to the terminal, then returns. Either way muster reads the item
+*   **Running.** npm, muster's own update and a move by muster ask the user
+    nothing. For these the screen stays open and shows the command, a bar
+    that moves and a clock. muster keeps the command's output and shows its
+    last lines when the command fails. No key ends muster while the action
+    runs, and a command that has not ended after 30 minutes is stopped.
+    Another item's own update command may ask a question, so for it muster
+    leaves its screen and runs the command attached to the terminal, then
+    returns. Either way muster reads the item
     again afterwards. The new state comes from that reading, not from the
     exit code alone. `muster update` and `muster remove` on the command line
     always run attached.
@@ -376,10 +389,22 @@ The catalog names one source per item:
     uninstall -g`). An identified hand-copied program is moved to muster's
     restore folder with a note of where it came from. Settings folders are left
     in place and named in the result.
+*   **Removing a leftover.** A leftover of an update is deleted, not moved:
+    in the restore folder an old copy would free no space. muster offers
+    this only for a plain file in the user's home folder that lies beside an
+    identified item and whose name fits a leftover pattern of that item. The
+    question says that the file cannot be put back. The item itself is not
+    touched. On Windows a leftover that a running program still uses cannot
+    be deleted: muster names the process and stops. On Linux it is deleted
+    with a warning, and the space is freed when that program ends.
 *   **Restore.** `muster restore` lists what was moved and puts one back.
 *   **Log.** Every action is added to a log file: time, command, exit code.
 *   **No extra rights.** If the user cannot write to the folder, muster shows
-    the command and stops.
+    the command and stops. A program that is installed for all users on
+    Windows and has no update command of its own gets the winget command,
+    when its catalog entry names its winget id (GitHub CLI: `winget upgrade
+    --id GitHub.cli --exact`). muster shows that command and does not run
+    it: winget would bring up the Windows administrator prompt.
 *   **No action** is offered for rows that are not identified, are managed by
     something else, or are `broken`.
 
@@ -612,6 +637,8 @@ answers.
 *   **Cons**: A wrong identification cannot be undone.
 *   **Reason for Rejection**: Moving the file aside costs little and makes the
     worst case recoverable.
+*   **Changed on 2026-12-10 for leftovers only**: a leftover of an update is
+    deleted; see "Actions". An identified program is still moved aside.
 
 --------------------------------------------------------------------------------
 
@@ -1079,7 +1106,7 @@ Each step ends with something that can be run and checked.
     *   One real update (codex through npm) and one move aside with restore.
     *   `muster list` with the network off shows "not checked" on every row.
 
-## What was built (2026-12-03, screen reworked 2026-12-05, install scripts 2026-12-08, running panel 2026-12-09)
+## What was built (2026-12-03, screen reworked 2026-12-05, install scripts 2026-12-08, running panel 2026-12-09, self-update and leftovers 2026-12-10)
 
 Build-order steps 1 to 7 are done. For step 7 the source is on GitHub under
 the MIT licence. The release workflow builds both programs for a version tag
@@ -1089,7 +1116,7 @@ owner publishes the draft.
 ### Checked
 
 *   `cargo test`, `cargo fmt --check` and `cargo clippy --all-targets -- -D
-    warnings` pass on Windows and in WSL. The same 133 tests run on both.
+    warnings` pass on Windows and in WSL. The same 154 tests run on both.
 *   The same checks pass on GitHub's Linux and Windows machines. The Windows
     one uses the standard `msvc` toolchain, which could not be installed
     locally.
@@ -1136,6 +1163,30 @@ owner publishes the draft.
     a real npm update of a small public package in a throwaway folder: the
     bar moved, the clock ran, `q` and ctrl+c did nothing, and the result
     and the log entry were right.
+*   muster's own update was run for real on both systems, in throwaway
+    folders. A build numbered 0.1.0 was opened in a pseudo-terminal. Its row
+    read "update available"; `u` and `y` showed the running panel; the row
+    then read "current" with 0.1.2, the newest release on GitHub at the
+    time. The new file had the published SHA-256 and the action was in the
+    log. `muster self-update` was also run on the command line against a web
+    server on the same machine. A wrong checksum, missing files, a server
+    that does not answer and (in WSL) a folder that cannot be written each
+    changed nothing and ended with exit code 1. With a slow server the bar,
+    the percentage and the size were seen in a pseudo-terminal. On Windows
+    the old file stayed as `muster.exe.old`, and the next start of muster
+    removed it. The check for a muster older than 0.1.3 was added after
+    those runs. The final build was then driven through the screen once
+    more on both systems, with a test catalog entry and the web server on
+    the same machine.
+*   `muster update gh` on Windows, for a GitHub CLI that is installed for
+    all users, shows the winget command and runs nothing.
+*   Removing a leftover, in a throwaway folder on each system with a test
+    catalog entry. In the screen, `x` and then `y` deleted a 5 MB leftover
+    and its row left the list. The command line did the same after a `y`.
+    On Windows a leftover that a running program used was refused with the
+    process number, and was deleted once that program had ended. In WSL a
+    leftover in use was deleted with the warning, and its program kept
+    running. Each deletion is in the log.
 
 ### Measured on the owner's systems (release builds)
 
@@ -1159,8 +1210,8 @@ program. The screen does not wait: each row fills in when its answer comes.
     cargo-zigbuild zigbuild --release --target x86_64-unknown-linux-musl`.
     The result is one statically linked file of 3.0 MB. All 129 tests also
     pass on that target. The release workflow uses `musl-tools`.
-*   **Libraries added.** `regex-lite` for version patterns and `unicode-width`
-    for column widths.
+*   **Libraries added.** `regex-lite` for version patterns, `unicode-width`
+    for column widths and `sha2` for the checksum of a downloaded release.
 *   **`rustfmt.toml`.** Lines up to 120 characters.
 *   **`.gitattributes`** keeps the files under `tests/fixtures/` byte for
     byte. Git had changed the line endings of the Windows fixture scripts,
@@ -1183,6 +1234,20 @@ program. The screen does not wait: each row fills in when its answer comes.
     from `NO_COLOR`, `COLORTERM`, `TERM` and `WT_SESSION`.
 *   **muster is in its own catalog**, so it lists itself as a program and not
     as an unknown file.
+*   **muster updates itself.** The plan left muster's own update to the
+    install scripts. `muster self-update` now does it and muster's own row
+    offers it; see "Actions". The `System` boundary gained two calls for it:
+    one downloads a file and reports the bytes as they arrive, and one makes
+    a file runnable.
+*   **One file is removed at start, on Windows only.** Each start of muster
+    tries to delete `muster.exe.old` beside its own file. That is the file
+    its own update, or the install script, leaves when the old muster was
+    still running. muster deletes nothing else without being asked.
+*   **Leftovers can be removed.** The plan listed leftovers and offered
+    nothing for them. The owner asked to remove them, so their rows now
+    offer a deletion; see "Removing a leftover" under "Actions".
+*   **The winget command is shown, not run.** See "No extra rights" under
+    "Actions". The catalog field `winget` holds the id.
 *   **npm hides part of a path.** npm prints `***` in place of a path part
     that looks like a secret. The check that npm's global folder is the one
     the item is in treats `***` as "any text".
@@ -1213,6 +1278,13 @@ program. The screen does not wait: each row fills in when its answer comes.
     copy that a browser downloaded. The install script's download carries no
     such mark.
 *   A winget package.
+*   Running winget from muster for a program that is installed for all
+    users. winget brings up the Windows administrator prompt, and asking for
+    administrator rights is a non-goal, so muster only shows the command.
+*   An update for a hand-copied program that has no update command of its
+    own, such as a GitHub CLI or Helm file in a home folder. muster would
+    have to download and unpack the publisher's release, as it now does for
+    itself.
 
 --------------------------------------------------------------------------------
 

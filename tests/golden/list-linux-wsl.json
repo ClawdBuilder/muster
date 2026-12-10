@@ -1539,7 +1539,14 @@
           "source": "its name fits a leftover pattern of that item"
         }
       ],
-      "actions": []
+      "actions": [
+        {
+          "verb": "remove",
+          "how": "delete",
+          "command": [],
+          "text": "delete this file; it cannot be put back"
+        }
+      ]
     },
     {
       "id": "linux:unknown:helm:/home/sam/.local/bin/helm",

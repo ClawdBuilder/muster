@@ -4,8 +4,8 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{Scripted, catalog, fixture, gather, row, row_at};
-use muster::actions::{self, Output, find_item, plan, restore};
+use common::{MUSTER, Scripted, catalog, fixture, gather, row, row_at, windows_with_muster};
+use muster::actions::{self, Output, find_item, own, plan, restore};
 use muster::checks::Options;
 use muster::model::{How, Report, StatusWord, Verb};
 use muster::platform::Dirs;
@@ -70,6 +70,89 @@ fn each_install_kind_gets_its_command() {
         Some(vec![r"C:\Users\sam\.pi\agent\bin\pi.cmd".to_string(), "update".to_string(), "--self".to_string()])
     );
     assert!(pi.action(Verb::Remove).is_none());
+}
+
+#[test]
+fn muster_updates_itself_with_its_own_command() {
+    let mut sys = windows_with_muster();
+    // The muster that asks runs from the file. That is no reason to warn.
+    sys.add_process(900, MUSTER, vec![MUSTER.to_string()]);
+    let (sys, report) = gather(sys);
+    let item = row(&report, "muster");
+    assert_eq!(item.status.word, StatusWord::UpdateAvailable);
+    let update = item.action(Verb::Update).expect("muster can update itself");
+    assert_eq!(update.how, How::Run);
+    assert_eq!(update.command, [MUSTER, "self-update"]);
+
+    let catalog = catalog();
+    let plan = plan(sys.as_ref(), &catalog, &Dirs::read(sys.as_ref()), item, Verb::Update).expect("a plan");
+    assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    assert!(plan.is_own() && plan.asks_nothing(), "the screen stays open for it");
+    let text = actions::describe(&plan);
+    assert!(text.contains("Command:  muster self-update"), "{text}");
+    assert!(text.contains(&format!("checks it against SHA256SUMS and replaces {MUSTER}.")), "{text}");
+
+    // Inside the screen the result says that the open window is the old one.
+    let outcome = actions::carry_out(sys.clone(), catalog.clone(), &plan, Options::default(), Output::Kept)
+        .expect("the update runs");
+    assert!(outcome.message.contains("muster: 0.1.3 to 0.2.0. Now current."), "{}", outcome.message);
+    assert!(
+        outcome.message.contains("This window is still muster 0.1.3. Close it and open muster again."),
+        "{}",
+        outcome.message
+    );
+    assert!(sys.ran().contains(&format!("{MUSTER} self-update")));
+    sys.assert_clean();
+
+    // On the command line there is no window to close.
+    let (sys, _) = gather(windows_with_muster());
+    let mut prompter = Scripted::new(true);
+    actions::act(sys.clone(), catalog, "muster", Verb::Update, Options::default(), &mut prompter)
+        .expect("the update runs");
+    let text = prompter.text();
+    assert!(text.contains("muster: 0.1.3 to 0.2.0. Now current."), "{text}");
+    assert!(!text.contains("This window"), "{text}");
+}
+
+#[test]
+fn a_muster_from_before_self_update_is_sent_to_the_install_line() {
+    let mut sys = windows_with_muster();
+    sys.add_simple_run(MUSTER, &["--version"], "muster 0.1.2\n");
+    let (sys, report) = gather(sys);
+    let item = row(&report, "muster");
+    assert_eq!(item.installed.version.as_deref(), Some("0.1.2"));
+    let plan = plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), item, Verb::Update).expect("a plan");
+    let blocked = plan.blocked.expect("the command would only fail, so it is not offered to run");
+    assert_eq!(
+        blocked,
+        "This muster is 0.1.2, and 0.1.3 is the first that can update itself. Run the install line again: \
+         https://github.com/ClawdBuilder/muster#install"
+    );
+    assert!(!sys.ran().iter().any(|line| line.ends_with("self-update")));
+    assert!(own::updates_itself("0.1.3") && own::updates_itself("1.0.0") && own::updates_itself("nightly"));
+    assert!(!own::updates_itself("0.1.2") && !own::updates_itself("0.1.3-rc.1"));
+}
+
+#[test]
+fn a_system_wide_install_gets_the_winget_command_to_run_by_hand() {
+    let (sys, report) = windows();
+    let gh = row(&report, "GitHub CLI");
+    assert!(gh.paths.found.starts_with(r"C:\Program Files"), "{}", gh.paths.found);
+    let hint = gh.action(Verb::Update).expect("a hint");
+    assert_eq!(hint.how, How::Hint);
+    assert!(hint.command.is_empty(), "muster does not run it");
+    assert_eq!(
+        hint.text.as_deref(),
+        Some(
+            "It is installed for all users. Updating it needs administrator rights, which muster does not ask \
+             for. Run this yourself: winget upgrade --id GitHub.cli --exact"
+        )
+    );
+    // The plan shows the hint and stops there.
+    let plan = plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), gh, Verb::Update).expect("a plan");
+    assert_eq!(plan.blocked, hint.text);
+    assert!(gh.action(Verb::Remove).is_none());
 }
 
 #[test]
@@ -445,6 +528,138 @@ fn a_hand_copied_program_is_moved_aside_and_can_be_put_back() {
     let (_, after) = gather_again(&sys);
     assert_eq!(row(&after, "Helm").installed.version.as_deref(), Some("3.14.0"));
     assert_eq!(log_lines(&sys, LOG)[0]["verb"], "remove");
+}
+
+const OLD_CLAUDE: &str = r"C:\Users\sam\.local\bin\claude.exe.old.1796263646097.11992";
+
+#[test]
+fn a_leftover_of_an_update_is_deleted_after_a_yes() {
+    use muster::output::table::human_size;
+    use muster::system::exists;
+    let (sys, report) = windows();
+    let dirs = Dirs::read(sys.as_ref());
+    let leftover = row_at(&report, OLD_CLAUDE);
+    let size = human_size(leftover.file.size);
+    let offered = leftover.action(Verb::Remove).expect("a removal is offered");
+    assert_eq!((offered.how, offered.text.as_deref()), (How::Delete, Some("delete this file; it cannot be put back")));
+    // There is nothing to update in an old copy.
+    let why = plan(sys.as_ref(), &catalog(), &dirs, leftover, Verb::Update).expect_err("no update");
+    assert_eq!(
+        why,
+        "claude.exe.old.1796263646097.11992 is an old copy that an update left behind. There is nothing to update."
+    );
+
+    // A no leaves the file where it is.
+    let mut no = Scripted::new(false);
+    actions::act(sys.clone(), catalog(), OLD_CLAUDE, Verb::Remove, Options::default(), &mut no).expect("it asks");
+    assert_eq!(no.asked, ["Delete it?"]);
+    assert!(no.text().contains("Nothing was changed."), "{}", no.text());
+    assert!(exists(sys.as_ref(), OLD_CLAUDE));
+
+    let mut yes = Scripted::new(true);
+    actions::act(sys.clone(), catalog(), OLD_CLAUDE, Verb::Remove, Options::default(), &mut yes).expect("it deletes");
+    let text = yes.text();
+    assert!(text.contains(&format!("  File:     {OLD_CLAUDE}")), "{text}");
+    assert!(
+        text.contains(&format!(
+            "muster deletes this file ({size}). It is not moved to the restore folder, so it cannot be put back."
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "It is an old copy that an update of Claude Code left behind. Claude Code itself is not touched."
+        ),
+        "{text}"
+    );
+    assert!(text.contains(&format!("claude.exe.old.1796263646097.11992 was deleted. {size} freed.")), "{text}");
+
+    assert!(!exists(sys.as_ref(), OLD_CLAUDE), "the old copy is gone");
+    assert!(exists(sys.as_ref(), r"C:\Users\sam\.local\bin\claude.exe"), "Claude Code itself is not touched");
+    assert!(restore::list(sys.as_ref(), &dirs).is_empty(), "nothing went to the restore folder");
+    let (_, after) = gather_again(&sys);
+    assert!(!after.items.iter().any(|item| item.paths.found == OLD_CLAUDE));
+    assert_eq!(row(&after, "Claude Code").installed.version.as_deref(), Some("2.1.331"));
+    let log = log_lines(&sys, LOG);
+    assert_eq!(log.len(), 1);
+    assert_eq!((&log[0]["verb"], &log[0]["after"]), (&serde_json::json!("remove"), &serde_json::Value::Null));
+}
+
+#[test]
+fn a_leftover_that_a_running_program_still_uses_waits_on_windows_only() {
+    use muster::output::table::human_size;
+    use muster::system::exists;
+    let mut sys = fixture("windows");
+    sys.add_process(5151, OLD_CLAUDE, vec![OLD_CLAUDE.to_string()]);
+    let (sys, report) = gather(sys);
+    let dirs = Dirs::read(sys.as_ref());
+    let waits = plan(sys.as_ref(), &catalog(), &dirs, row_at(&report, OLD_CLAUDE), Verb::Remove).expect("a plan");
+    assert_eq!(
+        waits.blocked.as_deref(),
+        Some(
+            "A running program still uses this file (process 5151). Windows cannot delete it until that program is closed."
+        )
+    );
+    let refused =
+        actions::carry_out(sys.clone(), catalog(), &waits, Options::default(), Output::Kept).expect_err("blocked");
+    assert!(refused.contains("still uses this file"), "{refused}");
+    assert!(exists(sys.as_ref(), OLD_CLAUDE));
+
+    // Linux deletes it: the running program keeps its copy until it ends.
+    let old_agy = "/home/sam/.local/bin/agy.1796228513240919936.old";
+    let mut sys = fixture("linux-wsl");
+    sys.add_process(77, old_agy, vec![old_agy.to_string()]);
+    let (sys, report) = gather(sys);
+    let dirs = Dirs::read(sys.as_ref());
+    let goes = plan(sys.as_ref(), &catalog(), &dirs, row_at(&report, old_agy), Verb::Remove).expect("a plan");
+    assert_eq!(goes.blocked, None);
+    assert_eq!(
+        goes.warnings,
+        ["A running program still uses this file (process 77). The disk space is freed when that program ends."]
+    );
+    let outcome =
+        actions::carry_out(sys.clone(), catalog(), &goes, Options::default(), Output::Kept).expect("it is deleted");
+    assert_eq!(outcome.message, format!("agy.1796228513240919936.old was deleted. {} freed.", human_size(281_662_176)));
+    assert!(!exists(sys.as_ref(), old_agy));
+    assert!(exists(sys.as_ref(), "/home/sam/.local/bin/agy"));
+}
+
+#[test]
+fn only_a_plain_leftover_file_is_ever_deleted() {
+    use muster::system::exists;
+    // A deletion planned for a row that is not a leftover is refused.
+    let (sys, report) = windows();
+    let helm = row(&report, "Helm");
+    let forged = actions::Plan {
+        verb: Verb::Remove,
+        item: helm.clone(),
+        action: actions::offered_for_leftover(),
+        changes: Vec::new(),
+        warnings: Vec::new(),
+        blocked: None,
+    };
+    let refused =
+        actions::carry_out(sys.clone(), catalog(), &forged, Options::default(), Output::Kept).expect_err("refused");
+    assert_eq!(refused, r"C:\Users\sam\tools\helm.exe is not a leftover of an update, so muster does not delete it.");
+    assert!(exists(sys.as_ref(), r"C:\Users\sam\tools\helm.exe"));
+
+    // A link whose name fits the pattern is listed, and muster offers nothing for it.
+    let link = "/home/sam/.local/bin/agy.5.old";
+    let mut sys = fixture("linux-wsl");
+    sys.add_file_with("/home/sam/keep/agy-kept", "\u{7f}ELF\u{0}\u{0}\u{0}", 4096, true);
+    sys.add_link(link, "/home/sam/keep/agy-kept");
+    let (sys, report) = gather(sys);
+    let item = row_at(&report, link);
+    assert_eq!(item.kind, muster::model::Kind::Leftover);
+    assert!(item.actions.is_empty(), "{:?}", item.actions);
+    let why = plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), item, Verb::Remove).expect_err("no action");
+    // The fixture is a WSL system: read on Windows, that is said first.
+    let expected = if cfg!(windows) {
+        "agy.5.old is inside WSL. Run muster there to remove it."
+    } else {
+        "muster offers no remove for agy.5.old: it is a link, not a plain file."
+    };
+    assert_eq!(why, expected);
 }
 
 #[test]

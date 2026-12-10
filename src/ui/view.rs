@@ -439,7 +439,7 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) {
 fn action_text(action: &Action) -> String {
     match action.how {
         How::Run => action.full_command().unwrap_or_default(),
-        How::MoveAside | How::Hint => action.text.clone().unwrap_or_default(),
+        How::MoveAside | How::Delete | How::Hint => action.text.clone().unwrap_or_default(),
     }
 }
 
@@ -1002,7 +1002,11 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
     match &screen.overlay {
         Overlay::None => {}
         Overlay::Confirm(plan) => {
-            let question = if plan.action.how == How::MoveAside { " Move it? " } else { " Run this command? " };
+            let question = match plan.action.how {
+                How::MoveAside => " Move it? ",
+                How::Delete => " Delete it? ",
+                _ => " Run this command? ",
+            };
             let foot = TextLine::from(vec![
                 Span::styled(question, theme.ask().add_modifier(Modifier::BOLD)),
                 Span::styled(" y", theme.strong()),

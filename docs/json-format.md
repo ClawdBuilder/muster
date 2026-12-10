@@ -60,9 +60,9 @@ Each item says which system it is on.
 | Field | Meaning |
 | --- | --- |
 | `verb` | `update` or `remove` |
-| `how` | `run`: a command. `move_aside`: muster moves the file to its restore folder. `hint`: muster has no command and shows a link. |
+| `how` | `run`: a command. `move_aside`: muster moves the file to its restore folder. `delete`: muster deletes the file; only for a leftover of an update. `hint`: muster runs nothing and shows a link, or a command for you to run. |
 | `command` | For `run`: the program and its arguments, one per element. Empty otherwise. |
-| `text` | For `move_aside` and `hint`: what will happen, in words. |
+| `text` | For `move_aside`, `delete` and `hint`: what will happen, in words. |
 
 Items read from WSL on Windows have no actions.
 

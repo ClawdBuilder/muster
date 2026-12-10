@@ -56,6 +56,10 @@ pub struct FakeRun {
     pub writes: Vec<FakeWrite>,
     #[serde(default)]
     pub removes: Vec<String>,
+    /// Answers that hold from this run on, in place of the recorded ones:
+    /// what an updater changes about later runs.
+    #[serde(default)]
+    pub then: Vec<FakeRun>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -144,6 +148,8 @@ struct State {
     ran: Vec<String>,
     fetched: Vec<String>,
     unanswered: Vec<String>,
+    /// Answers that earlier runs put in place of the recorded ones.
+    later: Vec<FakeRun>,
 }
 
 pub struct FakeSystem {
@@ -422,14 +428,16 @@ impl FakeSystem {
 
     fn find_run(&self, program: &str, args: &[String]) -> Result<FakeRun, io::Error> {
         let line = Self::command_line(program, args);
-        let found = self.runs.iter().find(|run| self.kind.same(&run.program, program) && run.args == args).cloned();
         let mut state = self.state();
+        let fits = |run: &&FakeRun| self.kind.same(&run.program, program) && run.args == args;
+        let found = state.later.iter().find(fits).or_else(|| self.runs.iter().find(fits)).cloned();
         state.ran.push(line.clone());
         match found {
             Some(run) => {
                 if let Some(message) = &run.fails {
                     return Err(io::Error::other(message.clone()));
                 }
+                state.later.splice(0..0, run.then.iter().cloned());
                 for write in &run.writes {
                     let path = self.kind.clean(&write.path);
                     let what = What::File {
@@ -627,6 +635,34 @@ impl System for FakeSystem {
             return Err(io::Error::other(format!("{path} is not empty")));
         }
         state.nodes.remove(&self.kind.key(path)).map(|_| ()).ok_or_else(|| not_found(path))
+    }
+
+    fn download(
+        &self,
+        url: &str,
+        path: &str,
+        time_limit: Duration,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<u64, WebError> {
+        let answer = self.web_get(url, time_limit, true)?;
+        if !(200..300).contains(&answer.status) {
+            return Err(WebError::Other(format!("the server answered with status {}", answer.status)));
+        }
+        let size = answer.body.len() as u64;
+        self.write(path, answer.body.as_bytes()).map_err(|error| WebError::Other(error.to_string()))?;
+        progress(size, Some(size));
+        Ok(size)
+    }
+
+    fn make_executable(&self, path: &str) -> io::Result<()> {
+        let mut state = self.state();
+        match state.nodes.get_mut(&self.kind.key(path)) {
+            Some(Node { what: What::File { executable, .. }, .. }) => {
+                *executable = true;
+                Ok(())
+            }
+            _ => Err(not_found(path)),
+        }
     }
 
     fn can_write(&self, folder: &str) -> bool {

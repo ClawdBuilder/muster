@@ -119,31 +119,41 @@ fn from_text(sys: &dyn System, spec: &LatestSpec, channel: Option<&str>) -> (Lat
     (latest, url)
 }
 
-fn from_github(sys: &dyn System, spec: &LatestSpec) -> (Latest, String) {
-    let repo = spec.repo.as_deref().unwrap_or_default();
-    let url = format!("https://github.com/{repo}/releases/latest");
+/// The page that leads to a repository's newest release.
+fn newest_release_page(repo: &str) -> String {
+    format!("https://github.com/{repo}/releases/latest")
+}
+
+/// The tag of a repository's newest release on GitHub. On a failure, the
+/// answer to show in place of a version.
+pub fn newest_tag(sys: &dyn System, repo: &str) -> Result<String, Latest> {
+    let url = newest_release_page(repo);
     // The page redirects to the newest release's tag. Reading the redirect
     // needs no API request, so there is no hourly limit.
-    let answer = match sys.web_get(&url, LIMIT, false) {
-        Ok(answer) => answer,
-        Err(error) => return (not_reached(&url, error), url),
-    };
+    let answer = sys.web_get(&url, LIMIT, false).map_err(|error| not_reached(&url, error))?;
     if let Some(latest) = refused(&url, &answer) {
-        return (latest, url);
+        return Err(latest);
     }
     let tag = answer.location.as_deref().and_then(|location| location.split("/releases/tag/").nth(1));
-    let latest = match tag {
-        None => Latest::cannot_tell(format!("{repo} has no published release")),
-        Some(tag) => {
-            let tag = tag.split(['?', '#']).next().unwrap_or(tag);
-            let version = spec.tag_prefix.as_deref().and_then(|prefix| tag.strip_prefix(prefix)).unwrap_or(tag);
-            let version = tidy_version(version);
-            if looks_like_version(version) {
-                Latest::read(version)
-            } else {
-                Latest::cannot_tell(format!("the newest release of {repo} is tagged {tag:?}, which is not a version"))
-            }
-        }
+    match tag {
+        None => Err(Latest::cannot_tell(format!("{repo} has no published release"))),
+        Some(tag) => Ok(tag.split(['?', '#']).next().unwrap_or(tag).to_string()),
+    }
+}
+
+fn from_github(sys: &dyn System, spec: &LatestSpec) -> (Latest, String) {
+    let repo = spec.repo.as_deref().unwrap_or_default();
+    let url = newest_release_page(repo);
+    let tag = match newest_tag(sys, repo) {
+        Ok(tag) => tag,
+        Err(latest) => return (latest, url),
+    };
+    let version = spec.tag_prefix.as_deref().and_then(|prefix| tag.strip_prefix(prefix)).unwrap_or(&tag);
+    let version = tidy_version(version);
+    let latest = if looks_like_version(version) {
+        Latest::read(version)
+    } else {
+        Latest::cannot_tell(format!("the newest release of {repo} is tagged {tag:?}, which is not a version"))
     };
     (latest, url)
 }

@@ -689,7 +689,7 @@
           "verb": "update",
           "how": "hint",
           "command": [],
-          "text": "It is outside your home folder; update it the way it was installed. See https://github.com/cli/cli/releases"
+          "text": "It is installed for all users. Updating it needs administrator rights, which muster does not ask for. Run this yourself: winget upgrade --id GitHub.cli --exact"
         }
       ]
     },
@@ -1422,7 +1422,14 @@
           "source": "its name fits a leftover pattern of that item"
         }
       ],
-      "actions": []
+      "actions": [
+        {
+          "verb": "remove",
+          "how": "delete",
+          "command": [],
+          "text": "delete this file; it cannot be put back"
+        }
+      ]
     },
     {
       "id": "windows:leftover:claude.exe.old.1796263646097.11992:C:\\Users\\sam\\.local\\bin\\claude.exe.old.1796263646097.11992",
@@ -1482,7 +1489,14 @@
           "source": "its name fits a leftover pattern of that item"
         }
       ],
-      "actions": []
+      "actions": [
+        {
+          "verb": "remove",
+          "how": "delete",
+          "command": [],
+          "text": "delete this file; it cannot be put back"
+        }
+      ]
     },
     {
       "id": "windows:unknown:birdtool:C:\\Users\\sam\\.local\\bin\\birdtool.exe",

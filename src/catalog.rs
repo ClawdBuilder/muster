@@ -168,6 +168,10 @@ pub struct Entry {
     pub commands: Vec<String>,
     #[serde(default)]
     pub homepage: Option<String>,
+    /// The program's id in winget. It is named in the command shown for an
+    /// install that needs administrator rights to update.
+    #[serde(default)]
+    pub winget: Option<String>,
     /// Folders with the program's settings. Never touched; named when the
     /// program is removed.
     #[serde(default)]
@@ -450,6 +454,11 @@ fn check_entry(entry: &Entry, problems: &mut Vec<String>) {
         && !is_https(url)
     {
         problem(format!("the homepage {url:?} must be an https address"));
+    }
+    if let Some(winget) = &entry.winget
+        && !is_plain(winget, "._+-")
+    {
+        problem(format!("the winget id {winget:?} must be a plain id, such as GitHub.cli"));
     }
     if entry.installs.is_empty() {
         problem("it has no `install`, so nothing could identify it".to_string());

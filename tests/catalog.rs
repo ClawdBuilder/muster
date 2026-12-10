@@ -159,6 +159,18 @@ fn an_http_address_is_rejected() {
 }
 
 #[test]
+fn a_winget_id_must_be_a_plain_id() {
+    let with = |id: &str| GOOD.replace("homepage = ", &format!("winget = {id:?}\nhomepage = "));
+    let mut catalog = Catalog::default();
+    catalog.add_file("test.toml", &with("BurntSushi.ripgrep.MSVC"), false);
+    assert!(catalog.files[0].problem.is_none(), "{:?}", catalog.files[0].problem);
+    assert_eq!(catalog.entry("ripgrep").and_then(|entry| entry.winget.as_deref()), Some("BurntSushi.ripgrep.MSVC"));
+
+    let problem = problem_of(&with("GitHub.cli --override /quiet"));
+    assert!(problem.contains("winget id"), "{problem}");
+}
+
+#[test]
 fn an_install_without_a_sign_is_rejected() {
     let problem = problem_of(&GOOD.replace("  contains = \"ripgrep/\"\n", ""));
     assert!(problem.contains("needs a sign that identifies the program"), "{problem}");

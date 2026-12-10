@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::fixture;
+use common::{fixture, windows_with_muster};
 use muster::catalog::Catalog;
 use muster::checks::{self, Options};
 use muster::model::{StatusWord, Verb};
@@ -26,7 +26,11 @@ const PLAIN: Theme = Theme { depth: Depth::None, ground: Ground::Dark };
 
 /// A screen filled from a made-up machine, as it is once loading has ended.
 fn loaded(name: &str) -> (Arc<FakeSystem>, Session, Screen) {
-    let sys = Arc::new(fixture(name));
+    loaded_from(fixture(name))
+}
+
+fn loaded_from(sys: FakeSystem) -> (Arc<FakeSystem>, Session, Screen) {
+    let sys = Arc::new(sys);
     let mut session = Session::new(sys.clone(), false, false);
     let mut screen = Screen::new(false, false);
     let inbox = session.load();
@@ -353,6 +357,37 @@ fn an_npm_update_runs_inside_the_screen_which_shows_that_it_is_running() {
 }
 
 #[test]
+fn muster_s_own_update_runs_inside_the_screen() {
+    let (sys, session, mut screen) = loaded_from(windows_with_muster());
+    find(&mut screen, "muster");
+    assert_eq!(selected_name(&screen), "muster");
+    session.open_plan(&mut screen, Verb::Update);
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("muster self-update"), "{seen}");
+    assert!(seen.contains("checks it against SHA256SUMS"), "{seen}");
+    let Some(Request::Run(plan)) = press(&mut screen, KeyCode::Char('y')) else {
+        panic!("yes hands the plan to the loop")
+    };
+    assert!(plan.asks_nothing(), "muster's own update asks nothing, so the screen stays open");
+    let done = session.start(&mut screen, &plan);
+
+    screen.set_elapsed(Duration::from_secs(3));
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains(" Update muster "), "{seen}");
+    assert!(seen.contains("Running for 0:03. muster checks the new file"), "{seen}");
+    assert!(seen.contains('━'), "{seen}");
+
+    let result = done.recv_timeout(Duration::from_secs(60)).expect("the action reports");
+    let said = session.finish(&mut screen, result);
+    assert!(said.contains("muster: 0.1.3 to 0.2.0. Now current."), "{said}");
+    screen.done(&said, Duration::from_secs(4));
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("This window is still muster 0.1.3. Close it and open muster again."), "{seen}");
+    assert!(seen.contains("Took 4 s."), "{seen}");
+    sys.assert_clean();
+}
+
+#[test]
 fn a_failed_npm_update_shows_what_npm_said() {
     let (sys, session, mut screen) = loaded("windows");
     find(&mut screen, "droid");
@@ -388,6 +423,34 @@ fn a_removal_moves_the_file_aside_and_the_row_leaves_the_list() {
     assert_eq!(sys.text_of(r"C:\Users\sam\tools\helm.exe"), None);
     press(&mut screen, KeyCode::Esc);
     assert!(!text(&mut screen, 130, 40).contains("Helm "));
+}
+
+#[test]
+fn a_leftover_is_deleted_inside_the_screen() {
+    let path = r"C:\Users\sam\.local\bin\claude.exe.old.1796263646097.11992";
+    let (sys, session, mut screen) = loaded("windows");
+    find(&mut screen, "claude.exe.old");
+    let seen = text(&mut screen, 200, 40);
+    assert!(seen.contains("Remove     delete this file; it cannot be put back  (x)"), "{seen}");
+    session.open_plan(&mut screen, Verb::Remove);
+    let seen = text(&mut screen, 130, 40);
+    assert!(seen.contains("Delete it?") && seen.contains("muster deletes"), "{seen}");
+    let Some(Request::Run(plan)) = press(&mut screen, KeyCode::Char('y')) else {
+        panic!("yes hands the plan to the loop")
+    };
+    assert!(plan.asks_nothing(), "muster deletes the file itself, so the screen stays open");
+    let done = session.start(&mut screen, &plan);
+    let seen = text(&mut screen, 130, 40);
+    assert!(seen.contains("Deleting ") && seen.contains("Wait for it to end."), "{seen}");
+    let result = done.recv_timeout(std::time::Duration::from_secs(60)).expect("the action reports");
+    let said = session.finish(&mut screen, result);
+    assert!(
+        said.starts_with("claude.exe.old.1796263646097.11992 was deleted. ") && said.ends_with(" freed."),
+        "{said}"
+    );
+    assert!(!screen.items.iter().any(|item| item.paths.found == path), "the row leaves the list");
+    assert!(!muster::system::exists(sys.as_ref(), path));
+    assert!(muster::system::exists(sys.as_ref(), r"C:\Users\sam\.local\bin\claude.exe"));
 }
 
 #[test]
