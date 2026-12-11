@@ -11,7 +11,7 @@ activity screens were read before muster's screen was reworked on 2026-12-05.
 | **Normal states are quiet.** What is allowed, done or current is plain text. Only what asks for a decision or was refused has colour. | "current" and "no version" are plain. "update available", "not checked" and "cannot tell" are amber. "broken" is coral. No status is green. |
 | **Lime has a budget.** It marks the open item, its tab and line, and the live dot. It is never the colour of a button, a heading or a decision. | Lime is the mark of the selected row, the tab and rule of its record, the nodes of its evidence and the "Ready" square. Keys and the program's name are plain. |
 | **On a light background lime is a fill only.** Lines and text that would be lime are olive. | The tab keeps its lime fill under dark text. The mark, the rule and the nodes are olive. |
-| **A label names a group.** Small capitals in the muted colour, with a count. | `AGENTS  6`, `PROGRAMS  3`, `EVIDENCE`, the column names, `GROUPS` in the sidebar. |
+| **A label names a group.** Small capitals in the muted colour, with a count. | `AGENTS  6`, `PROGRAMS  3`, `ACTIONS`, `EVIDENCE`, the column names, `GROUPS` in the sidebar. `ACTIONS` and `EVIDENCE` end in a quiet rule. |
 | **A rule, not a shadow.** Depth is a one-pixel line or a step in tone. Corners are square. | Single-line rules. The sidebar, the record beside the list and a notice are one tone above the background. |
 | **A solid edge means present. A dashed edge means waiting.** | The confirmation, an empty list and a reading still to come are dashed. A notice and the panel of a running action are solid. The chooser of a manager for an adoption is solid too: it is a choice, and the confirmation after it is the gate. The run that moves along that panel's track is amber, like the "Reading" square. |
 | **No filled main button.** The action is set apart by weight. | In the confirmation the keys `y` and `n` are bold. Nothing is filled with lime. |
@@ -19,6 +19,17 @@ activity screens were read before muster's screen was reworked on 2026-12-05.
 The workbench draws a ticket as a line of stages with a node for each, and a hold as a bar across that
 line. muster draws a row's evidence the same way: an open node for each fact that led to the versions, a
 filled node for the installed and the latest version, and a bar where a reading stopped.
+
+The whole evidence is in the record opened with `enter`. A fact that fits is one line, and where it was
+read from follows it in brackets. A fact that does not fit has where it was read from on lines of its own
+under it. Beside or under the list most facts would repeat the fields above them, so there the record
+shows only the bars, the stub of a reading still to come, and the Go build information of an unknown
+file. When the record fits, its tab says `enter for evidence`.
+
+The record's fields share one column, with at least two spaces after the longest name. Under `ACTIONS`
+each action starts with its key and its verb, and its command starts in the same column as the values
+above. The command names the program, not its path: the confirmation shows the full path before anything
+runs. A held update or adoption, and a hint, have a `·` where the key would be.
 
 ## The parts of the screen
 
@@ -48,7 +59,8 @@ workbench itself keeps allowed states plain.
 ## What a terminal cannot take
 
 - The fonts (Bricolage Grotesque and JetBrains Mono). A terminal draws its own.
-- The slanted edge of the tab. With 24-bit colour muster suggests it with one `◣` after the tab.
+- The slanted edge of the tab. In a terminal the tab is square. A `◣` after it was tried, but terminal fonts
+  draw it at half the height of the tab, so the edge looked jagged.
 - Motion.
 
 ## Fallbacks

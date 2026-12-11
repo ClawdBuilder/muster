@@ -325,7 +325,10 @@ fn h_holds_the_row_on_the_screen_and_h_again_releases_it() {
             "held at 2.92.0 since 2026-12-03; update available: 2.92.0 to 2.106.0"
         ]
     );
-    assert!(seen.contains("Held       held at 2.92.0 since 2026-12-03  (h to unhold)"), "{seen}");
+    assert!(seen.contains("Held        held at 2.92.0 since 2026-12-03  (h to unhold)"), "{seen}");
+    // A held row's update keeps its place under ACTIONS, quiet, with a dot for its key.
+    let update = seen.lines().find(|line| line.contains("·  Update   ")).expect("the held update");
+    assert!(!update.contains("u  Update"), "a held row offers no update key:\n{seen}");
 
     // The filter finds held rows.
     press(&mut screen, KeyCode::Esc);

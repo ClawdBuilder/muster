@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::{fixture, windows_with_mise, windows_with_muster};
 use muster::catalog::Catalog;
 use muster::checks::{self, Options};
-use muster::model::{StatusWord, Verb};
+use muster::model::{Evidence, Kind, StatusWord, Verb};
 use muster::platform::Dirs;
 use muster::probe;
 use muster::system::fake::FakeSystem;
@@ -121,9 +121,10 @@ fn the_list_the_detail_and_the_summary_are_drawn() {
     // The first row is selected and its detail is below.
     assert_eq!(selected_name(&screen), "Antigravity");
     assert!(seen.contains("> Antigravity"), "{seen}");
-    assert!(seen.contains(r"Path       C:\Users\sam\AppData\Local\agy\bin\agy.exe"), "{seen}");
-    assert!(seen.contains(r"Update     C:\Users\sam\AppData\Local\agy\bin\agy.exe update  (u)"), "{seen}");
-    assert!(seen.contains("Status     update available  1.5.23 to 1.5.24"), "{seen}");
+    assert!(seen.contains(r"Path        C:\Users\sam\AppData\Local\agy\bin\agy.exe"), "{seen}");
+    assert!(seen.contains("u  Update   agy update"), "{seen}");
+    assert!(!seen.contains(r"agy.exe update"), "the record names the program, not its path:\n{seen}");
+    assert!(seen.contains("Status      update available  1.5.23 to 1.5.24"), "{seen}");
     // The open row has its tab, with what it is beside it, on a rule.
     let tab = seen.lines().position(|line| line.starts_with(" Antigravity   agent on windows")).expect("the tab");
     assert!(seen.lines().nth(tab + 1).is_some_and(|line| line.starts_with("─────")), "{seen}");
@@ -143,11 +144,12 @@ fn keys_move_the_selection() {
     assert_eq!(selected_name(&screen), "Codex CLI");
     let seen = text(&mut screen, 130, 44);
     assert!(seen.contains("> Codex CLI"), "{seen}");
+    assert!(seen.contains("u  Update   npm install -g @openai/codex@latest"), "{seen}");
     assert!(
-        seen.contains(r#"Update     "C:\Program Files\nodejs\npm.cmd" install -g @openai/codex@latest  (u)"#),
-        "{seen}"
+        !seen.contains(r#""C:\Program Files\nodejs\npm.cmd" install"#),
+        "the path waits for the confirmation:\n{seen}"
     );
-    assert!(seen.contains(r"Also       C:\Users\sam\AppData\Roaming\npm\codex.ps1"), "{seen}");
+    assert!(seen.contains(r"Also        C:\Users\sam\AppData\Roaming\npm\codex.ps1"), "{seen}");
     press(&mut screen, KeyCode::Up);
     press(&mut screen, KeyCode::Char('k'));
     press(&mut screen, KeyCode::Up);
@@ -245,12 +247,13 @@ fn enter_opens_the_full_detail() {
     for part in [
         " Claude Code ",
         "agent on wsl: Ubuntu-24.04",
-        "Status     current  channel: latest",
+        "Status      current  channel: latest",
         "Latest  2.1.334 (latest) from downloads.claude.ai",
-        "Managed by itself (install: single file)",
-        "Path       /home/sam/.local/bin/claude",
-        "Real file  /home/sam/.local/share/claude/versions/2.1.334",
-        "EVIDENCE",
+        "Managed by  itself  (single file)",
+        "Path        /home/sam/.local/bin/claude",
+        "Real file   /home/sam/.local/share/claude/versions/2.1.334",
+        "ACTIONS ──",
+        "EVIDENCE ──",
         "■ installed version: 2.1.334",
         "□ found: /home/sam/.local/bin/claude",
         "back to the list",
@@ -433,7 +436,7 @@ fn a_leftover_is_deleted_inside_the_screen() {
     let (sys, session, mut screen) = loaded("windows");
     find(&mut screen, "claude.exe.old");
     let seen = text(&mut screen, 200, 40);
-    assert!(seen.contains("Remove     delete this file; it cannot be put back  (x)"), "{seen}");
+    assert!(seen.contains("x  Remove   delete this file; it cannot be put back"), "{seen}");
     session.open_plan(&mut screen, Verb::Remove);
     let seen = text(&mut screen, 130, 40);
     assert!(seen.contains("Delete it?") && seen.contains("muster deletes"), "{seen}");
@@ -597,8 +600,13 @@ fn normal_states_are_quiet_and_only_what_needs_the_user_is_coloured() {
     // Lime is spent on the open row: its mark, its tab and the rule under it.
     let mark = cell_at(&buffer, "■ Antigravity");
     assert_eq!((mark.fg, mark.bg), (lime, Color::Rgb(0x23, 0x24, 0x1b)));
-    let tab = cell_at(&buffer, " Antigravity ◣");
+    let tab = cell_at(&buffer, " Antigravity   agent on");
     assert_eq!((tab.fg, tab.bg), (Color::Rgb(0x13, 0x13, 0x11), lime));
+    // The tab is square: no slanted edge after it, and the space after it is
+    // not lime.
+    let after = cell_at(&buffer, "  agent on windows");
+    assert_ne!(after.bg, lime);
+    assert!(!buffer.content().iter().any(|cell| cell.symbol() == "◣"), "the tab has no slanted edge");
     // Keys and the name of the program are ink, not lime.
     assert_eq!(cell_at(&buffer, "muster").fg, ink);
     assert_eq!(cell_at(&buffer, "q quit").fg, ink);
@@ -610,7 +618,7 @@ fn normal_states_are_quiet_and_only_what_needs_the_user_is_coloured() {
 
     // On the light theme lime is a fill only: its lines are olive.
     let light = drawn(&mut screen, &Theme { depth: Depth::Full, ground: Ground::Light }, 130, 44);
-    let tab = cell_at(&light, " Antigravity ◣");
+    let tab = cell_at(&light, " Antigravity   agent on");
     assert_eq!((tab.fg, tab.bg), (Color::Rgb(0x13, 0x13, 0x11), lime));
     assert_eq!(cell_at(&light, "■ Antigravity").fg, Color::Rgb(0x6b, 0x73, 0x00));
     assert_eq!(cell_at(&light, "update available  npm").fg, Color::Rgb(0x6b, 0x55, 0x00));
@@ -645,7 +653,10 @@ fn a_wide_window_lists_the_groups_and_puts_the_record_beside_the_list() {
     let codex =
         lines.iter().find(|line| line.contains("Codex CLI") && line.contains("0.173.0")).expect("the codex row");
     assert!(codex.contains('│'), "the record has an edge:\n{codex}");
-    assert!(seen.contains("EVIDENCE") && seen.contains("□ found: "), "{seen}");
+    // Beside the list the record does not repeat its fields as evidence, and
+    // its tab says where the evidence is.
+    assert!(seen.contains("ACTIONS ──") && !seen.contains("EVIDENCE") && !seen.contains("□ found: "), "{seen}");
+    assert!(head.trim_end().ends_with("enter for evidence"), "{head}");
 
     // Tab goes to the first row of the next group, and round to the first.
     assert!(press(&mut screen, KeyCode::Tab).is_none());
@@ -950,18 +961,19 @@ fn a_digit_jumps_to_the_group_at_that_place_in_the_sidebar() {
 
 #[test]
 fn shift_j_and_k_scroll_the_detail_beside_the_list() {
+    // A window this low leaves the record under the list less room than it needs.
     let (_, _, mut screen) = loaded("windows");
-    let seen = text(&mut screen, 130, 48);
+    let seen = text(&mut screen, 130, 28);
     let tab = seen.lines().find(|line| line.starts_with(" Antigravity ")).expect("the tab").to_string();
     assert!(tab.trim_end().ends_with(" more · enter") && tab.contains(" +"), "the record says it is cut:\n{seen}");
-    assert!(seen.contains("Status     update available"), "{seen}");
+    assert!(seen.contains("Status      update available"), "{seen}");
 
     press(&mut screen, KeyCode::Char('J'));
     press(&mut screen, KeyCode::Char('J'));
-    let seen = text(&mut screen, 130, 48);
+    let seen = text(&mut screen, 130, 28);
     assert_eq!(selected_name(&screen), "Antigravity", "the selection stays");
     assert_eq!(screen.detail_top, 2);
-    assert!(!seen.contains("Status     update available"), "{seen}");
+    assert!(!seen.contains("Status      update available"), "{seen}");
     let tab = seen.lines().find(|line| line.starts_with(" Antigravity ")).expect("the tab").to_string();
     assert!(tab.contains("3-") && tab.trim_end().ends_with(" · enter"), "{tab}");
 
@@ -969,11 +981,11 @@ fn shift_j_and_k_scroll_the_detail_beside_the_list() {
     for _ in 0..50 {
         press(&mut screen, KeyCode::Char('J'));
     }
-    let seen = text(&mut screen, 130, 48);
-    assert!(seen.contains("identified: it sits where its installer puts it"), "{seen}");
+    let seen = text(&mut screen, 130, 28);
+    assert!(seen.contains("x  Remove   move "), "{seen}");
     let end = screen.detail_top;
     press(&mut screen, KeyCode::Char('K'));
-    text(&mut screen, 130, 48);
+    text(&mut screen, 130, 28);
     assert_eq!(screen.detail_top, end - 1);
     // Moving to another row starts its record at the top.
     press(&mut screen, KeyCode::Char('j'));
@@ -1128,4 +1140,78 @@ fn with_one_manager_a_goes_straight_to_the_confirmation() {
     session.open_plan(&mut screen, Verb::Adopt);
     let Overlay::Confirm(plan) = &screen.overlay else { panic!("a confirmation: {:?}", screen.overlay) };
     assert_eq!(plan.action.short_command().as_deref(), Some("winget install --id Helm.Helm --exact"));
+}
+
+#[test]
+fn the_record_beside_the_list_keeps_only_what_its_fields_do_not_say() {
+    // A reading that stopped is a bar before the record is opened.
+    let mut sys = fixture("windows");
+    sys.go_offline();
+    let sys = Arc::new(sys);
+    let mut session = Session::new(sys.clone(), false, false);
+    let mut screen = Screen::new(false, false);
+    let inbox = session.load();
+    while let Ok(msg) = inbox.recv_timeout(Duration::from_secs(60)) {
+        session.absorb(&mut screen, msg);
+    }
+    find(&mut screen, "codex");
+    let seen = text(&mut screen, 200, 50);
+    assert!(!screen.expanded);
+    assert!(seen.contains("━ latest version: not checked, offline"), "{seen}");
+    assert!(seen.contains("EVIDENCE ──"), "{seen}");
+    assert!(!seen.contains("■ installed version") && !seen.contains("□ found: "), "no fact repeats a field:\n{seen}");
+
+    // The Go build information of an unknown file is not in any field, so it
+    // stays in sight.
+    let (_, _, mut screen) = loaded("windows");
+    find(&mut screen, "birdtool");
+    let at = screen.selected_index().expect("the birdtool row");
+    let item = &mut screen.items[at];
+    assert_eq!(item.kind, Kind::Unknown);
+    item.evidence.push(Evidence::new("go module", "github.com/acme/birdtool", "read from Go build info"));
+    item.evidence.push(Evidence::new("go toolchain", "go1.26.2", "read from Go build info"));
+    let seen = text(&mut screen, 200, 50);
+    assert!(seen.contains("□ go module: github.com/acme/birdtool"), "{seen}");
+    assert!(seen.contains("□ go toolchain: go1.26.2  (read from Go build info)"), "{seen}");
+    assert!(!seen.contains("□ found: "), "{seen}");
+}
+
+#[test]
+fn the_full_record_has_the_evidence_and_keeps_each_source_whole() {
+    let (_, _, mut screen) = loaded("windows");
+    find(&mut screen, "codex");
+    press(&mut screen, KeyCode::Enter);
+    assert!(screen.expanded);
+
+    // Wide, without a sidebar: each fact that fits is one line, with where it
+    // was read from.
+    let seen = text(&mut screen, 130, 60);
+    assert!(seen.contains("EVIDENCE ──") && seen.contains("■ installed version: 0.166.0  ("), "{seen}");
+    let found = seen.lines().find(|line| line.contains("□ found: ")).expect("the found fact");
+    assert!(found.trim_end().ends_with(')'), "{seen}");
+    assert!(!seen.contains("enter for evidence"), "{seen}");
+
+    // The commands under ACTIONS start where the values above them do, and
+    // name the program, not its path.
+    let column = |start: &str| {
+        let line = seen.lines().find(|line| line.trim_start().starts_with(start)).expect(start);
+        line.len() - line.trim_start().len()
+    };
+    let path = seen.lines().find(|line| line.trim_start().starts_with("Path ")).expect(&seen);
+    let value = path.find(r"C:\").expect("the path's value");
+    let update = seen.lines().find(|line| line.contains("u  Update   ")).expect("the update");
+    assert_eq!(update.find("npm install -g @openai/codex@latest"), Some(value), "{seen}");
+    assert_eq!(column("ACTIONS"), column("Path "), "{seen}");
+
+    // Narrow: a source that does not fit after its value has lines of its
+    // own, and no bracket is left at the end or the start of a line.
+    let seen = text(&mut screen, 60, 80);
+    assert!(seen.contains("EVIDENCE ──"), "{seen}");
+    assert!(seen.lines().any(|line| line.trim_start().starts_with("│   ")), "{seen}");
+    for line in seen.lines() {
+        let line = line.trim_end();
+        let body = line.trim_start().trim_start_matches(['│', '□', '■']).trim_start();
+        assert!(!line.ends_with('(') && !line.ends_with("(read from"), "{line:?} in:\n{seen}");
+        assert!(!body.starts_with(')'), "{line:?} in:\n{seen}");
+    }
 }

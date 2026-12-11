@@ -23,7 +23,7 @@ use super::{Line, MANAGED, Overlay, Screen, needs_attention};
 use crate::actions::{self, Plan};
 use crate::holds;
 use crate::managers::AdopterKind;
-use crate::model::{Action, How, InstalledState, Item, Kind, LatestState, StatusWord, Verb};
+use crate::model::{Action, Evidence, How, InstalledState, Item, Kind, LatestState, StatusWord, Verb};
 use crate::output::table;
 
 /// The smallest window the screen is drawn in.
@@ -626,10 +626,12 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
     listed
 }
 
-/// What an action will run or do, in full.
+/// What an action will run or do, as the record shows it: a command by the
+/// program's name. The confirmation shows the program's full path before
+/// anything runs.
 fn action_text(action: &Action) -> String {
     match action.how {
-        How::Run | How::Adopt => action.full_command().unwrap_or_default(),
+        How::Run | How::Adopt => action.short_command().or_else(|| action.full_command()).unwrap_or_default(),
         How::MoveAside | How::Delete | How::Hint => action.text.clone().unwrap_or_default(),
     }
 }
@@ -715,15 +717,35 @@ fn flow(pieces: &[(String, Style)], width: usize) -> Vec<Vec<Span<'static>>> {
     lines
 }
 
-/// The width of the names in a record.
-const LABEL: usize = 11;
+/// The width of the names in a record, with at least two spaces after the
+/// longest name. The commands under `ACTIONS` start at the same column.
+const LABEL: usize = 12;
 
-/// The record of one row. Its evidence is drawn as a line with a node for
-/// each fact, in the order the facts were learned: a filled node for the two
-/// versions, which are what a row is read for, and an open one for what led
-/// to them. A reading that stopped is a bar across the line, and one that has
-/// not arrived is a dashed stub.
-fn record_lines(item: &Item, theme: &Theme, width: usize) -> Vec<TextLine<'static>> {
+/// Whether a fact comes from the Go build information of an unknown file.
+fn go_fact(fact: &str) -> bool {
+    fact.starts_with("go ") || matches!(fact, "embedded version" | "adopt hint")
+}
+
+/// A label that names a group, with a quiet rule after it to the right edge.
+fn heading(name: &str, theme: &Theme, width: usize) -> TextLine<'static> {
+    let wide = UnicodeWidthStr::width(name);
+    let mut spans = vec![Span::styled(name.to_string(), theme.label())];
+    if width > 12 && width > wide + 1 {
+        spans.push(Span::styled(format!(" {}", "─".repeat(width - wide - 1)), theme.line()));
+    }
+    TextLine::from(spans)
+}
+
+/// The record of one row: what muster knows of it, then what it offers.
+///
+/// Opened in full, the record ends with its evidence, drawn as a line with a
+/// node for each fact, in the order the facts were learned: a filled node for
+/// the two versions, which are what a row is read for, and an open one for
+/// what led to them. A reading that stopped is a bar across the line, and one
+/// that has not arrived is a dashed stub. Beside or under the list most facts
+/// would repeat the fields above them, so only the Go build information of an
+/// unknown file, the stub and the bars are drawn there.
+fn record_lines(item: &Item, theme: &Theme, width: usize, expanded: bool) -> Vec<TextLine<'static>> {
     let mut lines: Vec<TextLine<'static>> = Vec::new();
     // A name, then its value. The value's later lines stay under its first.
     let mut field = |name: &str, pieces: &[(String, Style)]| {
@@ -774,10 +796,10 @@ fn record_lines(item: &Item, theme: &Theme, width: usize) -> Vec<TextLine<'stati
             field("Latest", &[(latest, latest_style), (from, muted)]);
         }
     }
-    field("Managed by", &[(format!("{} (install: {})", item.owner.label(), item.install.kind.label()), second)]);
+    field("Managed by", &[(item.owner.label(), second), (format!("  ({})", item.install.kind.label()), muted)]);
     field("Path", &[(item.paths.found.clone(), second)]);
     if item.paths.real != item.paths.found {
-        field("Real file", &[(item.paths.real.clone(), second)]);
+        field("Real file", &[(item.paths.real.clone(), muted)]);
     }
     for other in &item.paths.also {
         field("Also", &[(other.clone(), second)]);
@@ -797,66 +819,109 @@ fn record_lines(item: &Item, theme: &Theme, width: usize) -> Vec<TextLine<'stati
     if !item.likely.is_empty() {
         field("Likely", &[(format!("{}, not confirmed. muster has not run it.", item.likely.join(" or ")), second)]);
     }
+    lines.push(TextLine::default());
+    lines.push(heading("ACTIONS", theme, width));
+    // Each action starts at the column of the values above it. A key that
+    // opens it comes first. A hint only says what to do by hand, and a held
+    // row's update or adoption is paused, so both are quieter, with a dot
+    // where a key would be.
+    let blank = || vec![Span::styled(" ".repeat(LABEL), muted)];
+    let quiet = |name: &str| vec![Span::styled("·  ", muted), Span::styled(format!("{name:<9}"), muted)];
     for (verb, name, key) in [(Verb::Update, "Update", "u"), (Verb::Remove, "Remove", "x"), (Verb::Adopt, "Adopt", "a")]
     {
         // Every action of the verb: a program copied by hand can have one
         // adoption for each manager that could take it. The key opens the
         // first, or the chooser.
-        for (index, action) in item.actions.iter().filter(|action| action.verb == verb).enumerate() {
-            // A hint only says what to do by hand, and a held row's update or
-            // adoption is paused, so both are quieter than an active key.
-            let pieces = if action.how == How::Hint {
-                vec![(action_text(action), muted)]
+        let (mut named, mut keyed) = (false, false);
+        for action in item.actions.iter().filter(|action| action.verb == verb) {
+            let text = action_text(action);
+            let (lead, pieces) = if action.how == How::Hint {
+                (if named { blank() } else { quiet(name) }, vec![(text, muted)])
             } else if item.is_held() && matches!(verb, Verb::Update | Verb::Adopt) {
-                vec![(action_text(action), muted), ("  (held)".to_string(), muted)]
-            } else if index == 0 {
-                vec![(action_text(action), second), (format!("  ({key})"), theme.strong())]
+                (if named { blank() } else { quiet(name) }, vec![(text, muted), ("  (held)".to_string(), muted)])
+            } else if !keyed {
+                keyed = true;
+                let shown = if named { String::new() } else { name.to_string() };
+                let lead = vec![
+                    Span::styled(key, theme.strong()),
+                    Span::styled("  ", muted),
+                    Span::styled(format!("{shown:<9}"), muted),
+                ];
+                (lead, vec![(text, second)])
             } else {
-                vec![(action_text(action), second)]
+                (blank(), vec![(text, second)])
             };
-            field(if index == 0 { name } else { "" }, &pieces);
+            named = true;
+            led(&mut lines, lead, blank(), &pieces, width.saturating_sub(LABEL));
         }
     }
     if item.actions.is_empty() {
-        field("Actions", &[("none: muster only reads this row".to_string(), second)]);
+        let none = [("none — muster only reads this row".to_string(), muted)];
+        led(&mut lines, Vec::new(), Vec::new(), &none, width);
     }
 
-    lines.push(TextLine::default());
-    let mut heading = vec![Span::styled("EVIDENCE", theme.label())];
-    if width > 12 {
-        heading.push(Span::styled(format!(" {}", "─".repeat(width - 9)), theme.line()));
-    }
-    lines.push(TextLine::from(heading));
-    let room = width.saturating_sub(2);
-    let node = |mark: &str, style: Style| Span::styled(format!("{mark} "), style);
-    let mut noded = |first: Span<'static>, rest: &str, rest_style: Style, pieces: &[(String, Style)]| {
-        for (index, spans) in flow(pieces, room).into_iter().enumerate() {
-            let mut all = vec![if index == 0 { first.clone() } else { node(rest, rest_style) }];
-            all.extend(spans);
-            lines.push(TextLine::from(all));
-        }
+    let facts: Vec<&Evidence> = if expanded {
+        item.evidence.iter().collect()
+    } else if item.kind == Kind::Unknown {
+        item.evidence.iter().filter(|fact| go_fact(&fact.fact)).collect()
+    } else {
+        Vec::new()
     };
-    for fact in &item.evidence {
+    let pending = item.installed.state == InstalledState::Pending || item.latest.state == LatestState::Pending;
+    let stopped = stops(item);
+    if facts.is_empty() && !pending && stopped.is_empty() {
+        return lines;
+    }
+    lines.push(TextLine::default());
+    lines.push(heading("EVIDENCE", theme, width));
+    let room = width.saturating_sub(2);
+    let node = |mark: &str, style: Style| vec![Span::styled(format!("{mark} "), style)];
+    let line = theme.accent_line();
+    for fact in facts {
         let stage = matches!(fact.fact.as_str(), "installed version" | "latest version");
-        noded(
-            node(if stage { "■" } else { "□" }, theme.accent_line()),
-            "│",
-            theme.accent_line(),
-            &[
-                (format!("{}:", fact.fact), muted),
-                (format!(" {}", fact.value), second),
-                (format!("  ({})", fact.source), muted),
-            ],
-        );
+        let first = node(if stage { "■" } else { "□" }, line);
+        let whole = format!("{}: {}  ({})", fact.fact, fact.value, fact.source);
+        if UnicodeWidthStr::width(whole.as_str()) <= room {
+            let mut all = first;
+            all.push(Span::styled(format!("{}: ", fact.fact), muted));
+            all.push(Span::styled(fact.value.clone(), second));
+            all.push(Span::styled(format!("  ({})", fact.source), muted));
+            lines.push(TextLine::from(all));
+        } else {
+            // Too long for one line: the value wraps under itself, and where
+            // it was read from has lines of its own, so no bracket is left
+            // alone at the end of a line.
+            let pieces = [(format!("{}:", fact.fact), muted), (format!(" {}", fact.value), second)];
+            led(&mut lines, first, node("│", line), &pieces, room);
+            let under = vec![Span::styled("│   ", line)];
+            led(&mut lines, under.clone(), under, &[(fact.source.clone(), muted)], room.saturating_sub(2));
+        }
     }
-    if item.installed.state == InstalledState::Pending || item.latest.state == LatestState::Pending {
-        noded(node("╎", theme.line_strong()), "╎", theme.line_strong(), &[("still being read".to_string(), muted)]);
+    if pending {
+        let stub = node("╎", theme.line_strong());
+        led(&mut lines, stub.clone(), stub, &[("still being read".to_string(), muted)], room);
     }
-    for (text, failed) in stops(item) {
+    for (text, failed) in stopped {
         let mark = if failed { theme.deny() } else { theme.ask() };
-        noded(node("━", mark), " ", mark, &[(text, theme.stopped(failed))]);
+        led(&mut lines, node("━", mark), node(" ", mark), &[(text, theme.stopped(failed))], room);
     }
     lines
+}
+
+/// Text wrapped at `width` and added as lines: the first starts with
+/// `first`, and the ones after it with `rest`.
+fn led(
+    lines: &mut Vec<TextLine<'static>>,
+    first: Vec<Span<'static>>,
+    rest: Vec<Span<'static>>,
+    pieces: &[(String, Style)],
+    width: usize,
+) {
+    for (index, spans) in flow(pieces, width).into_iter().enumerate() {
+        let mut all = if index == 0 { first.clone() } else { rest.clone() };
+        all.extend(spans);
+        lines.push(TextLine::from(all));
+    }
 }
 
 /// The record of the selected row: its tab on a lime rule, then its facts.
@@ -890,8 +955,11 @@ fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Scree
         height: inner.height.saturating_sub(2),
     };
     let shown = usize::from(text.height);
-    let lines =
-        if text.width == 0 || shown == 0 { Vec::new() } else { record_lines(item, theme, usize::from(text.width)) };
+    let lines = if text.width == 0 || shown == 0 {
+        Vec::new()
+    } else {
+        record_lines(item, theme, usize::from(text.width), screen.expanded)
+    };
     // The last line of the record can be brought up to the last line of the window, and no further.
     screen.detail_top = screen.detail_top.min(lines.len().saturating_sub(shown));
     screen.detail_page = shown.saturating_sub(1).max(1);
@@ -909,13 +977,14 @@ fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Scree
             cues.push(format!("{start}-{end} of {all} · enter"));
             cues.push(format!("{start}-{end} of {all}"));
         }
+    } else if shown > 0 && !screen.expanded && !item.evidence.is_empty() {
+        // The record fits, and its evidence is in the full record.
+        cues.push("enter for evidence".to_string());
+        cues.push("enter · evidence".to_string());
     }
 
-    let mut x = inner.x + put(buf, inner.x, inner.y, inner.width, &format!(" {} ", item.name), theme.tab());
-    if theme.depth == Depth::Full {
-        // The tab's slanted edge.
-        x += put(buf, x, inner.y, 1, "◣", ground.patch(theme.accent_line()));
-    }
+    // The tab is square: a terminal's fonts draw a slanted edge at half height.
+    let x = inner.x + put(buf, inner.x, inner.y, inner.width, &format!(" {} ", item.name), theme.tab());
     let kind = format!("{} on {}", item.kind.as_str(), item.system.label());
     let mut room = inner.right().saturating_sub(x + 3);
     let kind_wide = UnicodeWidthStr::width(kind.as_str()) as u16;

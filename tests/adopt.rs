@@ -552,7 +552,8 @@ fn a_adopts_inside_the_screen_and_the_row_becomes_mise_s() {
     }
     press(&mut screen, KeyCode::Enter);
     let seen = screen_text(&mut screen, 130, 46);
-    assert!(seen.contains("Adopt      /home/sam/.local/bin/mise use --global gh@latest  (a)"), "{seen}");
+    assert!(seen.contains("a  Adopt    mise use --global gh@latest"), "{seen}");
+    assert!(!seen.contains("/home/sam/.local/bin/mise use"), "the record names the program, not its path: {seen}");
     assert!(seen.contains("a adopt") && seen.contains("h hold"), "{seen}");
 
     let Some(Request::Plan(Verb::Adopt)) = press(&mut screen, KeyCode::Char('a')) else {
@@ -1032,9 +1033,10 @@ fn the_screen_shows_every_manager_that_can_adopt_and_a_offers_the_choice() {
     }
     press(&mut screen, KeyCode::Enter);
     let seen = screen_text(&mut screen, 150, 60);
-    assert!(seen.contains(&format!("Adopt      {WINGET} install --id Helm.Helm --exact  (a)")), "{seen}");
-    assert!(seen.contains(&format!("           {WINDOWS_MISE} use --global helm@latest")), "{seen}");
-    assert!(!seen.contains("helm@latest  (a)"), "the key opens the chooser once: {seen}");
+    assert!(seen.contains("a  Adopt    winget install --id Helm.Helm --exact"), "{seen}");
+    assert!(seen.matches("  a  Adopt").count() == 1, "the key opens the chooser once: {seen}");
+    assert!(!seen.contains(WINGET), "the full path waits for the confirmation: {seen}");
+    assert!(seen.matches("  a  ").count() == 1, "the key opens the chooser once: {seen}");
 
     session.open_plan(&mut screen, Verb::Adopt);
     let Overlay::Choose { title, choices } = &screen.overlay else { panic!("a chooser: {:?}", screen.overlay) };
