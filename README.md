@@ -6,6 +6,8 @@ The name: a muster is a roll call. An item that is current "passes muster".
 
 muster reads what already exists. Nothing has to be installed through it. It is one file with nothing else to set up.
 
+![muster terminal screen listing coding agents, programs, status badges, and selected item details with update actions](docs/muster-tui.png)
+
 The licence is MIT; see `LICENSE`.
 
 ## Overview
