@@ -1,6 +1,6 @@
 //! winget: the package manager that comes with Windows.
 //!
-//! muster reads no records of winget. It uses winget in three places, each
+//! muster reads no records of winget. It uses winget in four places, each
 //! only with the id the catalog names (`winget = "Helm.Helm"`):
 //!
 //! *   A program installed for all users is updated with `winget upgrade`.
@@ -10,16 +10,23 @@
 //! *   A program copied by hand can be handed to winget with `winget install`
 //!     (adopt). winget's copy is then found where winget puts it, started, and
 //!     only then is the hand copy moved aside.
+//! *   A row whose update is `winget upgrade` reads its latest version from
+//!     `winget show --versions`: the version winget can install. The
+//!     publisher's release page can be ahead of winget's source for days, and
+//!     an update offered from it would fail.
 //!
 //! winget runs from the user's normal account, on the plain terminal. When an
 //! installer needs administrator rights, Windows asks for them itself (UAC).
 
+use std::time::Duration;
+
 use super::{Adopter, manager_actions};
 use crate::catalog::Entry;
-use crate::model::Action;
+use crate::model::{Action, Evidence, How, Item, Latest, Verb, tidy_version};
 use crate::platform::{Dirs, SystemKind};
 use crate::probe::identify::confirms;
-use crate::system::{FileKind, System};
+use crate::probe::version::looks_like_version;
+use crate::system::{FileKind, RunRequest, System};
 
 /// The id of winget in `catalog/managers.toml`.
 pub const ID: &str = "winget";
@@ -33,6 +40,16 @@ const EXTENSIONS: [&str; 2] = [".exe", ".com"];
 /// How deep below a package folder muster looks for the program.
 const PACKAGE_DEPTH: usize = 3;
 
+/// The exit code of `winget upgrade` when the source has no version newer
+/// than the installed one: `0x8A15002B`, APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE.
+pub const NO_APPLICABLE_UPGRADE: i32 = 0x8A15002Bu32 as i32;
+
+/// How long `winget show` may take. It may refresh its source first.
+const SHOW_LIMIT: Duration = Duration::from_secs(20);
+
+/// How many bytes of `winget show`'s output are kept.
+const SHOW_OUTPUT_CAP: usize = 256 * 1024;
+
 /// True for an id winget can be given as one argument: `GitHub.cli`.
 fn plain_id(id: &str) -> bool {
     !id.is_empty()
@@ -43,6 +60,83 @@ fn plain_id(id: &str) -> bool {
 /// The winget id the catalog names for an entry.
 pub fn id_of(entry: &Entry) -> Option<&str> {
     entry.winget.as_deref().filter(|id| plain_id(id))
+}
+
+/// True for a program file that is winget: `winget` or `winget.exe`, by
+/// its name.
+pub fn is_program(program: &str) -> bool {
+    let name = SystemKind::Windows.file_name(program).to_lowercase();
+    name == "winget" || name == "winget.exe"
+}
+
+/// The winget program and the package id of a row whose update is a
+/// `winget upgrade --id <id> --exact` that muster runs, on Windows. Such a
+/// row's latest version is read from winget. Without winget on PATH the
+/// update is a hint, and this is None.
+pub fn upgrade_target(item: &Item) -> Option<(String, String)> {
+    if item.system.kind != SystemKind::Windows {
+        return None;
+    }
+    let update = item.action(Verb::Update).filter(|action| action.how == How::Run)?;
+    match update.command.as_slice() {
+        [program, upgrade, id_option, id, exact]
+            if is_program(program)
+                && upgrade == "upgrade"
+                && id_option == "--id"
+                && exact == "--exact"
+                && plain_id(id) =>
+        {
+            Some((program.clone(), id.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// The newest version `winget show --versions` lists: the first line after
+/// the line of dashes under the heading. The heading is in the user's
+/// language; the dashes are not. Progress marks winget draws with a bare
+/// carriage return count as lines of their own.
+fn newest_listed(text: &str) -> Option<String> {
+    let mut lines = text.split(['\n', '\r']).map(str::trim);
+    lines.by_ref().find(|line| line.len() >= 3 && line.chars().all(|c| c == '-'))?;
+    let version = tidy_version(lines.find(|line| !line.is_empty())?);
+    looks_like_version(version).then(|| version.to_string())
+}
+
+/// Reads the newest version of a package that winget's source lists, with
+/// `winget show --id <id> --exact --versions`. That is the version
+/// `winget upgrade` would install.
+pub fn check_latest(sys: &dyn System, program: &str, id: &str) -> (Latest, Vec<Evidence>) {
+    let args: Vec<String> =
+        ["show", "--id", id, "--exact", "--versions", "--accept-source-agreements", "--disable-interactivity"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+    let shown = format!("winget show --id {id} --exact --versions");
+    let request = RunRequest { program, args: &args, time_limit: SHOW_LIMIT, output_cap: SHOW_OUTPUT_CAP };
+    let output = match sys.run(&request) {
+        Ok(output) => output,
+        Err(error) => return (Latest::not_checked(format!("`{shown}` could not be started: {error}")), Vec::new()),
+    };
+    if output.timed_out {
+        let reason = format!("`{shown}` did not answer within {} seconds", SHOW_LIMIT.as_secs());
+        return (Latest::not_checked(reason), Vec::new());
+    }
+    let (mut latest, evidence) = match output.code {
+        Some(0) => match newest_listed(&String::from_utf8_lossy(&output.stdout)) {
+            Some(version) => {
+                let evidence = Evidence::new("latest version", version.clone(), format!("`{shown}` lists it first"));
+                (Latest::read(version), vec![evidence])
+            }
+            None => (Latest::cannot_tell(format!("`{shown}` lists no version")), Vec::new()),
+        },
+        code => {
+            let code = code.map_or("no exit code".to_string(), |code| format!("exit code {code}"));
+            (Latest::cannot_tell(format!("`{shown}` ended with {code}")), Vec::new())
+        }
+    };
+    latest.source = Some(ID.to_string());
+    (latest, evidence)
 }
 
 /// `winget upgrade --id <id> --exact`, as the user types it.
@@ -205,6 +299,7 @@ impl Adopter for Adoption {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::LatestState;
 
     #[test]
     fn an_id_is_one_plain_word() {
@@ -214,6 +309,130 @@ mod tests {
         for bad in ["", "-x", ".x", "a b", "a;b", "a/b"] {
             assert!(!plain_id(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_exit_code_of_no_applicable_upgrade_is_winget_s() {
+        assert_eq!(NO_APPLICABLE_UPGRADE, -1978335189);
+        assert_eq!(NO_APPLICABLE_UPGRADE as u32, 0x8A15002B);
+    }
+
+    #[test]
+    fn the_newest_version_is_the_first_below_the_dashes_in_any_language() {
+        let english = "Found GitHub CLI [GitHub.cli]\r\nVersion\r\n-------\r\n2.106.1\r\n2.106.0\r\n2.105.0\r\n";
+        assert_eq!(newest_listed(english).as_deref(), Some("2.106.1"));
+        // A German heading, progress marks before it, a blank line after the dashes.
+        let german = "   - \r   \\ \r\rGefunden GitHub CLI [GitHub.cli]\nVersion\n-------\n\n v2.106.1 \n2.106.0\n";
+        assert_eq!(newest_listed(german).as_deref(), Some("2.106.1"));
+        assert_eq!(newest_listed("Version\n--\n2.106.1\n"), None, "two dashes are not the separator");
+        assert_eq!(newest_listed("No package found matching input criteria.\n"), None);
+        assert_eq!(newest_listed("Version\n-------\n"), None);
+        assert_eq!(newest_listed("Version\n-------\nnot a version\n"), None);
+    }
+
+    fn row_updated_by(kind: SystemKind, command: &[&str], how: How) -> Item {
+        let mut item: Item = serde_json::from_value(serde_json::json!({
+            "id": "windows:program:gh:C:\\Program Files\\GitHub CLI\\gh.exe",
+            "kind": "program",
+            "name": "GitHub CLI",
+            "system": { "kind": "windows", "wsl": null },
+            "paths": { "found": "", "real": "", "also": [], "shadowed_by": null },
+        }))
+        .expect("an item");
+        item.system.kind = kind;
+        item.actions = vec![Action {
+            verb: Verb::Update,
+            how,
+            command: command.iter().map(|part| part.to_string()).collect(),
+            text: None,
+            display: None,
+        }];
+        item
+    }
+
+    #[test]
+    fn only_a_runnable_winget_upgrade_on_windows_is_an_upgrade_target() {
+        let winget = r"C:\Users\sam\AppData\Local\Microsoft\WindowsApps\winget.exe";
+        let upgrade = [winget, "upgrade", "--id", "GitHub.cli", "--exact"];
+        assert_eq!(
+            upgrade_target(&row_updated_by(SystemKind::Windows, &upgrade, How::Run)),
+            Some((winget.to_string(), "GitHub.cli".to_string()))
+        );
+        assert_eq!(upgrade_target(&row_updated_by(SystemKind::Windows, &upgrade, How::Hint)), None);
+        assert_eq!(upgrade_target(&row_updated_by(SystemKind::Linux, &upgrade, How::Run)), None);
+        let others: [&[&str]; 4] = [
+            &[winget, "upgrade", "--id", "GitHub.cli"],
+            &[winget, "install", "--id", "GitHub.cli", "--exact"],
+            &[winget, "upgrade", "--id", "-x", "--exact"],
+            &[r"C:\Program Files\GitHub CLI\gh.exe", "upgrade", "--id", "GitHub.cli", "--exact"],
+        ];
+        for command in others {
+            assert_eq!(upgrade_target(&row_updated_by(SystemKind::Windows, command, How::Run)), None, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn the_latest_version_is_read_from_winget_show() {
+        use crate::system::fake::{FakeRun, FakeSystem};
+        let winget = r"C:\Users\sam\AppData\Local\Microsoft\WindowsApps\winget.exe";
+        let args = [
+            "show",
+            "--id",
+            "GitHub.cli",
+            "--exact",
+            "--versions",
+            "--accept-source-agreements",
+            "--disable-interactivity",
+        ];
+        let run = |stdout: &str, exit: i32, times_out: bool| FakeRun {
+            program: winget.to_string(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+            stdout: stdout.to_string(),
+            exit,
+            times_out,
+            ..FakeRun::default()
+        };
+        let check = |run: Option<FakeRun>| {
+            let mut sys = FakeSystem::new(SystemKind::Windows);
+            if let Some(run) = run {
+                sys.add_run(run);
+            }
+            check_latest(&sys, winget, "GitHub.cli")
+        };
+
+        let (latest, evidence) = check(Some(run("Version\n-------\n2.106.1\n2.106.0\n", 0, false)));
+        assert_eq!((latest.state, latest.version.as_deref()), (LatestState::Read, Some("2.106.1")));
+        assert_eq!(latest.source.as_deref(), Some("winget"));
+        assert_eq!(
+            evidence,
+            [Evidence::new(
+                "latest version",
+                "2.106.1",
+                "`winget show --id GitHub.cli --exact --versions` lists it first"
+            )]
+        );
+
+        let (latest, evidence) = check(Some(run("", 0x8A150014u32 as i32, false)));
+        assert_eq!(latest.state, LatestState::CannotTell);
+        assert_eq!(
+            latest.reason.as_deref(),
+            Some("`winget show --id GitHub.cli --exact --versions` ended with exit code -1978335212")
+        );
+        assert!(evidence.is_empty());
+
+        let (latest, _) = check(Some(run("Version\n-------\n", 0, false)));
+        assert_eq!(latest.state, LatestState::CannotTell);
+
+        let (latest, _) = check(Some(run("", 0, true)));
+        assert_eq!(latest.state, LatestState::NotChecked);
+        assert_eq!(
+            latest.reason.as_deref(),
+            Some("`winget show --id GitHub.cli --exact --versions` did not answer within 20 seconds")
+        );
+
+        let (latest, _) = check(None);
+        assert_eq!(latest.state, LatestState::NotChecked);
+        assert_eq!(latest.source, None);
     }
 
     #[test]

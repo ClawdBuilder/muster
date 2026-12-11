@@ -225,10 +225,7 @@ impl Plan {
         };
         self.item.system.kind == SystemKind::Windows
             && self.action.how == How::Run
-            && self.action.command.first().is_some_and(|program| {
-                let name = SystemKind::Windows.file_name(program).to_lowercase();
-                name == "winget" || name == "winget.exe"
-            })
+            && self.action.command.first().is_some_and(|program| winget::is_program(program))
             && self.action.command.get(1).is_some_and(|argument| argument == subcommand)
     }
 
@@ -905,6 +902,8 @@ pub fn carry_out(
     if stopped {
         let minutes = KEPT_RUN_LIMIT.as_secs() / 60;
         lines.push(format!("The command did not end within {minutes} minutes and was stopped."));
+    } else if plan.is_winget() && exit == Some(winget::NO_APPLICABLE_UPGRADE) {
+        lines.push("winget has no newer version published for this package yet.".to_string());
     } else if failed {
         lines.push(format!("The command ended with exit code {}.", exit.unwrap_or_default()));
     }

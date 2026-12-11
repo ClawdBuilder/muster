@@ -650,7 +650,7 @@
         "state": "read",
         "version": "2.106.0",
         "channel": null,
-        "source": "github.com/cli/cli",
+        "source": "winget",
         "reason": null
       },
       "status": {
@@ -681,7 +681,7 @@
         {
           "fact": "latest version",
           "value": "2.106.0",
-          "source": "from https://github.com/cli/cli/releases/latest"
+          "source": "`winget show --id GitHub.cli --exact --versions` lists it first"
         }
       ],
       "actions": [

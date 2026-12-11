@@ -105,9 +105,17 @@ fn only_identified_files_are_run() {
         let (sys, report) = gather(fixture(name));
         let identified: Vec<&str> =
             report.items.iter().filter(|item| item.catalog.is_some()).map(|item| item.paths.found.as_str()).collect();
+        // winget is asked what it can install for a row it updates.
+        let winget_show: Vec<String> = report
+            .items
+            .iter()
+            .filter_map(muster::managers::winget::upgrade_target)
+            .map(|(program, id)| format!("{program} show --id {id} "))
+            .collect();
         for line in sys.ran() {
             let program = identified.iter().find(|path| line.starts_with(**path));
-            assert!(program.is_some(), "{line:?} was run, and it is not an identified file");
+            let asked = winget_show.iter().any(|start| line.starts_with(start.as_str()));
+            assert!(program.is_some() || asked, "{line:?} was run, and it is not an identified file");
         }
         assert!(!sys.ran().is_empty());
     }

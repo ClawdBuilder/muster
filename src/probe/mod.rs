@@ -46,6 +46,10 @@ pub enum LatestJobKind {
     Nvm(crate::managers::nvm::Job),
     /// The Rust version published on a rustup channel.
     Rustup { channel: String },
+    /// The newest version winget's source lists for a package, for a row
+    /// whose update is `winget upgrade`: that is what the update can install,
+    /// and the publisher's releases can be ahead of it.
+    Winget { program: String, id: String },
 }
 
 /// What a scan of the machine found, before the slow readings.

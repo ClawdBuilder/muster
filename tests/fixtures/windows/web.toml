@@ -27,9 +27,11 @@ body = "2.1.334"
 url = "https://github.com/NousResearch/hermes-agent/releases/latest"
 location = "https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.6"
 
+# GitHub CLI's row is updated with winget and reads winget's source instead;
+# this newer release is not there yet and must not be offered.
 [[web]]
 url = "https://github.com/cli/cli/releases/latest"
-location = "https://github.com/cli/cli/releases/tag/v2.106.0"
+location = "https://github.com/cli/cli/releases/tag/v2.107.0"
 
 [[web]]
 url = "https://github.com/helm/helm/releases/latest"

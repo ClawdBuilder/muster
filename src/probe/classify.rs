@@ -196,7 +196,12 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
         if let Identity::Identified(identified) = identity {
             let (item, job) = identified_item(sys, catalog, &system, dirs, found, identified, &managers);
             if item.latest.state == LatestState::Pending {
-                let kind = LatestJobKind::Catalog { entry: identified.entry.id.clone() };
+                // A row that winget updates is compared with what winget can
+                // install, not with the publisher's newest release.
+                let kind = match winget::upgrade_target(&item) {
+                    Some((program, id)) => LatestJobKind::Winget { program, id },
+                    None => LatestJobKind::Catalog { entry: identified.entry.id.clone() },
+                };
                 latest_jobs.push(LatestJob { id: item.id.clone(), kind });
             }
             version_jobs.extend(job);

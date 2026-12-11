@@ -1,5 +1,5 @@
 //! The slow readings: installed versions that need a program to be run, and
-//! latest versions from the web.
+//! latest versions from the web or from a manager (mise, winget).
 //!
 //! Each reading runs on its own thread and reports over a channel, so the
 //! list can be shown at once and filled in as answers arrive. The latest
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::catalog::{Catalog, LatestSpec, Source};
 use crate::latest;
-use crate::managers::{cargo, mise, nvm, rustup, sdkman, uv_tool};
+use crate::managers::{cargo, mise, nvm, rustup, sdkman, uv_tool, winget};
 use crate::model::{Action, Evidence, Installed, InstalledState, Item, Latest, LatestState, Note, Report, Verb};
 use crate::platform::Dirs;
 use crate::probe::{self, LatestJobKind, Probe, version};
@@ -111,6 +111,7 @@ fn check_latest(sys: &dyn System, catalog: &Catalog, job: &LatestJobKind) -> (La
         LatestJobKind::Sdkman(job) => return sdkman::check_latest(sys, job),
         LatestJobKind::Nvm(job) => return nvm::check_latest(sys, job),
         LatestJobKind::Rustup { channel } => rustup::check_latest(sys, channel),
+        LatestJobKind::Winget { program, id } => winget::check_latest(sys, program, id),
     };
     (latest, evidence, None)
 }

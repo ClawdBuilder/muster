@@ -20,6 +20,19 @@ program = 'C:\Program Files\GitHub CLI\gh.exe'
 args = ["--version"]
 stdout = "gh version 2.92.0 (2026-04-28)\nhttps://github.com/cli/cli/releases/tag/v2.92.0\n"
 
+# GitHub CLI is updated with winget, so its latest version is the one winget's
+# source lists. GitHub's release page is a version ahead (2.107.0).
+[[run]]
+program = 'C:\Users\sam\AppData\Local\Microsoft\WindowsApps\winget.exe'
+args = ["show", "--id", "GitHub.cli", "--exact", "--versions", "--accept-source-agreements", "--disable-interactivity"]
+stdout = "Found GitHub CLI [GitHub.cli]\r\nVersion\r\n-------\r\n2.106.0\r\n2.105.0\r\n2.92.0\r\n"
+
+# The same for Helm, when a test puts it in winget's folders.
+[[run]]
+program = 'C:\Users\sam\AppData\Local\Microsoft\WindowsApps\winget.exe'
+args = ["show", "--id", "Helm.Helm", "--exact", "--versions", "--accept-source-agreements", "--disable-interactivity"]
+stdout = "Found Helm [Helm.Helm]\r\nVersion\r\n-------\r\n4.3.2\r\n4.3.1\r\n3.14.0\r\n"
+
 [[run]]
 program = 'C:\Users\sam\tools\helm.exe'
 args = ["version", "--short"]

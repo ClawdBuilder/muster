@@ -100,13 +100,19 @@ fn offline_every_latest_version_is_not_checked() {
         if item.latest.state == LatestState::NoSource {
             continue;
         }
+        // winget answers from its own copy of its source; muster makes no
+        // web request for it. With --offline it is not asked either.
+        if item.latest.source.as_deref() == Some("winget") {
+            assert_eq!(item.name, "GitHub CLI");
+            continue;
+        }
         assert_eq!(item.status.word, StatusWord::NotChecked, "{}", item.name);
         assert!(item.status.reason.starts_with("offline"), "{}: {}", item.name, item.status.reason);
         assert!(item.installed.version.is_some(), "{}: installed versions are still shown", item.name);
     }
     assert_eq!(report.summary.current, 0);
     assert!(!report.summary.all_current);
-    assert!(report.summary.line().contains("10 not checked"), "{}", report.summary.line());
+    assert!(report.summary.line().contains("9 not checked"), "{}", report.summary.line());
 }
 
 #[test]

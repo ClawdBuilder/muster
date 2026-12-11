@@ -389,6 +389,29 @@ no action, as before for files the catalog did not identify. After a
 portable winget adoption the new row is therefore winget's, and offers no
 adoption.
 
+### Latest versions of rows that winget updates
+
+A row whose update is a runnable `winget upgrade --id <id> --exact` (a file
+in winget's folders, or a system-wide install, with winget on PATH) is
+compared with what winget can install, not with the publisher's releases.
+A publisher's release can reach GitHub days before winget's source has it;
+the row would then show an update, and `winget upgrade` would end with
+`0x8A15002B` (APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE).
+
+*   `classify` queues `LatestJobKind::Winget` for such a row in place of the
+    catalog's `latest` (`winget::upgrade_target` decides). Without winget on
+    PATH the update is a hint, and the catalog's source is read as before.
+*   `winget::check_latest` runs
+    `winget show --id <id> --exact --versions --accept-source-agreements --disable-interactivity`
+    (20 seconds at most) and takes the first line after the line of dashes,
+    so the translated heading does not matter. The source of the version is
+    `winget`. A failed or unreadable answer is "cannot tell"; a run that
+    could not start or timed out is "not checked". With `--offline` winget
+    is not asked.
+*   When `winget upgrade` still ends with `0x8A15002B`, the result says
+    "winget has no newer version published for this package yet." in place
+    of the exit code.
+
 ### Holds
 
 *   Holds are kept in `holds.toml` in muster's settings folder, by row id.

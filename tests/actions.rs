@@ -821,6 +821,92 @@ fn the_linux_update_runs_through_the_npm_under_nvm() {
 
 const WINGET: &str = r"C:\Users\sam\AppData\Local\Microsoft\WindowsApps\winget.exe";
 
+/// The arguments of `winget show` for GitHub CLI.
+const GH_SHOW: [&str; 7] =
+    ["show", "--id", "GitHub.cli", "--exact", "--versions", "--accept-source-agreements", "--disable-interactivity"];
+
+#[test]
+fn a_row_winget_updates_is_compared_with_what_winget_can_install() {
+    // GitHub has released 2.107.0; winget's source still has 2.106.1, which
+    // is installed. The row is current, and GitHub is not asked.
+    let gh_exe = r"C:\Program Files\GitHub CLI\gh.exe";
+    let mut machine = fixture("windows");
+    machine.add_simple_run(gh_exe, &["--version"], "gh version 2.106.1 (2026-12-02)\n");
+    machine.add_simple_run(WINGET, &GH_SHOW, "Version\n-------\n2.106.1\n2.106.0\n");
+    let (sys, report) = gather(machine);
+    let gh = row(&report, "GitHub CLI");
+    assert_eq!(gh.status.word, StatusWord::Current, "{:?}", gh.status);
+    assert_eq!((gh.latest.version.as_deref(), gh.latest.source.as_deref()), (Some("2.106.1"), Some("winget")));
+    assert!(sys.ran().contains(&format!("{WINGET} {}", GH_SHOW.join(" "))), "{:?}", sys.ran());
+    assert!(!sys.fetched().iter().any(|url| url.contains("cli/cli")), "{:?}", sys.fetched());
+    let blocked = plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), gh, Verb::Update).expect("a plan").blocked;
+    assert_eq!(blocked.as_deref(), Some("GitHub CLI is current (2.106.1). There is nothing to update."));
+
+    // Without winget on PATH the update is a hint, and GitHub's release is
+    // the latest version.
+    let mut machine = fixture("windows");
+    machine.add_simple_run(gh_exe, &["--version"], "gh version 2.106.1 (2026-12-02)\n");
+    machine.remove_file(WINGET).expect("winget removed");
+    let (sys, report) = gather(machine);
+    let gh = row(&report, "GitHub CLI");
+    assert_eq!(
+        (gh.latest.version.as_deref(), gh.latest.source.as_deref()),
+        (Some("2.107.0"), Some("github.com/cli/cli"))
+    );
+    assert!(!sys.ran().iter().any(|line| line.contains(" show ")), "{:?}", sys.ran());
+
+    // With --offline winget is not asked.
+    let (sys, report) = common::gather_with(fixture("windows"), Options { offline: true });
+    assert_eq!(row(&report, "GitHub CLI").status.word, StatusWord::NotChecked);
+    assert!(!sys.ran().iter().any(|line| line.contains(" show ")), "{:?}", sys.ran());
+
+    // When winget cannot list the package, muster cannot tell.
+    let mut machine = fixture("windows");
+    machine.add_run(FakeRun { exit: muster::managers::winget::NO_APPLICABLE_UPGRADE - 1, ..run_of(WINGET, &GH_SHOW) });
+    let (_, report) = gather(machine);
+    let gh = row(&report, "GitHub CLI");
+    assert_eq!(gh.status.word, StatusWord::CannotTell);
+    assert_eq!(
+        gh.latest.reason.as_deref(),
+        Some("`winget show --id GitHub.cli --exact --versions` ended with exit code -1978335190")
+    );
+}
+
+#[test]
+fn a_winget_upgrade_with_nothing_newer_says_so_in_words() {
+    let mut machine = fixture("windows");
+    machine.add_run(FakeRun {
+        stdout: "No applicable upgrade found.\n".to_string(),
+        exit: muster::managers::winget::NO_APPLICABLE_UPGRADE,
+        ..run_of(WINGET, &["upgrade", "--id", "GitHub.cli", "--exact"])
+    });
+    let (sys, report) = gather(machine);
+    let planned = plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), row(&report, "GitHub CLI"), Verb::Update)
+        .expect("a plan");
+    assert!(planned.is_winget());
+    for output in [Output::Terminal, Output::Kept] {
+        let outcome =
+            actions::carry_out(sys.clone(), catalog(), &planned, Options::default(), output).expect("reported");
+        assert!(
+            outcome.message.starts_with("winget has no newer version published for this package yet.\n"),
+            "{}",
+            outcome.message
+        );
+        assert!(!outcome.message.contains("-1978335189"), "{}", outcome.message);
+        assert!(outcome.message.ends_with("GitHub CLI is still 2.92.0 (update available)."), "{}", outcome.message);
+    }
+    assert_eq!(log_lines(&sys, LOG)[0]["exit"], -1978335189);
+}
+
+/// A run of a program with these arguments that prints nothing.
+fn run_of(program: &str, args: &[&str]) -> FakeRun {
+    FakeRun {
+        program: program.to_string(),
+        args: args.iter().map(|arg| arg.to_string()).collect(),
+        ..FakeRun::default()
+    }
+}
+
 /// The Windows machine with Helm in this folder, which comes first on PATH,
 /// in place of the hand copy in the tools folder.
 fn windows_with_helm_in(folder: &str) -> FakeSystem {

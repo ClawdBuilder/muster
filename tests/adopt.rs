@@ -1007,6 +1007,21 @@ fn pandoc_machine(program_files_on_path: bool) -> FakeSystem {
         ..winget_install("JohnMacFarlane.Pandoc")
     });
     machine.add_simple_run(INSTALLED, &["--version"], "pandoc 3.8\n");
+    // The new copy in Program Files is updated with winget, so its latest
+    // version is read from winget.
+    machine.add_simple_run(
+        WINGET,
+        &[
+            "show",
+            "--id",
+            "JohnMacFarlane.Pandoc",
+            "--exact",
+            "--versions",
+            "--accept-source-agreements",
+            "--disable-interactivity",
+        ],
+        "Version\n-------\n3.8\n3.6\n",
+    );
     machine
 }
 
