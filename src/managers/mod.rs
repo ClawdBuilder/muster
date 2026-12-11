@@ -1,4 +1,5 @@
-//! Managers muster acts through: mise, npm, `uv tool` and `cargo install`.
+//! Managers muster acts through: mise, npm, `uv tool`, `cargo install`, and
+//! winget on Windows.
 //!
 //! A `[[manager]]` entry of the catalog only names folders: a file there is
 //! listed as "managed by" the manager and left alone. The adapters here read
@@ -16,7 +17,7 @@
 
 use crate::catalog::{Catalog, Entry};
 use crate::model::{Action, Evidence, How, Install, Installed, Note, Owner, Verb};
-use crate::platform::Dirs;
+use crate::platform::{Dirs, SystemKind};
 use crate::probe::LatestJobKind;
 use crate::probe::path_scan::{Found, Scan, Zone};
 use crate::system::System;
@@ -25,6 +26,7 @@ pub mod cargo;
 pub mod mise;
 pub mod npm;
 pub mod uv_tool;
+pub mod winget;
 
 /// Where the latest version of a claimed row is read.
 #[derive(Clone, Debug)]
@@ -83,6 +85,9 @@ pub struct ManagerInventory {
     uv: Option<uv_tool::Inventory>,
     cargo: Option<cargo::Inventory>,
     npm: Option<String>,
+    /// The winget that PATH leads to on Windows, for system-wide installs
+    /// whose catalog entry names a winget id.
+    winget: Option<String>,
     /// Remarks about the managers, for the list's notes.
     pub notes: Vec<Note>,
 }
@@ -93,11 +98,13 @@ impl ManagerInventory {
     pub fn load(sys: &dyn System, dirs: &Dirs, scan: &Scan, mise: Option<String>) -> ManagerInventory {
         let mut notes = Vec::new();
         let mise = mise::Inventory::load(sys, dirs, mise, &mut notes);
+        let winget = (sys.kind() == SystemKind::Windows).then(|| on_path(sys, scan, "winget")).flatten();
         ManagerInventory {
             mise,
             uv: uv_tool::Inventory::load(sys, dirs, on_path(sys, scan, "uv")),
             cargo: cargo::Inventory::load(sys, dirs, on_path(sys, scan, "cargo")),
             npm: on_path(sys, scan, "npm"),
+            winget,
             notes,
         }
     }
@@ -105,6 +112,11 @@ impl ManagerInventory {
     /// The npm that PATH leads to.
     pub fn npm(&self) -> Option<&str> {
         self.npm.as_deref()
+    }
+
+    /// The winget that PATH leads to on Windows.
+    pub fn winget(&self) -> Option<&str> {
+        self.winget.as_deref()
     }
 
     /// The mise program PATH leads to, when the catalog identified it.
@@ -146,29 +158,87 @@ impl ManagerInventory {
 
 /// A manager that can take over a program copied by hand: it installs the
 /// same program as its own, and muster moves the hand copy aside once the
-/// manager's copy starts. mise is the first; another manager joins by
-/// answering these questions.
+/// manager's copy starts. How the new copy is found differs: mise starts it
+/// through a shim, winget through a link or the folder its installer chose.
+/// That part lives with each adoption in `actions::adopt`.
 pub trait Adopter: Sync {
-    /// The manager's name, as the user types it.
+    /// The manager's name, as the user types it after `--to`.
     fn name(&self) -> &'static str;
     /// Where to read how to install the manager.
     fn homepage(&self) -> &'static str;
+    /// What sets the manager apart, in a few words, for the chooser.
+    fn summary(&self) -> &'static str;
+    /// What the catalog names for it, in words: "mise tool", "winget id".
+    fn package_word(&self) -> &'static str;
     /// The manager's name for the program of a catalog entry. Only a name
     /// the catalog gives, never one guessed from a file name.
     fn package(&self, entry: &Entry) -> Option<String>;
     /// The command that installs `package` at `spec`, such as `latest` or `3`.
     fn install_command(&self, program: &str, package: &str, spec: &str) -> Vec<String>;
-    /// The folder the manager puts its launchers in. Its copy starts only
-    /// when this folder is on PATH.
-    fn launcher_folder(&self, sys: &dyn System, dirs: &Dirs) -> Option<String>;
-    /// How to put that folder on PATH, in words. The line to copy goes last.
-    fn path_advice(&self, sys: &dyn System, dirs: &Dirs, folder: &str) -> String;
     /// The command that undoes the install, as the user would type it.
     fn undo_command(&self, package: &str) -> String;
+    /// True when the install can ask the user something while it runs, such
+    /// as the Windows administrator prompt (UAC). It then runs on the plain
+    /// terminal, where its questions are seen.
+    fn asks_while_running(&self) -> bool;
 }
 
-/// The manager muster hands programs to.
-pub static ADOPTER: &dyn Adopter = &mise::Adoption;
+/// The managers muster hands programs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdopterKind {
+    /// The package manager that comes with Windows.
+    Winget,
+    Mise,
+}
+
+impl AdopterKind {
+    /// The adopters of a system, in the order they are offered: winget, the
+    /// manager built into Windows, then mise. On Linux only mise.
+    pub fn on(kind: SystemKind) -> &'static [AdopterKind] {
+        match kind {
+            SystemKind::Windows => &[AdopterKind::Winget, AdopterKind::Mise],
+            SystemKind::Linux => &[AdopterKind::Mise],
+        }
+    }
+
+    /// The adopter the user names: `winget` or `mise`.
+    pub fn named(name: &str) -> Option<AdopterKind> {
+        match name.trim().to_lowercase().as_str() {
+            "winget" => Some(AdopterKind::Winget),
+            "mise" => Some(AdopterKind::Mise),
+            _ => None,
+        }
+    }
+
+    pub fn adopter(self) -> &'static dyn Adopter {
+        match self {
+            AdopterKind::Winget => &winget::Adoption,
+            AdopterKind::Mise => &mise::Adoption,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        self.adopter().name()
+    }
+
+    /// The adopter whose command an adoption runs: read from the name of the
+    /// command's program, else from its first argument.
+    pub fn of(action: &Action) -> Option<AdopterKind> {
+        if action.how != How::Adopt {
+            return None;
+        }
+        let (program, args) = action.command.split_first()?;
+        let name = program.rsplit(['\\', '/']).next().unwrap_or(program).to_lowercase();
+        let stem = [".exe", ".com", ".cmd", ".bat"].iter().find_map(|ext| name.strip_suffix(ext)).unwrap_or(&name);
+        match (stem, args.first().map(String::as_str)) {
+            ("winget", _) => Some(AdopterKind::Winget),
+            ("mise", _) => Some(AdopterKind::Mise),
+            (_, Some("install")) => Some(AdopterKind::Winget),
+            (_, Some("use")) => Some(AdopterKind::Mise),
+            _ => None,
+        }
+    }
+}
 
 /// The program PATH leads to for a command, unless it is a Windows file seen
 /// from WSL.

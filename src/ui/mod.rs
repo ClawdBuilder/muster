@@ -16,11 +16,12 @@ use std::time::{Duration, Instant};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::actions::{self, Outcome, Output, Plan};
+use crate::actions::{self, Outcome, Output, Plan, adopt};
 use crate::catalog::Catalog;
 use crate::checks::{self, Event, Options};
 use crate::holds;
 use crate::latest;
+use crate::managers::AdopterKind;
 use crate::model::{self, How, InstallKind, Item, Kind, Note, StatusWord, Summary, SystemRef, Verb};
 use crate::output::table;
 use crate::platform::Dirs;
@@ -83,6 +84,12 @@ pub enum Overlay {
     None,
     /// The exact command, waiting for yes or no.
     Confirm(Box<Plan>),
+    /// More than one manager can take a program copied by hand: one plan for
+    /// each, waiting for the number of one.
+    Choose {
+        title: String,
+        choices: Vec<Plan>,
+    },
     /// Text that any key closes.
     Notice {
         title: String,
@@ -456,6 +463,23 @@ impl Screen {
                     }
                 };
             }
+            Overlay::Choose { title, mut choices } => {
+                match key.code {
+                    KeyCode::Char(digit @ '1'..='9') if usize::from(digit as u8 - b'0') <= choices.len() => {
+                        let chosen = choices.swap_remove(usize::from(digit as u8 - b'1'));
+                        self.overlay = if chosen.blocked.is_some() {
+                            Overlay::Notice { title, text: actions::describe(&chosen) }
+                        } else {
+                            Overlay::Confirm(Box::new(chosen))
+                        };
+                    }
+                    KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => {
+                        self.message = Some("Nothing was changed.".to_string());
+                    }
+                    _ => self.overlay = Overlay::Choose { title, choices },
+                }
+                return None;
+            }
             // Any key closes these.
             Overlay::Notice { .. } | Overlay::Help | Overlay::Running { .. } => return None,
             Overlay::None => {}
@@ -613,6 +637,25 @@ impl Session {
             return;
         }
         let dirs = Dirs::read(self.sys.as_ref());
+        // Two managers or more can take a program copied by hand: the user
+        // chooses one, then confirms its plan.
+        let adopters: Vec<AdopterKind> = item
+            .actions
+            .iter()
+            .filter(|action| action.verb == Verb::Adopt && action.how == How::Adopt)
+            .filter_map(AdopterKind::of)
+            .collect();
+        if verb == Verb::Adopt && adopters.len() >= 2 {
+            let plans: Result<Vec<Plan>, String> = adopters
+                .iter()
+                .map(|kind| adopt::plan_with(self.sys.as_ref(), &self.catalog, &dirs, &item, None, Some(kind.name())))
+                .collect();
+            screen.overlay = match plans {
+                Ok(choices) => Overlay::Choose { title, choices },
+                Err(why) => Overlay::Notice { title, text: why },
+            };
+            return;
+        }
         screen.overlay = match actions::plan(self.sys.as_ref(), &self.catalog, &dirs, &item, verb) {
             Err(why) => Overlay::Notice { title, text: why },
             Ok(plan) if plan.blocked.is_some() || plan.action.how == How::Hint => {
@@ -638,13 +681,17 @@ impl Session {
                 format!("Deleting {}", plan.item.paths.found),
                 "muster then reads the row again.".to_string(),
             ),
-            (How::Adopt, _) => (
-                format!("Adopt {name}"),
-                plan.action.short_command().unwrap_or_default(),
-                "mise prints nothing until it ends. A download can take a few minutes. muster then starts mise's \
-                 copy to check it, and only then moves the hand copy aside."
-                    .to_string(),
-            ),
+            (How::Adopt, _) => {
+                let manager = AdopterKind::of(&plan.action).map_or("The manager", AdopterKind::name);
+                (
+                    format!("Adopt {name}"),
+                    plan.action.short_command().unwrap_or_default(),
+                    format!(
+                        "{manager} prints nothing until it ends. A download can take a few minutes. muster then \
+                         starts {manager}'s copy to check it, and only then moves the hand copy aside."
+                    ),
+                )
+            }
             (_, verb) => (
                 format!("{} {name}", verb_title(verb)),
                 plan.action.short_command().unwrap_or_default(),

@@ -1,5 +1,9 @@
 # Managers: other things that install programs. A file in one of these folders
 # is listed as "managed by" that manager, and muster offers no action for it.
+# This holds also for a program the catalog identifies, when it is a single
+# file with no updater of its own: it is not a hand copy. A file in winget's
+# folders whose catalog entry has a winget id is updated and removed through
+# winget.
 #
 # Four managers have adapters in muster: mise, npm, uv tool and cargo install.
 # An adapter reads the manager's own records, and a file those records name is

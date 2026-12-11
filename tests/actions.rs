@@ -135,24 +135,54 @@ fn a_muster_from_before_self_update_is_sent_to_the_install_line() {
 }
 
 #[test]
-fn a_system_wide_install_gets_the_winget_command_to_run_by_hand() {
+fn a_system_wide_install_runs_winget_with_uac_or_hints_without_winget() {
+    let winget = r"C:\Users\sam\AppData\Local\Microsoft\WindowsApps\winget.exe";
     let (sys, report) = windows();
     let gh = row(&report, "GitHub CLI");
     assert!(gh.paths.found.starts_with(r"C:\Program Files"), "{}", gh.paths.found);
-    let hint = gh.action(Verb::Update).expect("a hint");
+    let update = gh.action(Verb::Update).expect("a winget update");
+    assert_eq!(update.how, How::Run);
+    assert_eq!(update.command, [winget, "upgrade", "--id", "GitHub.cli", "--exact"]);
+    assert!(
+        update.text.as_deref().is_some_and(|text| text.contains("administrator permission (UAC)")),
+        "{:?}",
+        update.text
+    );
+    assert!(gh.action(Verb::Remove).is_none());
+
+    // Even when Program Files is read-only, the winget plan is not blocked:
+    // Windows UAC elevates the installer after the user allows it, and winget
+    // runs on the terminal (never silently).
+    let mut machine = fixture("windows");
+    machine.add_read_only(r"C:\Program Files\GitHub CLI");
+    let (sys_ro, report_ro) = gather(machine);
+    let gh_ro = row(&report_ro, "GitHub CLI");
+    let planned = plan(sys_ro.as_ref(), &catalog(), &Dirs::read(sys_ro.as_ref()), gh_ro, Verb::Update).expect("a plan");
+    assert_eq!(planned.blocked, None, "{:?}", planned.blocked);
+    assert!(planned.is_winget());
+    assert!(!planned.asks_nothing(), "winget runs on the terminal so UAC and progress stay visible");
+    let shown = actions::describe(&planned);
+    assert!(shown.contains("Command:  winget upgrade --id GitHub.cli --exact"), "{shown}");
+    assert!(shown.contains("winget upgrades GitHub CLI (GitHub.cli)."), "{shown}");
+    assert!(shown.contains("Windows will ask for administrator permission (UAC)"), "{shown}");
+
+    // Without winget on PATH it falls back to a hint.
+    let no_winget = fixture("windows");
+    no_winget.remove_file(winget).expect("winget removed");
+    let (sys_hint, report_hint) = gather(no_winget);
+    let gh_hint = row(&report_hint, "GitHub CLI");
+    let hint = gh_hint.action(Verb::Update).expect("a hint");
     assert_eq!(hint.how, How::Hint);
-    assert!(hint.command.is_empty(), "muster does not run it");
+    assert!(hint.command.is_empty());
     assert_eq!(
         hint.text.as_deref(),
-        Some(
-            "It is installed for all users. Updating it needs administrator rights, which muster does not ask \
-             for. Run this yourself: winget upgrade --id GitHub.cli --exact"
-        )
+        Some("winget was not found on PATH. With winget, the command is: winget upgrade --id GitHub.cli --exact")
     );
-    // The plan shows the hint and stops there.
-    let plan = plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), gh, Verb::Update).expect("a plan");
-    assert_eq!(plan.blocked, hint.text);
-    assert!(gh.action(Verb::Remove).is_none());
+    let blocked = plan(sys_hint.as_ref(), &catalog(), &Dirs::read(sys_hint.as_ref()), gh_hint, Verb::Update)
+        .expect("a plan")
+        .blocked;
+    assert_eq!(blocked, hint.text);
+    drop(sys);
 }
 
 #[test]
@@ -780,4 +810,110 @@ fn the_linux_update_runs_through_the_npm_under_nvm() {
     actions::act(sys.clone(), catalog(), "opencode", Verb::Update, Options::default(), &mut prompter)
         .expect("reported");
     assert!(prompter.text().contains("opencode is still 2.5.0 (cannot tell)."), "{}", prompter.text());
+}
+
+const WINGET: &str = r"C:\Users\sam\AppData\Local\Microsoft\WindowsApps\winget.exe";
+
+/// The Windows machine with Helm in this folder, which comes first on PATH,
+/// in place of the hand copy in the tools folder.
+fn windows_with_helm_in(folder: &str) -> FakeSystem {
+    let mut sys = common::fixture("windows");
+    let helm = format!(r"{folder}\helm.exe");
+    sys.delete(r"C:\Users\sam\tools\helm.exe");
+    sys.add_file(&helm, "\u{0}helm.sh/helm/v4\u{0}");
+    sys.add_simple_run(&helm, &["version", "--short"], "v4.3.2+g8f1c4be\n");
+    let path = sys.env("PATH").unwrap_or_default();
+    sys.set_env("Path", &format!("{folder};{path}"));
+    sys
+}
+
+#[test]
+fn a_program_in_winget_s_folders_is_winget_s_and_goes_through_winget() {
+    let package =
+        r"C:\Users\sam\AppData\Local\Microsoft\WinGet\Packages\Helm.Helm_Microsoft.Winget.Source_8wekyb3d8bbwe";
+    for folder in [r"C:\Users\sam\AppData\Local\Microsoft\WinGet\Links", package] {
+        let (sys, report) = gather(windows_with_helm_in(folder));
+        let helm = row(&report, "Helm");
+        assert_eq!(helm.owner, muster::model::Owner::Manager { id: "winget".to_string(), name: "winget".to_string() });
+        assert!(
+            helm.evidence.iter().any(|fact| fact.fact == "owner" && fact.source == "inside a winget folder"),
+            "{:?}",
+            helm.evidence
+        );
+        let commands: Vec<(Verb, How, Vec<String>)> =
+            helm.actions.iter().map(|action| (action.verb, action.how, action.command.clone())).collect();
+        let command = |args: &[&str]| std::iter::once(WINGET).chain(args.iter().copied()).map(String::from).collect();
+        assert_eq!(
+            commands,
+            [
+                (Verb::Update, How::Run, command(&["upgrade", "--id", "Helm.Helm", "--exact"])),
+                (Verb::Remove, How::Run, command(&["uninstall", "--id", "Helm.Helm", "--exact"])),
+            ],
+            "no move aside and no adoption: it is not a hand copy"
+        );
+        let dirs = Dirs::read(sys.as_ref());
+        let remove = plan(sys.as_ref(), &catalog(), &dirs, helm, Verb::Remove).expect("a plan");
+        assert!(remove.is_winget() && !remove.asks_nothing() && remove.blocked.is_none(), "{remove:?}");
+        // It is current, so there is nothing to update.
+        let update = plan(sys.as_ref(), &catalog(), &dirs, helm, Verb::Update).expect("a plan");
+        assert_eq!(update.blocked.as_deref(), Some("Helm is current (4.3.2). There is nothing to update."));
+    }
+
+    // Without winget on PATH, the command is shown.
+    let machine = windows_with_helm_in(r"C:\Users\sam\AppData\Local\Microsoft\WinGet\Links");
+    machine.remove_file(WINGET).expect("winget removed");
+    let (_, report) = gather(machine);
+    let helm = row(&report, "Helm");
+    assert_eq!(helm.actions.len(), 1, "{:?}", helm.actions);
+    assert_eq!(helm.actions[0].how, How::Hint);
+    assert_eq!(
+        helm.actions[0].text.as_deref(),
+        Some("winget was not found on PATH. With winget, the command is: winget upgrade --id Helm.Helm --exact")
+    );
+}
+
+#[test]
+fn a_program_in_another_manager_s_folder_is_that_manager_s_and_only_listed() {
+    // chocolatey's folder is outside the home folder: it is not a
+    // system-wide install for winget to update.
+    let (sys, report) = gather(windows_with_helm_in(r"C:\ProgramData\chocolatey\bin"));
+    let helm = row(&report, "Helm");
+    assert_eq!(
+        helm.owner,
+        muster::model::Owner::Manager { id: "chocolatey".to_string(), name: "chocolatey".to_string() }
+    );
+    assert!(helm.actions.is_empty(), "{:?}", helm.actions);
+    assert_eq!(helm.installed.version.as_deref(), Some("4.3.2"), "it is still read");
+    let dirs = Dirs::read(sys.as_ref());
+    for (verb, word) in [(Verb::Update, "update"), (Verb::Remove, "remove"), (Verb::Adopt, "adopt")] {
+        assert_eq!(
+            plan(sys.as_ref(), &catalog(), &dirs, helm, verb).map(|_| ()),
+            Err(format!("muster offers no {word} for Helm: it is managed by chocolatey.")),
+        );
+    }
+
+    // scoop's shims are inside the home folder: not a hand copy either.
+    let (_, report) = gather(windows_with_helm_in(r"C:\Users\sam\scoop\shims"));
+    let helm = row(&report, "Helm");
+    assert_eq!(helm.owner, muster::model::Owner::Manager { id: "scoop".to_string(), name: "scoop".to_string() });
+    assert!(helm.actions.is_empty(), "no move aside and no adoption: {:?}", helm.actions);
+}
+
+#[test]
+fn a_linux_program_in_homebrew_s_folder_is_homebrew_s() {
+    let gh = "/home/linuxbrew/.linuxbrew/bin/gh";
+    let mut sys = FakeSystem::new(muster::platform::SystemKind::Linux);
+    sys.set_env("HOME", "/home/sam").set_env("PATH", "/home/linuxbrew/.linuxbrew/bin");
+    sys.add_file(gh, "\u{0}ELF github.com/cli/cli\u{0}");
+    sys.add_simple_run(gh, &["--version"], "gh version 2.106.0 (2026-12-01)\n");
+    sys.add_web(muster::system::fake::FakeWeb {
+        url: "https://github.com/cli/cli/releases/latest".to_string(),
+        location: Some("https://github.com/cli/cli/releases/tag/v2.106.0".to_string()),
+        ..Default::default()
+    });
+    let (_, report) = gather(sys);
+    let row = row(&report, "GitHub CLI");
+    assert_eq!(row.owner, muster::model::Owner::Manager { id: "homebrew".to_string(), name: "Homebrew".to_string() });
+    assert!(row.actions.is_empty(), "{:?}", row.actions);
+    assert_eq!(row.status.word, StatusWord::Current);
 }

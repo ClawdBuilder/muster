@@ -1,7 +1,8 @@
 //! Step 6 of finding items: each file goes into one group, first match wins.
 //!
 //! 1. A shim of mise, or a file in a tool folder of mise: mise's tool.
-//! 2. Identified by the catalog: an agent or a program.
+//! 2. Identified by the catalog: an agent or a program. A single file with no
+//!    updater, in a folder of a manager the catalog lists, is that manager's.
 //! 3. Claimed by a manager from its own records: a crate of `cargo install`,
 //!    a tool of `uv tool`, an npm global package.
 //! 4. In a folder that belongs to a manager the catalog lists.
@@ -20,7 +21,7 @@ use super::version::{RUN_LIMIT, VersionJob};
 use super::{LatestJob, LatestJobKind, Probe};
 use crate::actions::{Offer, offered, offered_for_leftover};
 use crate::catalog::{Catalog, DEFAULT_VERSION_PATTERN, Entry, EntryKind, InstallSpec, Source, SpecKind};
-use crate::managers::{LatestSource, ManagerClaim, ManagerInventory, mise};
+use crate::managers::{LatestSource, ManagerClaim, ManagerInventory, mise, winget};
 use crate::model::{
     Evidence, FileFacts, Install, InstallKind, Installed, InstalledState, Item, Kind, Latest, LatestState, Owner,
     Paths, Status, StatusWord, SystemRef,
@@ -143,8 +144,6 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
         None => catalog.entry(mise::ID).is_some_and(|entry| confirms(sys, dirs, entry, path)),
     });
     let managers = ManagerInventory::load(sys, dirs, scan, mise_program.map(|(_, path)| path));
-    let npm = managers.npm();
-    let mise = managers.mise_program();
 
     let mut sorted: Vec<Sorted> = Vec::with_capacity(scan.found.len());
     for (index, found) in scan.found.iter().enumerate() {
@@ -194,7 +193,7 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
             Sorted::Identity(identity) => identity,
         };
         if let Identity::Identified(identified) = identity {
-            let (item, job) = identified_item(sys, &system, dirs, found, identified, npm, mise);
+            let (item, job) = identified_item(sys, catalog, &system, dirs, found, identified, &managers);
             if item.latest.state == LatestState::Pending {
                 let kind = LatestJobKind::Catalog { entry: identified.entry.id.clone() };
                 latest_jobs.push(LatestJob { id: item.id.clone(), kind });
@@ -376,12 +375,12 @@ fn companion_item(system: &SystemRef, found: &Found, claim: &ManagerClaim, main:
 
 fn identified_item(
     sys: &dyn System,
+    catalog: &Catalog,
     system: &SystemRef,
     dirs: &Dirs,
     found: &Found,
     identified: &Identified,
-    npm: Option<&str>,
-    mise: Option<&str>,
+    managers: &ManagerInventory,
 ) -> (Item, Option<VersionJob>) {
     let (entry, spec) = (identified.entry, identified.spec);
     let item_kind = match entry.kind {
@@ -393,6 +392,11 @@ fn identified_item(
     item.evidence.extend(identified.evidence.iter().cloned());
 
     let in_home = dirs.in_home(&found.path);
+    // A single file with no updater of its own, in a folder that a manager
+    // of `catalog/managers.toml` keeps (winget's links, scoop's shims), is
+    // that manager's, not a hand copy and not a system-wide install.
+    let managed =
+        (spec.kind == SpecKind::File && spec.update.is_none()).then(|| manager_of(catalog, dirs, found)).flatten();
     item.install = Install {
         kind: match spec.kind {
             SpecKind::Npm => InstallKind::Npm,
@@ -404,18 +408,28 @@ fn identified_item(
         prefix: identified.prefix.clone(),
         requested: None,
     };
-    let (owner, why) = match spec.kind {
-        SpecKind::Npm => (Owner::Npm, "it is an npm global package"),
-        _ if spec.update.is_some() => (Owner::Itself, "it has its own update command"),
-        SpecKind::Folder => (Owner::Itself, "it keeps its own managed folder"),
-        SpecKind::Git => (Owner::Itself, "it is a git checkout it manages itself"),
-        SpecKind::File if in_home => (Owner::Nobody, "a single file in your home folder with no updater"),
-        SpecKind::File => (
+    let (owner, why) = match (spec.kind, &managed) {
+        (SpecKind::Npm, _) => (Owner::Npm, "it is an npm global package".to_string()),
+        _ if spec.update.is_some() => (Owner::Itself, "it has its own update command".to_string()),
+        (SpecKind::Folder, _) => (Owner::Itself, "it keeps its own managed folder".to_string()),
+        (SpecKind::Git, _) => (Owner::Itself, "it is a git checkout it manages itself".to_string()),
+        (SpecKind::File, Some(owner @ Owner::Manager { id, .. })) if id == winget::ID => {
+            (owner.clone(), "inside a winget folder".to_string())
+        }
+        (SpecKind::File, Some(owner)) => (owner.clone(), format!("inside a folder that {} keeps", owner.label())),
+        (SpecKind::File, None) if in_home => {
+            (Owner::Nobody, "a single file in your home folder with no updater".to_string())
+        }
+        (SpecKind::File, None) => (
             Owner::Manager { id: "system".to_string(), name: "a system-wide install".to_string() },
-            "it is outside your home folder",
+            "it is outside your home folder".to_string(),
         ),
     };
     item.evidence.push(Evidence::new("owner", owner.label(), why));
+    let managed_by = match &owner {
+        Owner::Manager { id, .. } if managed.is_some() => Some(id.clone()),
+        _ => None,
+    };
     item.owner = owner;
 
     let mut job = None;
@@ -454,8 +468,10 @@ fn identified_item(
         is_link: found.is_link,
         in_home,
         real_in_home: found.real.as_ref().is_ok_and(|real| dirs.in_home(real)),
-        npm,
-        mise,
+        npm: managers.npm(),
+        mise: managers.mise_program(),
+        winget: managers.winget(),
+        managed_by: managed_by.as_deref(),
         values: &values,
     });
     item.refresh_status();

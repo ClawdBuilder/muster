@@ -30,6 +30,7 @@ name = "Helm"
 commands = ["helm"]
 homepage = "https://github.com/helm/helm/releases"
 mise = "helm"
+winget = "Helm.Helm"
 
   [[program.install]]
   kind = "file"
@@ -47,6 +48,7 @@ name = "kubectl"
 commands = ["kubectl"]
 homepage = "https://kubernetes.io/releases/"
 mise = "kubectl"
+winget = "Kubernetes.kubectl"
 
   [[program.install]]
   kind = "file"
@@ -155,6 +157,7 @@ name = "MongoDB Shell"
 commands = ["mongosh"]
 homepage = "https://github.com/mongodb-js/mongosh/releases"
 mise = "mongosh"
+winget = "MongoDB.Shell"
 
   [[program.install]]
   kind = "file"

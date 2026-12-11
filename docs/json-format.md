@@ -79,9 +79,11 @@ starting `WSL (<distribution>):`. New codes may be added.
 | Field | Meaning |
 | --- | --- |
 | `verb` | `update`, `remove` or `adopt` |
-| `how` | `run`: a command. `move_aside`: muster moves the file to its restore folder. `delete`: muster deletes the file; only for a leftover of an update. `hint`: muster runs nothing and shows a link, or a command for you to run. `adopt`: muster runs the command, which has mise install the program, checks that mise's copy starts, and only then moves the file to its restore folder. |
+| `how` | `run`: a command. `move_aside`: muster moves the file to its restore folder. `delete`: muster deletes the file; only for a leftover of an update. `hint`: muster runs nothing and shows a link, or a command for you to run. `adopt`: muster runs the command, which has a manager (mise, or winget on Windows) install the program, checks that the manager's copy starts, and only then moves the file to its restore folder. |
 | `command` | For `run` and `adopt`: the program and its arguments, one per element. Empty otherwise. |
 | `text` | For `move_aside`, `delete`, `hint` and `adopt`: what will happen, in words. For `run`: the catalog's note about the command, or null. |
+
+An item can have more than one action with the same verb. A program copied by hand that both winget and mise can take has two `adopt` actions, in the order muster offers them: winget first, then mise. The first is the one `muster adopt` uses when no manager is named; the `a` key asks which. This adds no field: it is still format 1.
 
 Items read from WSL on Windows have no actions.
 

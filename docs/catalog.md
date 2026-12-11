@@ -123,7 +123,7 @@ group the row is listed under.
 | `name` | yes | The name shown in the list. |
 | `commands` | yes | The command names, as plain names without a path or an extension. Two entries may share a name (two programs are called `fly`); the sign tells them apart. |
 | `homepage` | no | An https address, shown when muster has no update command. |
-| `winget` | no | The program's id in winget, such as `GitHub.cli`. When the program is installed for all users on Windows, updating it needs administrator rights. muster then shows the winget command for you to run; it does not run it. |
+| `winget` | no | The program's id in winget, such as `GitHub.cli`. When the program is installed for all users on Windows and `winget` is on PATH, muster offers `winget upgrade --id <id> --exact` on the terminal (Windows prompts for UAC permission for the installer each time). When `winget` is not on PATH, muster shows the command as a hint. A copy you made by hand in your home folder can be handed to winget with `muster adopt` (`winget install --id <id> --exact`); a copy in winget's own folders is updated and removed through winget. Letters, digits and `._+-` only. |
 | `settings` | no | Folders with the program's settings. muster never touches them. It names them when the program is removed. |
 | `mise` | no | The program's tool name in mise, such as `gh` or `aqua:cli/cli`. A mise shim of this tool is shown with the entry's name; mise stays its owner, and its update and removal go through mise. It also lets `muster adopt` hand a copy of the program you made by hand to mise; see below. Letters, digits and `._+-/:@` only, not starting with `-`. |
 | `install` | yes | One or more ways the program can be installed. See below. |
@@ -173,7 +173,13 @@ is on.
 `[[manager]]` entries name the folders that another installer owns. A file in
 such a folder is listed as "managed by" that manager, and muster offers no
 action on it, unless one of the four managers below claims it from its own
-records.
+records. This holds also for a file a program entry identifies, when its
+install is a single file with no `update` command: it is the manager's, not a
+hand copy, so it is not moved aside or adopted. One exception: a file in
+winget's folders (`Links` and `Packages` under
+`%LOCALAPPDATA%\Microsoft\WinGet`) whose entry has a `winget` id is updated
+with `winget upgrade --id <id> --exact` and removed with
+`winget uninstall --id <id> --exact`, on the terminal.
 
 ```toml
 [[manager]]
@@ -232,12 +238,15 @@ that row.
 *   It runs `update` and removal commands only after showing the exact
     command and getting a "yes".
 *   It offers `adopt` only for a program identified by an entry with a
-    `mise` field, whose file is in your home folder (or is a link there to
-    a file there), that nothing else manages and that does not update
-    itself. The tool comes from the `mise` field only; muster never guesses
-    one from the file name. It runs `mise use --global <tool>@<version>`,
-    checks that mise's copy starts with the install's `version_args`, and
-    only then moves your copy to the restore folder.
+    `mise` field, or on Windows a `winget` field, whose file is in your home
+    folder (or is a link there to a file there), that nothing else manages
+    and that does not update itself. The tool or id comes from those fields
+    only; muster never guesses one from the file name. It runs
+    `mise use --global <tool>@<version>` or
+    `winget install --id <id> --exact`, checks that the manager's copy
+    starts with the install's `version_args`, and only then moves your copy
+    to the restore folder. On Windows, when both managers are on PATH, both
+    are offered and winget comes first.
 *   It reads at most 256 KB of the `file` of an `update_value` and keeps
     only the values the pattern matches. A value that starts with `-` is
     left out, so that the program cannot read it as an option.

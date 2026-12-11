@@ -20,8 +20,9 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::theme::{Depth, Theme};
 use super::{Line, MANAGED, Overlay, Screen, needs_attention};
-use crate::actions;
+use crate::actions::{self, Plan};
 use crate::holds;
+use crate::managers::AdopterKind;
 use crate::model::{Action, How, InstalledState, Item, Kind, LatestState, StatusWord, Verb};
 use crate::output::table;
 
@@ -798,17 +799,22 @@ fn record_lines(item: &Item, theme: &Theme, width: usize) -> Vec<TextLine<'stati
     }
     for (verb, name, key) in [(Verb::Update, "Update", "u"), (Verb::Remove, "Remove", "x"), (Verb::Adopt, "Adopt", "a")]
     {
-        if let Some(action) = item.action(verb) {
+        // Every action of the verb: a program copied by hand can have one
+        // adoption for each manager that could take it. The key opens the
+        // first, or the chooser.
+        for (index, action) in item.actions.iter().filter(|action| action.verb == verb).enumerate() {
             // A hint only says what to do by hand, and a held row's update or
             // adoption is paused, so both are quieter than an active key.
             let pieces = if action.how == How::Hint {
                 vec![(action_text(action), muted)]
             } else if item.is_held() && matches!(verb, Verb::Update | Verb::Adopt) {
                 vec![(action_text(action), muted), ("  (held)".to_string(), muted)]
-            } else {
+            } else if index == 0 {
                 vec![(action_text(action), second), (format!("  ({key})"), theme.strong())]
+            } else {
+                vec![(action_text(action), second)]
             };
-            field(name, &pieces);
+            field(if index == 0 { name } else { "" }, &pieces);
         }
     }
     if item.actions.is_empty() {
@@ -1135,7 +1141,7 @@ const HELP_KEYS: [(&str, &str); 15] = [
     ("u", "update the row: shows the command and asks first"),
     ("x", "remove the row: shows what will happen and asks first"),
     ("h", "hold the row at its version, or release the hold"),
-    ("a", "adopt the row: hand a copy made by hand to mise"),
+    ("a", "adopt the row: hand a copy made by hand to winget or mise"),
     ("r", "read everything again"),
     ("m", "list the programs that something else manages"),
     ("n", "show the notes"),
@@ -1247,6 +1253,40 @@ fn confirm_lines(text: &str, inside: usize, theme: &Theme) -> Vec<TextLine<'stat
                 _ => vec![Span::styled(piece, value_style)],
             };
             lines.push(TextLine::from(spans));
+        }
+    }
+    lines
+}
+
+/// The managers that can take a program, one under the other: its number
+/// and name stand out, then what sets it apart, the exact command, and why it
+/// cannot run here when it cannot.
+fn choice_lines(choices: &[Plan], inside: usize, theme: &Theme) -> Vec<TextLine<'static>> {
+    let mut lines: Vec<TextLine<'static>> = Vec::new();
+    // The text under a choice starts under its name.
+    let indent = "   ";
+    let room = inside.saturating_sub(indent.len());
+    for (index, plan) in choices.iter().enumerate() {
+        if index > 0 {
+            lines.push(TextLine::default());
+        }
+        let kind = AdopterKind::of(&plan.action);
+        let name = kind.map_or("?", AdopterKind::name);
+        let summary = kind.map(|kind| kind.adopter().summary()).unwrap_or_default();
+        lines.push(TextLine::from(vec![
+            Span::styled(format!("{}", index + 1), theme.strong()),
+            Span::styled("  ", theme.second()),
+            Span::styled(name.to_string(), theme.strong()),
+            Span::styled(format!(" — {summary}"), theme.second()),
+        ]));
+        let command = plan.action.short_command().unwrap_or_default();
+        for piece in wrap(&command, room) {
+            lines.push(TextLine::from(vec![Span::raw(indent), Span::styled(piece, theme.second())]));
+        }
+        if let Some(blocked) = &plan.blocked {
+            for piece in wrap(&format!("(blocked: {blocked})"), room) {
+                lines.push(TextLine::from(vec![Span::raw(indent), Span::styled(piece, theme.muted())]));
+            }
         }
     }
     lines
@@ -1451,6 +1491,13 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
             ]);
             let lines = confirm_lines(&actions::describe(plan), panel_inside(area), theme);
             panel(frame, area, "Confirm", lines, Some(foot), true, theme);
+        }
+        Overlay::Choose { title, choices } => {
+            let foot = TextLine::from(Span::styled(
+                format!(" Press 1–{} to choose, esc to cancel. ", choices.len()),
+                theme.muted(),
+            ));
+            panel(frame, area, title, choice_lines(choices, panel_inside(area), theme), Some(foot), false, theme);
         }
         Overlay::Notice { title, text } => {
             let foot = TextLine::from(Span::styled(" Press any key. ", theme.muted()));

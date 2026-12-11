@@ -25,8 +25,8 @@ catalog that stays small. It has three tiers:
     well: coding agents, programs that update themselves, and programs with
     special rules, such as Concourse `fly`.
 3.  **Programs nobody manages.** muster reads what a Go program says about
-    itself without running it, can hand a known program to mise
-    (`muster adopt`), and lets the user hold a program at its version
+    itself without running it, can hand a known program to winget on
+    Windows or to mise (`muster adopt`), and lets the user hold a program at its version
     (`muster hold`).
 
 Everything here was built in v0.2.0. JSON format 1 is unchanged: every new
@@ -126,7 +126,7 @@ question for a file on PATH: is this yours? A "yes" is a claim.
 | `ManagerInventory` | What every adapter read, loaded once per scan. Holds mise's tools, uv's receipts, cargo's record and the npm on PATH. |
 | `ManagerClaim` | An adapter's answer for one file: the owner, the package, the installed version, the evidence, where the latest version comes from, and the actions. Its `group` is the same for every file of one install. |
 | `LatestSource` | Where a claimed row's latest version is read: a job of its own (npm registry, PyPI, crates.io index), one batched call to mise, or nowhere. |
-| `Adopter` | A manager that can take over a program copied by hand. mise is the only one; another joins by answering the same questions. |
+| `Adopter` | A manager that can take over a program copied by hand: its name, what sets it apart, the catalog field it reads, its install and undo commands, and whether its install can ask the user something while it runs. `AdopterKind` lists the two (winget on Windows, mise on both systems) in the order they are offered. How the new copy is found differs, so that part is in `actions::adopt`. |
 | `manager_actions` | Builds the manager's update and remove commands, or a hint with the command when the manager is not on PATH. Every adapter uses it, so the wording of a hint is the same for all. |
 
 The four adapters:
@@ -201,14 +201,17 @@ does not promote it to a program, and the module path is never sent
 anywhere.
 
 **Adoption** (`src/actions/adopt.rs`). `muster adopt <id>` hands a program
-the catalog knows to mise. It is offered only when all of these hold:
+the catalog knows to a manager: winget on Windows, or mise. It is offered only
+when all of these hold:
 
-*   The catalog identified the file, and the entry has a `mise` field. The
-    tool comes from that field only.
+*   The catalog identified the file, and the entry has a `winget` field (on
+    Windows) or a `mise` field. The id or tool comes from that field only.
 *   The file is a plain file in the home folder, or a link there to a file
     there.
 *   Nothing else manages it, and it has no update command of its own.
-*   mise is on PATH and identified. Without it, the action is a hint.
+*   The manager is on PATH (mise also identified). One action is offered
+    for each such manager, winget first on Windows. With none on PATH, one
+    hint names what to install.
 
 **Holds** (`src/holds.rs`). `muster hold <id>` writes the row's id, name,
 version, reason and date to `holds.toml`. A held row is read in full but
@@ -269,37 +272,96 @@ folders named `shims`, and mise's own shims folder.
 
 ### The adoption protocol
 
-The plan (`adopt::plan`) checks, before it is shown:
+The plan (`adopt::plan_with`) takes the manager the user named (`--to`, or
+the choice on the screen), or the first the row offers. It refuses `--to
+winget` on Linux ("winget is only available on Windows.") and explains a
+manager the row does not offer: the catalog names no id for it, or it is not
+on PATH. It checks, before it is shown:
 
 *   The row is still a hand copy in the home folder, and is not held.
 *   The version asked for is `latest` or plain numbers such as `3` or
-    `3.14.0`.
-*   **mise's shims folder is on PATH.** Otherwise the plan is blocked with
-    the line to add: once the hand copy is moved, the command would not be
-    found.
+    `3.14.0`. For winget a version other than `latest` becomes
+    `--version <version>`, which winget matches exactly.
+*   **For mise, its shims folder is on PATH.** Otherwise the plan is blocked
+    with the line to add: once the hand copy is moved, the command would not
+    be found. winget has no such folder, and the plan asks for none.
 *   The hand copy's folder can be written.
 *   **Version warnings.** For `latest`, when the newest release crosses a
     major version, a warning gives the command that stays on the current one
-    (`muster adopt helm --version 3`). When the published version is older
-    than the hand copy, a warning says mise would install the older one.
+    (`muster adopt helm --version 3`; for winget, which installs exact
+    versions only, `--to mise --version 3` when the entry has a mise tool).
+    When the published version is older than the hand copy, a warning says
+    the manager would install the older one.
+*   For winget chosen by default while mise is offered too, a last line names
+    the other way: `muster adopt <id> --to mise`.
 *   A running copy is named, with its process numbers.
 
 Then, each step only after the one before it worked (`adopt::carry_out`):
 
-1.  `mise use --global <tool>@<version>` installs the tool. On a failure the
-    hand copy is not touched, and the last lines of mise's output are shown.
-2.  muster finds mise's new shim for the command and starts it **by its full
-    path**, with the catalog's version arguments and a 10-second limit. By
-    full path, so that PATH cannot run the hand copy instead. When the shim
-    is missing or does not start, the hand copy is not touched and the
-    message gives mise's undo command.
+1.  `mise use --global <tool>@<version>` or `winget install --id <id>
+    --exact` installs the program. On a failure the hand copy is not touched,
+    and the last lines of the output are shown. The GitHub token tip is
+    mise's only. winget runs on the plain terminal (`Plan::asks_nothing` is
+    false), so the Windows administrator prompt (UAC), winget's source
+    agreement and its progress are seen; declining UAC is a failure like any
+    other.
+2.  muster finds the manager's new copy and starts it **by its full path**,
+    with the catalog's version arguments and a 10-second limit. By full path,
+    so that PATH cannot run the hand copy instead. For mise it is the shim.
+    For winget (`winget::find_new_copy`), any file other than the hand copy,
+    in this order: winget's `Links` folder; a folder of its `Packages` folder
+    whose name holds the id, up to three levels down; a folder on PATH; a
+    folder directly inside Program Files, Program Files (x86), the local
+    application data folder or its `Programs` folder, or its `bin`. The last
+    two only when the catalog confirms the file, so another program of the
+    same name is never started. When there is no copy, or it does not start,
+    the hand copy is not touched and the message gives the manager's undo
+    command.
 3.  The hand copy goes to the restore folder (`restore::move_aside`). A link
     inside the home folder to a file inside it is moved as a link, never
     followed; the file it leads to stays. If the move fails, the half-made
     restore entry is removed.
 4.  muster reads the rows again, logs the action, and names the undo:
-    `muster restore <entry>`, then `mise unuse --global <tool>`. On Linux it
-    adds `hash -r`, because a running shell may still remember the old path.
+    `muster restore <entry>`, then `mise unuse --global <tool>` or
+    `winget uninstall --id <id> --exact`. An installer that added a folder to
+    PATH changed it for new terminals only; when the new row is not found,
+    muster says where winget put the program and to open a new terminal. On
+    Linux it adds `hash -r`, because a running shell may still remember the
+    old path.
+
+### Choosing a manager
+
+On Windows a program can be offered to both winget and mise. Its row then
+has two `adopt` actions, winget first; JSON format 1 is unchanged. winget is
+the default, as the manager that comes with Windows; mise is the choice for
+a user-scope install with no administrator prompt, or for staying on a major
+version.
+
+*   **Command line.** `muster adopt <id> --to winget` or `--to mise`. Without
+    `--to`, the first action is planned.
+*   **Screen.** `a` on a row with two or more adoptions opens a chooser
+    (`Overlay::Choose`): one plan for each manager, with its command and a
+    muted "(blocked: ...)" when it cannot run here. A number picks one: a
+    blocked plan opens a notice with the reason, any other the confirmation.
+    Esc, `q` or `n` close it and change nothing. The chooser is a solid
+    panel: it is a choice, and the confirmation after it is the dashed gate.
+    With one adoption, `a` goes straight to the confirmation, as before.
+*   **The record.** The detail of the row lists every adoption under
+    "Adopt", with the key `(a)` on the first.
+
+### Files in a manager's folder
+
+A single file with no update command of its own, identified by the
+catalog, in a folder of a `[[manager]]` entry is that manager's
+(`classify::identified_item` asks `manager_of` before it calls the file a
+hand copy or a system-wide install). It is not moved aside or adopted. For
+winget's `Links` and `Packages` folders and an entry with a `winget` id, its
+actions are `winget upgrade --id <id> --exact` and
+`winget uninstall --id <id> --exact`, on the terminal, or a hint when winget
+is not on PATH. Any other manager's file (scoop, chocolatey, Homebrew) gets
+no action, as before for files the catalog did not identify. After a
+portable winget adoption the new row is therefore winget's, and offers no
+adoption.
 
 ### Holds
 
@@ -358,7 +420,7 @@ to show its latest version.
 
 All tests use `FakeSystem` (`src/system/fake.rs`): a made-up machine with its
 own files, links, environment, programs and web answers. No test touches the
-real machine or the network. There are 240 tests, run on Windows and in WSL.
+real machine or the network. There are 268 tests, run on Windows and in WSL.
 The ones for this design:
 
 *   `tests/managers.rs`: claims by mise, npm, uv and cargo on both systems;
@@ -370,7 +432,12 @@ The ones for this design:
     out of the home folder; no mise, no shims on PATH, no verified tool and a
     held row each refused; a failing mise and a shim that does not start each
     leaving the hand copy in place; the major-version and older-version
-    warnings; `--version`; the token tip; `a` in the screen.
+    warnings; `--version`; the token tip; `a` in the screen. For winget: the
+    offered command and plan; adoption through a link, a package folder and
+    Program Files, with and without the folder on PATH; a failing winget, a
+    missing copy and a copy that does not start each leaving the hand copy
+    in place, with no token tip; both managers offered, `--to` on both
+    systems; the row in winget's folders afterwards.
 *   `tests/gobuild.rs`: build information read from made-up Linux and
     Windows programs, a block across two reads, damaged blocks, a program
     outside the home folder not read, and an unknown Go program never run or
@@ -389,6 +456,10 @@ The ones for this design:
     package, a `uv tool` tool and a `cargo install` crate each show their
     versions, update and remove.
 *   `muster adopt` of a hand copy, then `muster restore` and `mise unuse`.
+*   On Windows, `muster adopt helm` through winget (a portable package) and
+    `muster adopt pandoc` (an installer in Program Files, with UAC), then
+    `muster restore` and `winget uninstall`. The chooser in the screen with
+    both winget and mise on PATH.
 *   A Go program built from a public module shows its build information and
     the `adopt hint`.
 *   `muster hold`, then `muster update` refused, then `muster unhold`.
@@ -396,10 +467,12 @@ The ones for this design:
 
 ## Left open
 
-*   **More adapters.** pipx, Homebrew, scoop and winget are passive today.
-    Each would answer the same questions as the four adapters.
-*   **More adopters.** mise is the only manager that takes over hand copies.
-    The `Adopter` trait is the place for another.
+*   **More adapters.** pipx, Homebrew and scoop are passive today, and
+    winget acts only on files in its own folders and system-wide installs
+    with a catalog id; muster reads none of its records. Each would answer
+    the same questions as the four adapters.
+*   **More adopters.** winget and mise take over hand copies. The `Adopter`
+    trait and `AdopterKind` are the place for another.
 *   **Adopting an unknown Go program.** The `adopt hint` names a mise line
     but muster does not run it, because the tool would be guessed from the
     file's build information rather than named by the catalog.

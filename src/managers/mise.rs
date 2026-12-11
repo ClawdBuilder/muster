@@ -420,6 +420,14 @@ impl super::Adopter for Adoption {
         "https://mise.jdx.dev"
     }
 
+    fn summary(&self) -> &'static str {
+        "user-scope, no UAC, version pinning"
+    }
+
+    fn package_word(&self) -> &'static str {
+        "mise tool"
+    }
+
     fn package(&self, entry: &Entry) -> Option<String> {
         entry.mise.clone().filter(|tool| is_mise_tool(tool))
     }
@@ -428,11 +436,19 @@ impl super::Adopter for Adoption {
         vec![program.to_string(), "use".to_string(), "--global".to_string(), format!("{package}@{spec}")]
     }
 
-    fn launcher_folder(&self, sys: &dyn System, dirs: &Dirs) -> Option<String> {
-        shims_folder(sys, dirs)
+    fn undo_command(&self, package: &str) -> String {
+        format!("mise unuse --global {package}")
     }
 
-    fn path_advice(&self, sys: &dyn System, dirs: &Dirs, folder: &str) -> String {
+    fn asks_while_running(&self) -> bool {
+        false
+    }
+}
+
+impl Adoption {
+    /// How to put mise's shims folder on PATH, in words. The line to copy
+    /// goes last.
+    pub fn path_advice(&self, sys: &dyn System, dirs: &Dirs, folder: &str) -> String {
         let kind = sys.kind();
         // The folder as the user would write it: from the home folder, or
         // from the local application data folder on Windows.
@@ -458,10 +474,6 @@ impl super::Adopter for Adoption {
                 )
             }
         }
-    }
-
-    fn undo_command(&self, package: &str) -> String {
-        format!("mise unuse --global {package}")
     }
 }
 

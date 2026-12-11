@@ -1,10 +1,12 @@
 //! Update, remove and adopt.
 //!
 //! muster runs an item's own command, or the command of the manager that
-//! installed it (npm, mise, uv, cargo), and only after the user has seen the
-//! exact command and confirmed it. It never asks for more rights: a command
-//! that needs them is shown and left to the user. [`adopt`] hands a program
-//! copied by hand to a manager.
+//! installed it (npm, mise, uv, cargo, or winget on Windows), and only after
+//! the user has seen the exact command and confirmed it. muster itself never
+//! runs as administrator or with sudo: for a system-wide Windows install,
+//! `winget` runs from the user's normal account and Windows prompts for
+//! administrator permission (UAC) for the installer each time. [`adopt`] hands
+//! a program copied by hand to a manager.
 
 use std::io;
 use std::sync::Arc;
@@ -12,7 +14,7 @@ use std::time::Duration;
 
 use crate::catalog::{Catalog, Entry, InstallSpec, SpecKind};
 use crate::checks::{self, Options};
-use crate::managers::{mise, npm};
+use crate::managers::{AdopterKind, mise, npm, winget};
 use crate::model::{Action, How, InstallKind, Item, Kind, Owner, StatusWord, Verb};
 use crate::output::table::human_size;
 use crate::platform::{Dirs, SystemKind};
@@ -39,6 +41,12 @@ pub struct Offer<'a> {
     /// The mise that PATH leads to, when the catalog identified it. A program
     /// copied by hand can be handed to it.
     pub mise: Option<&'a str>,
+    /// The winget that PATH leads to on Windows.
+    pub winget: Option<&'a str>,
+    /// The id of the manager whose folder the file is in, from
+    /// `catalog/managers.toml`, for a single file with no updater of its own.
+    /// Such a file is the manager's, not a hand copy.
+    pub managed_by: Option<&'a str>,
     /// The values the program's settings hold for its update command, when
     /// the catalog names such a file.
     pub values: &'a [String],
@@ -50,6 +58,15 @@ pub fn offered(offer: &Offer) -> Vec<Action> {
     if let (SpecKind::Npm, Some(package)) = (offer.spec.kind, &offer.spec.package) {
         // An npm package gets npm's own commands and nothing else.
         return npm::actions(offer.npm, package, offer.entry.latest.npm_tag(), true);
+    }
+
+    if let Some(manager) = offer.managed_by {
+        // A file in winget's own folders is updated and removed through
+        // winget. Any other manager's file is only listed.
+        return match (manager, offer.kind, winget::id_of(offer.entry)) {
+            (winget::ID, SystemKind::Windows, Some(id)) => winget::managed_actions(offer.winget, id),
+            _ => Vec::new(),
+        };
     }
 
     let mut actions = Vec::new();
@@ -90,18 +107,43 @@ pub fn offered(offer: &Offer) -> Vec<Action> {
         }
         (None, _) => {
             let note = note.as_ref().map(|note| format!(" {note}")).unwrap_or_default();
-            let text = match (offer.in_home, offer.kind, &offer.entry.winget) {
-                (true, _, _) => format!("muster has no update command for this install.{note}{see}"),
-                // The command goes last, so that it is easy to copy.
-                (false, SystemKind::Windows, Some(id)) => format!(
-                    "It is installed for all users. Updating it needs administrator rights, which muster does \
-                     not ask for. Run this yourself: winget upgrade --id {id} --exact"
-                ),
-                (false, _, _) => {
-                    format!("It is outside your home folder; update it the way it was installed.{see}")
+            match (offer.in_home, offer.kind, &offer.entry.winget, offer.winget) {
+                (false, SystemKind::Windows, Some(id), Some(winget)) => {
+                    actions.push(Action {
+                        verb: Verb::Update,
+                        how: How::Run,
+                        command: vec![
+                            winget.to_string(),
+                            "upgrade".to_string(),
+                            "--id".to_string(),
+                            id.clone(),
+                            "--exact".to_string(),
+                        ],
+                        text: Some(
+                            "Windows will ask for administrator permission (UAC) before the installer runs."
+                                .to_string(),
+                        ),
+                    });
                 }
-            };
-            actions.push(hint(Verb::Update, text));
+                (false, SystemKind::Windows, Some(id), None) => {
+                    actions.push(hint(
+                        Verb::Update,
+                        format!(
+                            "winget was not found on PATH. With winget, the command is: winget upgrade --id {id} --exact"
+                        ),
+                    ));
+                }
+                (true, _, _, _) => {
+                    actions
+                        .push(hint(Verb::Update, format!("muster has no update command for this install.{note}{see}")));
+                }
+                (false, _, _, _) => {
+                    actions.push(hint(
+                        Verb::Update,
+                        format!("It is outside your home folder; update it the way it was installed.{see}"),
+                    ));
+                }
+            }
         }
     }
     if offer.spec.kind == SpecKind::File && offer.in_home && !offer.is_link {
@@ -149,10 +191,32 @@ impl Plan {
     /// deletion that muster does itself. The screen stays open for these.
     pub fn asks_nothing(&self) -> bool {
         match self.action.how {
-            How::MoveAside | How::Delete | How::Adopt => true,
-            How::Run => self.item.install.kind.manager().is_some() || self.is_own(),
+            How::MoveAside | How::Delete => true,
+            // mise's install asks nothing; winget's may bring up the Windows
+            // administrator prompt (UAC) or a source agreement.
+            How::Adopt => !AdopterKind::of(&self.action).is_some_and(|kind| kind.adopter().asks_while_running()),
+            How::Run => !self.is_winget() && (self.item.install.kind.manager().is_some() || self.is_own()),
             How::Hint => false,
         }
+    }
+
+    /// True when the action is a winget upgrade, or a winget uninstall, on
+    /// Windows. winget runs on the terminal from the user's normal account,
+    /// and Windows asks for administrator permission (UAC) for the installer
+    /// itself.
+    pub fn is_winget(&self) -> bool {
+        let subcommand = match self.verb {
+            Verb::Update => "upgrade",
+            Verb::Remove => "uninstall",
+            Verb::Adopt => return false,
+        };
+        self.item.system.kind == SystemKind::Windows
+            && self.action.how == How::Run
+            && self.action.command.first().is_some_and(|program| {
+                let name = SystemKind::Windows.file_name(program).to_lowercase();
+                name == "winget" || name == "winget.exe"
+            })
+            && self.action.command.get(1).is_some_and(|argument| argument == subcommand)
     }
 
     /// The command muster runs after the action's own one succeeds: after
@@ -449,6 +513,17 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
                 ));
             }
             kind.parent(&item.paths.found).unwrap_or_default()
+        }
+        _ if plan.is_winget() => {
+            let id = plan.action.command.get(3).map(String::as_str).unwrap_or(name);
+            plan.changes.push(match verb {
+                Verb::Remove => format!("winget uninstalls {name} ({id})."),
+                _ => format!("winget upgrades {name} ({id})."),
+            });
+            plan.changes.extend(plan.action.text.clone());
+            // Windows UAC elevates the installer after the user allows it, so
+            // muster does not require write access to Program Files beforehand.
+            String::new()
         }
         _ => {
             plan.changes.push(if own {
@@ -750,7 +825,8 @@ pub fn act(
     act_with(sys, catalog, wanted, options, prompter, &|sys, catalog, dirs, item| plan(sys, catalog, dirs, item, verb))
 }
 
-/// Works out a plan for a row: `plan`, or `adopt::plan` with a version.
+/// Works out a plan for a row: `plan`, or `adopt::plan_with` with a version
+/// and a manager.
 pub(crate) type Planner<'a> = dyn Fn(&dyn System, &Catalog, &Dirs, &Item) -> Result<Plan, String> + 'a;
 
 /// Finds the row, makes its plan, shows it, asks, carries it out and shows

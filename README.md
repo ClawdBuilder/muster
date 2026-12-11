@@ -22,7 +22,7 @@ It covers programs in three ways:
 
     The installed version comes from the manager's records, and updates and removals go through the manager's own commands.
 2.  **Through a small built-in catalog.** Coding agents (claude, codex, pi and others), programs that update themselves, and programs with special rules, such as Concourse `fly`, which must match its server. The catalog says how to recognise each one and where its latest version is published. You can add your own entries; see `docs/catalog.md`.
-3.  **Safely, when nobody manages them.** A program you copied by hand is never run unless the catalog identifies it. For an unknown Go program, muster reads the build information Go writes into the file, without running it. A program the catalog names can be handed to mise with `muster adopt`, so that mise updates it from then on.
+3.  **Safely, when nobody manages them.** A program you copied by hand is never run unless the catalog identifies it. For an unknown Go program, muster reads the build information Go writes into the file, without running it. A program the catalog names can be handed to winget (on Windows) or mise with `muster adopt`, so that the manager updates it from then on.
 
 You can also hold a program at its version (`muster hold`), so that it stops asking for an update. On Windows, `--wsl` adds the programs of the WSL system to the same list.
 
@@ -30,7 +30,7 @@ You can also hold a program at its version (`muster hold`), so that it stops ask
 
 *   **It never runs a file it has not identified.** A file is identified only when its name matches a catalog entry and one more sign matches, or when a manager's own records name it. A file that matches by name alone is shown as "likely", gets no version and is never run.
 *   **It never acts without asking.** Every update, removal, adoption and deletion shows the exact command or change first, and waits for a "yes".
-*   **It never asks for administrator or sudo rights.** A command that needs them is shown for you to run.
+*   **It never runs as administrator or with sudo.** On Windows, a system-wide program with a `winget` ID can be updated through `winget` from your normal account: muster asks first, hands the terminal to `winget`, and Windows prompts for UAC permission for the installer each time. On Linux, commands that need sudo are only shown for you to run.
 *   **It never sends private names over the network.** An npm package marked `"private": true` is never looked up on the public registry. A package with its own registry is asked about there only. The module path of an unknown Go program is never sent anywhere.
 *   **It moves instead of deleting.** Removing a program you copied by hand moves it to muster's restore folder. `muster restore` puts it back. Only a leftover of an update (an old copy an updater left beside the program) is deleted, after a "yes".
 
@@ -122,6 +122,33 @@ Set these before you run an install script:
 
 For example, in PowerShell: `$env:MUSTER_VERSION = 'v0.2.0'; irm https://raw.githubusercontent.com/ClawdBuilder/muster/main/install.ps1 | iex`. On Linux: `curl -fsSL https://raw.githubusercontent.com/ClawdBuilder/muster/main/install.sh | MUSTER_VERSION=v0.2.0 sh`.
 
+## Hand programs copied by hand to winget (Windows)
+
+On Windows, a program you copied by hand can also be handed to `winget`, the package manager that comes with Windows. There is nothing to set up: muster uses the `winget` on your PATH, and only for programs whose catalog entry names a winget id (`gh`, `helm`, `kubectl`, `mongosh` and `pandoc`; see the `winget` field in `docs/catalog.md`).
+
+```powershell
+muster adopt helm
+```
+
+muster shows what it will do and asks first. Then:
+
+1.  `winget install --id Helm.Helm --exact` runs in the terminal, from your normal account. When the installer needs administrator rights, Windows asks you for them (UAC); muster never asks for them itself.
+2.  muster finds winget's copy (in winget's `Links` or `Packages` folder, on PATH, or in the folder the installer chose, such as `C:\Program Files\...`) and starts it by its full path, to check that it runs.
+3.  Only then does muster move your hand copy to its restore folder.
+
+If winget fails, or you decline the UAC prompt, or its copy does not start, your hand copy is not touched. When the installer added a new folder to PATH, open a new terminal so that the updated PATH takes effect. A program in winget's own folders is then shown as managed by winget, and `u` and `x` run `winget upgrade` and `winget uninstall` for it.
+
+When both winget and mise can take a program, winget is the default. Name the manager to choose:
+
+```powershell
+muster adopt helm --to mise     # user-scope, no UAC, can stay on a major version
+muster adopt helm --to winget
+```
+
+In the screen, `a` on such a row opens a chooser: press `1` or `2`, then confirm. winget installs exact versions only (`--version 3.14.0`); mise can keep a program on a major version (`--version 3`).
+
+To undo a winget adoption: `muster restore <entry>`, then `winget uninstall --id <id> --exact`.
+
 ## Optional setup: manage hand-installed programs with mise
 
 A program you downloaded and copied into a folder yourself (`gh`, `helm`, `kubectl` and the like) has nobody to update it. muster can hand it to [mise](https://mise.jdx.dev), which installs programs from their publishers' releases and keeps them up to date. You need this only if you want muster to update such programs for you.
@@ -190,7 +217,7 @@ muster adopt helm --version 3
 
 mise then keeps `helm` on 3.x, and muster's latest version for it follows that.
 
-`adopt` works for a program the catalog names a mise tool for (see the `mise` field in `docs/catalog.md`), whose file is in your home folder and that nothing else manages. In the screen, press `a` on its row.
+`adopt` works for a program the catalog names a mise tool for (see the `mise` field in `docs/catalog.md`), whose file is in your home folder and that nothing else manages. In the screen, press `a` on its row. On Windows, when winget can take the program too, `muster adopt` uses winget unless you add `--to mise`, and `a` in the screen asks which.
 
 To undo an adoption:
 
@@ -222,7 +249,7 @@ A held row is still read in full, so its latest version stays in sight. It is sh
 | `muster list` | Prints the list. `--json` prints JSON (see `docs/json-format.md`). `--kind agents` (or `programs`, `scripts`, `leftovers`, `unknown`) shows one group. |
 | `muster update <id>` | Shows the command, asks, runs it, reads the item again. |
 | `muster remove <id>` | Shows what will happen, asks, then does it. |
-| `muster adopt <id>` | Has mise install the program, checks mise's copy, then moves your copy aside. `--version 3` asks mise for that version instead of the newest. |
+| `muster adopt <id>` | Has a manager (winget on Windows, or mise) install the program, checks its copy, then moves your copy aside. `--to winget` or `--to mise` names the manager; without it, winget comes first on Windows. `--version 3` asks for that version instead of the newest (winget needs an exact one, such as `3.14.0`). |
 | `muster hold <id>` | Keeps the row at its version. `--reason "…"` says why. |
 | `muster unhold <id>` | Releases a hold. Works also when the row is gone. |
 | `muster holds` | Lists what is held. |
@@ -248,7 +275,7 @@ Two options work with every command: `--offline` makes no web requests, so every
 | `J`, `K` | Scroll the detail beside or under the list without leaving the row |
 | `u` | Update the row: shows the command and asks first |
 | `x` | Remove the row: shows what will happen and asks first |
-| `a` | Hand the row to mise: shows the command and asks first |
+| `a` | Hand the row to winget or mise: when both can take it, a chooser asks which (`1`, `2`); then shows the command and asks first |
 | `h` | Hold the row at its version, or release it |
 | `r` | Read everything again |
 | `m` | List the programs that something else manages |
@@ -256,7 +283,7 @@ Two options work with every command: `--offline` makes no web requests, so every
 | `?` | Help |
 | `q` | Quit |
 
-A manager's command, muster's own update, an adoption, and a move or deletion stay inside the screen, which shows a moving bar and the time so far. A program's own updater may ask questions, so it runs in the terminal, and the screen comes back when it ends.
+A manager's command, muster's own update, an adoption by mise, and a move or deletion stay inside the screen, which shows a moving bar and the time so far. A program's own updater may ask questions, and winget may bring up the Windows administrator prompt (UAC), so these run in the terminal, and the screen comes back when they end.
 
 ### Colours and layout
 

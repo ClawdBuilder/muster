@@ -201,8 +201,11 @@ pub struct Entry {
     pub commands: Vec<String>,
     #[serde(default)]
     pub homepage: Option<String>,
-    /// The program's id in winget. It is named in the command shown for an
-    /// install that needs administrator rights to update.
+    /// The program's id in winget. Used to run `winget upgrade --id <id> --exact`
+    /// for a system-wide Windows install or a copy in winget's own folders
+    /// (Windows asks for UAC permission for the installer when it needs it),
+    /// `winget uninstall` for such a copy, and `winget install` to adopt a
+    /// copy made by hand.
     #[serde(default)]
     pub winget: Option<String>,
     /// Folders with the program's settings. Never touched; named when the

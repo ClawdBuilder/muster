@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{fixture, windows_with_muster};
+use common::{fixture, windows_with_mise, windows_with_muster};
 use muster::catalog::Catalog;
 use muster::checks::{self, Options};
 use muster::model::{StatusWord, Verb};
@@ -814,6 +814,12 @@ fn every_window_size_is_drawn() {
     press(&mut scrolled, KeyCode::Enter);
     press(&mut scrolled, KeyCode::End);
     screens.push(scrolled);
+    // The chooser of a manager, with mise blocked: its shims are not on PATH.
+    let (_, choosing_session, mut choosing) = loaded_from(windows_with_mise(false));
+    find(&mut choosing, "helm");
+    choosing_session.open_plan(&mut choosing, Verb::Adopt);
+    assert!(matches!(choosing.overlay, Overlay::Choose { .. }), "{:?}", choosing.overlay);
+    screens.push(choosing);
 
     let themes = [
         Theme { depth: Depth::Full, ground: Ground::Dark },
@@ -1037,4 +1043,89 @@ fn the_help_is_a_key_to_the_colours() {
     let edge: String = top.chars().skip_while(|letter| *letter != '┌').collect();
     let wide = edge.chars().position(|letter| letter == '┐').expect("the corner") + 1;
     assert!((52..=92).contains(&wide) && wide < 116, "{top}");
+}
+
+/// The screen of the Windows machine with winget and mise, Helm selected and
+/// the chooser of a manager open.
+fn choosing(shims_on_path: bool) -> (Arc<FakeSystem>, Session, Screen) {
+    let (sys, session, mut screen) = loaded_from(windows_with_mise(shims_on_path));
+    find(&mut screen, "helm");
+    assert!(matches!(press(&mut screen, KeyCode::Char('a')), Some(Request::Plan(Verb::Adopt))));
+    session.open_plan(&mut screen, Verb::Adopt);
+    (sys, session, screen)
+}
+
+#[test]
+fn with_two_managers_a_opens_a_chooser_and_a_number_picks_one() {
+    let (sys, _, mut screen) = choosing(true);
+    let Overlay::Choose { title, choices } = &screen.overlay else { panic!("a chooser: {:?}", screen.overlay) };
+    assert_eq!(title, "Adopt Helm");
+    assert_eq!(choices.len(), 2);
+    let seen = text(&mut screen, 120, 40);
+    for part in [
+        " Adopt Helm ",
+        "1  winget — official Windows manager (UAC prompt)",
+        "   winget install --id Helm.Helm --exact",
+        "2  mise — user-scope, no UAC, version pinning",
+        "   mise use --global helm@latest",
+        " Press 1–2 to choose, esc to cancel. ",
+    ] {
+        assert!(seen.contains(part), "{part:?} is not in:\n{seen}");
+    }
+    assert!(!seen.contains("blocked"), "{seen}");
+    // The chooser is a solid panel; the confirmation after it is the gate.
+    assert!(seen.contains("┌ Adopt Helm "), "{seen}");
+
+    // Another key keeps it open; a number past the last does too.
+    for key in [KeyCode::Char('x'), KeyCode::Char('3'), KeyCode::Enter, KeyCode::Char('y')] {
+        assert!(press(&mut screen, key).is_none());
+        assert!(matches!(screen.overlay, Overlay::Choose { .. }), "{key:?}: {:?}", screen.overlay);
+    }
+
+    // 1 is winget: its plan waits for a yes, and runs on the terminal.
+    let mut first = screen.clone();
+    assert!(press(&mut first, KeyCode::Char('1')).is_none());
+    let Overlay::Confirm(plan) = &first.overlay else { panic!("a confirmation: {:?}", first.overlay) };
+    assert_eq!(plan.action.short_command().as_deref(), Some("winget install --id Helm.Helm --exact"));
+    assert!(!plan.asks_nothing());
+    assert!(!plan.changes.iter().any(|change| change.contains("To use mise instead")), "{:?}", plan.changes);
+    assert!(text(&mut first, 120, 40).contains("Adopt it?"));
+    let Some(Request::Run(run)) = press(&mut first, KeyCode::Char('y')) else { panic!("y runs it") };
+    assert_eq!(run.action.command[1], "install");
+
+    // 2 is mise: it asks nothing, so the screen would stay open.
+    let mut second = screen.clone();
+    press(&mut second, KeyCode::Char('2'));
+    let Overlay::Confirm(plan) = &second.overlay else { panic!("a confirmation: {:?}", second.overlay) };
+    assert_eq!(plan.action.short_command().as_deref(), Some("mise use --global helm@latest"));
+    assert!(plan.asks_nothing());
+
+    // Esc, q and n close it, and nothing was changed.
+    for key in [KeyCode::Esc, KeyCode::Char('q'), KeyCode::Char('n')] {
+        let mut closed = screen.clone();
+        assert!(press(&mut closed, key).is_none(), "{key:?} does not quit");
+        assert!(matches!(closed.overlay, Overlay::None), "{key:?}");
+        assert_eq!(closed.message.as_deref(), Some("Nothing was changed."));
+    }
+    assert!(!sys.ran().iter().any(|line| line.contains(" install ") || line.contains(" use ")), "{:?}", sys.ran());
+}
+
+#[test]
+fn a_blocked_choice_is_marked_and_picking_it_says_why() {
+    let (_, _, mut screen) = choosing(false);
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("(blocked: mise's shims folder"), "{seen}");
+    press(&mut screen, KeyCode::Char('2'));
+    let Overlay::Notice { title, text: why } = &screen.overlay else { panic!("a notice: {:?}", screen.overlay) };
+    assert_eq!(title, "Adopt Helm");
+    assert!(why.contains(r"mise's shims folder (C:\Users\sam\AppData\Local\mise\shims) is not on PATH"), "{why}");
+}
+
+#[test]
+fn with_one_manager_a_goes_straight_to_the_confirmation() {
+    let (_, session, mut screen) = loaded("windows");
+    find(&mut screen, "helm");
+    session.open_plan(&mut screen, Verb::Adopt);
+    let Overlay::Confirm(plan) = &screen.overlay else { panic!("a confirmation: {:?}", screen.overlay) };
+    assert_eq!(plan.action.short_command().as_deref(), Some("winget install --id Helm.Helm --exact"));
 }

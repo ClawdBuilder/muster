@@ -113,3 +113,32 @@ impl Prompter for Scripted {
         self.answer
     }
 }
+
+/// winget on the Windows machine: the app alias Windows puts on PATH.
+pub const WINGET: &str = r"C:\Users\sam\AppData\Local\Microsoft\WindowsApps\winget.exe";
+/// mise on the Windows machine of `windows_with_mise`.
+pub const WINDOWS_MISE: &str = r"C:\Users\sam\.local\bin\mise.exe";
+/// mise's shims folder on that machine.
+pub const WINDOWS_SHIMS: &str = r"C:\Users\sam\AppData\Local\mise\shims";
+
+/// The Windows machine with mise on PATH as well as winget, so the hand copy
+/// of Helm can go to either. With `shims_on_path`, mise's shims folder comes
+/// first on PATH.
+pub fn windows_with_mise(shims_on_path: bool) -> FakeSystem {
+    use muster::system::System;
+    let mut sys = fixture("windows");
+    sys.add_file(WINDOWS_MISE, "\u{0}see https://mise.jdx.dev for help\u{0}");
+    sys.add_simple_run(WINDOWS_MISE, &["--version"], "2026.12.6 windows-x64 (2026-12-01)\n");
+    sys.add_simple_run(WINDOWS_MISE, &["ls", "--global", "--json"], "{}");
+    sys.add_web(FakeWeb {
+        url: "https://github.com/jdx/mise/releases/latest".to_string(),
+        location: Some("https://github.com/jdx/mise/releases/tag/v2026.12.6".to_string()),
+        ..FakeWeb::default()
+    });
+    sys.add_folder(WINDOWS_SHIMS);
+    if shims_on_path {
+        let path = sys.env("PATH").unwrap_or_default();
+        sys.set_env("Path", &format!("{WINDOWS_SHIMS};{path}"));
+    }
+    sys
+}

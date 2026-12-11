@@ -687,9 +687,15 @@
       "actions": [
         {
           "verb": "update",
-          "how": "hint",
-          "command": [],
-          "text": "It is installed for all users. Updating it needs administrator rights, which muster does not ask for. Run this yourself: winget upgrade --id GitHub.cli --exact"
+          "how": "run",
+          "command": [
+            "C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe",
+            "upgrade",
+            "--id",
+            "GitHub.cli",
+            "--exact"
+          ],
+          "text": "Windows will ask for administrator permission (UAC) before the installer runs."
         }
       ]
     },
@@ -779,9 +785,15 @@
         },
         {
           "verb": "adopt",
-          "how": "hint",
-          "command": [],
-          "text": "Install mise to manage Helm automatically (https://mise.jdx.dev), add its shims folder to PATH, then run: muster adopt helm"
+          "how": "adopt",
+          "command": [
+            "C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe",
+            "install",
+            "--id",
+            "Helm.Helm",
+            "--exact"
+          ],
+          "text": "install Helm.Helm with winget and move C:\\Users\\sam\\tools\\helm.exe to muster's restore folder"
         }
       ]
     },

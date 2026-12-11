@@ -24,8 +24,9 @@ use crate::wsl;
     long_about = "Shows what is installed on this machine, what has an update, and lets you update or remove it.\n\n\
                   With no command, muster opens its screen. When the output is not a terminal it prints the list.\n\
                   It updates and removes through each item's own command or the manager that installed it (mise, npm,\n\
-                  uv tool, cargo install). It can hand a program copied by hand to mise (adopt), hold a row at its\n\
-                  version (hold, unhold, holds), put back what it moved aside (restore), and update itself (self-update).\n\n\
+                  uv tool, cargo install, winget on Windows). It can hand a program copied by hand to winget (Windows)\n\
+                  or mise (adopt), hold a row at its version (hold, unhold, holds), put back what it moved aside\n\
+                  (restore), and update itself (self-update).\n\n\
                   muster reads what already exists. It runs only programs it has identified, and it asks before every action."
 )]
 pub struct Cli {
@@ -70,13 +71,16 @@ pub enum Command {
         /// The entry to put back, as shown by `muster restore`.
         entry: Option<String>,
     },
-    /// Hand a program copied by hand to mise: mise installs it, muster checks that mise's copy starts, then moves the hand copy aside.
+    /// Hand a program copied by hand to a manager (winget on Windows, or mise): the manager installs it, muster checks that its copy starts, then moves the hand copy aside.
     Adopt {
         /// A row's id or path, or its catalog id or name when that names one row (for example: helm).
         id: String,
-        /// The version mise installs, such as 3 or 3.14.0. The newest when not given.
+        /// The version the manager installs, such as 3 or 3.14.0 (winget needs an exact version). The newest when not given.
         #[arg(long)]
         version: Option<String>,
+        /// The manager to hand the program to: winget (Windows) or mise. Chosen automatically when omitted.
+        #[arg(long, value_name = "MANAGER")]
+        to: Option<String>,
     },
     /// Hold a row at its version: it is still read, shown quietly, and not updated.
     Hold {
@@ -171,8 +175,8 @@ pub fn run(
         Some(Command::Restore { entry }) => {
             restore_command(sys.as_ref(), &dirs, entry.as_deref(), prompter).map(|()| 0)
         }
-        Some(Command::Adopt { id, version }) => {
-            adopt::act(sys, catalog, id, version.as_deref(), options, prompter).map(|()| 0)
+        Some(Command::Adopt { id, version, to }) => {
+            adopt::act_to(sys, catalog, id, version.as_deref(), to.as_deref(), options, prompter).map(|()| 0)
         }
         Some(Command::Hold { id, reason }) => {
             hold_command(sys, catalog, &dirs, id, reason.as_deref(), prompter).map(|()| 0)
