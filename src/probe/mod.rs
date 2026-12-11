@@ -39,6 +39,13 @@ pub enum LatestJobKind {
     PyPi { package: String },
     /// The newest release of a crate on crates.io.
     CratesIo { crate_name: String },
+    /// The newest version of an SDKMAN candidate; for Java, on the installed
+    /// major version and vendor.
+    Sdkman(crate::managers::sdkman::Job),
+    /// The newest Node.js release on the channel nvm's default alias names.
+    Nvm(crate::managers::nvm::Job),
+    /// The Rust version published on a rustup channel.
+    Rustup { channel: String },
 }
 
 /// What a scan of the machine found, before the slow readings.

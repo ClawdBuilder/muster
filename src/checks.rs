@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use crate::catalog::{Catalog, LatestSpec, Source};
 use crate::latest;
-use crate::managers::{cargo, mise, uv_tool};
-use crate::model::{Evidence, Installed, InstalledState, Item, Latest, LatestState, Note, Report};
+use crate::managers::{cargo, mise, nvm, rustup, sdkman, uv_tool};
+use crate::model::{Action, Evidence, Installed, InstalledState, Item, Latest, LatestState, Note, Report, Verb};
 use crate::platform::Dirs;
 use crate::probe::{self, LatestJobKind, Probe, version};
 use crate::system::System;
@@ -27,8 +27,20 @@ pub struct Options {
 /// One reading that arrived.
 #[derive(Clone, Debug)]
 pub enum Event {
-    Installed { id: String, installed: Installed, evidence: Vec<Evidence> },
-    Latest { id: String, latest: Latest, evidence: Vec<Evidence> },
+    Installed {
+        id: String,
+        installed: Installed,
+        evidence: Vec<Evidence>,
+    },
+    /// `update` is the update to the version that was read, for a row
+    /// whose update needs that exact version (Java under SDKMAN, a Node.js
+    /// that nvm pins). It takes the place of the row's update.
+    Latest {
+        id: String,
+        latest: Latest,
+        evidence: Vec<Evidence>,
+        update: Option<Action>,
+    },
 }
 
 /// Starts every reading the probe asked for. The channel closes when all
@@ -44,26 +56,32 @@ pub fn start(sys: Arc<dyn System>, catalog: Arc<Catalog>, probe: &Probe, options
     }
     for job in probe.latest_jobs.iter().cloned() {
         if options.offline {
-            let _ = sender.send(Event::Latest { id: job.id, latest: latest::offline(), evidence: Vec::new() });
+            let _ = sender.send(Event::Latest {
+                id: job.id,
+                latest: latest::offline(),
+                evidence: Vec::new(),
+                update: None,
+            });
             continue;
         }
         let (sys, catalog, sender) = (Arc::clone(&sys), Arc::clone(&catalog), sender.clone());
         thread::spawn(move || {
-            let (latest, evidence) = check_latest(sys.as_ref(), &catalog, &job.kind);
-            let _ = sender.send(Event::Latest { id: job.id, latest, evidence });
+            let (latest, evidence, update) = check_latest(sys.as_ref(), &catalog, &job.kind);
+            let _ = sender.send(Event::Latest { id: job.id, latest, evidence, update });
         });
     }
     // mise answers for all its tools at once.
     if let Some(batch) = probe.mise_job.clone() {
         if options.offline {
             for tool in batch.tools {
-                let _ = sender.send(Event::Latest { id: tool.id, latest: latest::offline(), evidence: Vec::new() });
+                let latest = latest::offline();
+                let _ = sender.send(Event::Latest { id: tool.id, latest, evidence: Vec::new(), update: None });
             }
         } else {
             let (sys, sender) = (Arc::clone(&sys), sender.clone());
             thread::spawn(move || {
                 for (id, latest, evidence) in mise::check_latest(sys.as_ref(), &batch) {
-                    let _ = sender.send(Event::Latest { id, latest, evidence });
+                    let _ = sender.send(Event::Latest { id, latest, evidence, update: None });
                 }
             });
         }
@@ -71,9 +89,10 @@ pub fn start(sys: Arc<dyn System>, catalog: Arc<Catalog>, probe: &Probe, options
     receiver
 }
 
-/// Reads one latest version from where the job says.
-fn check_latest(sys: &dyn System, catalog: &Catalog, job: &LatestJobKind) -> (Latest, Vec<Evidence>) {
-    match job {
+/// Reads one latest version from where the job says, and the update to it
+/// when the row's update needs the exact version.
+fn check_latest(sys: &dyn System, catalog: &Catalog, job: &LatestJobKind) -> (Latest, Vec<Evidence>, Option<Action>) {
+    let (latest, evidence) = match job {
         LatestJobKind::Catalog { entry } => match catalog.entry(entry) {
             Some(entry) => latest::check(sys, &Dirs::read(sys), &entry.latest),
             None => (Latest::cannot_tell("its catalog entry is gone"), Vec::new()),
@@ -89,7 +108,11 @@ fn check_latest(sys: &dyn System, catalog: &Catalog, job: &LatestJobKind) -> (La
         }
         LatestJobKind::PyPi { package } => uv_tool::check_latest(sys, package),
         LatestJobKind::CratesIo { crate_name } => cargo::check_latest(sys, crate_name),
-    }
+        LatestJobKind::Sdkman(job) => return sdkman::check_latest(sys, job),
+        LatestJobKind::Nvm(job) => return nvm::check_latest(sys, job),
+        LatestJobKind::Rustup { channel } => rustup::check_latest(sys, channel),
+    };
+    (latest, evidence, None)
 }
 
 /// Puts a reading into its item and works out the item's status again.
@@ -112,9 +135,15 @@ pub fn apply(items: &mut [Item], event: Event) -> Option<usize> {
                 .unwrap_or(item.evidence.len());
             item.evidence.splice(at..at, evidence);
         }
-        Event::Latest { latest, .. } => {
+        Event::Latest { latest, update, .. } => {
             item.latest = latest;
             item.evidence.extend(evidence);
+            if let Some(update) = update {
+                match item.actions.iter_mut().find(|action| action.verb == Verb::Update) {
+                    Some(action) => *action = update,
+                    None => item.actions.insert(0, update),
+                }
+            }
         }
     }
     item.refresh_status();

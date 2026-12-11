@@ -14,11 +14,14 @@ muster looks at every folder on your PATH and sorts each program it finds into o
 
 It covers programs in three ways:
 
-1.  **Through the manager that installed them.** muster reads the records of four managers and needs no entry for their programs:
+1.  **Through the manager that installed them.** muster reads the records of seven managers and needs no entry for their programs:
     *   **mise:** the tools of mise's global config, and the shims that start them.
     *   **npm:** every global package.
     *   **uv tool:** every tool installed with `uv tool install`.
     *   **cargo install:** every crate installed with `cargo install`.
+    *   **SDKMAN** (Linux): the candidate in use, such as Java or Gradle. Java is updated only to the newest build of the same major version and vendor.
+    *   **nvm:** the Node.js in use, on the line its default alias names (such as `lts/*`), with `npm`, `npx` and `corepack` listed as coming with it. nvm-windows too.
+    *   **rustup:** one "Rust" row for the toolchain in use; `cargo`, `rustc` and the other proxies come with it.
 
     The installed version comes from the manager's records, and updates and removals go through the manager's own commands.
 2.  **Through a small built-in catalog.** Coding agents (claude, codex, pi and others), programs that update themselves, and programs with special rules, such as Concourse `fly`, which must match its server. The catalog says how to recognise each one and where its latest version is published. You can add your own entries; see `docs/catalog.md`.

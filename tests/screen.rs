@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{fixture, windows_with_mise, windows_with_muster};
+use common::{fixture, linux_with_sdkman, windows_with_mise, windows_with_muster};
 use muster::catalog::Catalog;
 use muster::checks::{self, Options};
 use muster::model::{Evidence, Kind, StatusWord, Verb};
@@ -233,16 +233,36 @@ fn the_filter_narrows_the_list() {
 fn managed_rows_are_counted_until_asked_for() {
     let (_, _, mut screen) = loaded("linux-wsl");
     let before = screen.visible().len();
-    let seen = text(&mut screen, 120, 50);
-    assert!(seen.contains("MANAGED BY SOMETHING ELSE  7") && !seen.contains("rustc"), "{seen}");
+    let seen = text(&mut screen, 120, 54);
+    // nvm's node is a row of its own, "Node.js"; npm comes with it.
+    assert!(seen.contains("MANAGED BY SOMETHING ELSE  6") && !seen.contains("rustc"), "{seen}");
+    assert!(seen.contains("Node.js") && seen.contains("26.1.0"), "{seen}");
     press(&mut screen, KeyCode::Char('m'));
-    assert_eq!(screen.visible().len(), before + 7);
+    assert_eq!(screen.visible().len(), before + 6);
     let seen = text(&mut screen, 170, 70);
     assert!(seen.contains("rustc") && !seen.contains("m lists them"), "{seen}");
     // The Linux rows carry what is special about them.
     assert!(seen.contains("resolves to the Windows copy; does not start here"), "{seen}");
     assert!(seen.contains("shadowed: ~/.local/bin/pi comes first on PATH"), "{seen}");
     assert!(seen.contains("wsl: Ubuntu-24.04"), "{seen}");
+}
+
+#[test]
+fn a_command_run_through_bash_is_confirmed_as_the_user_would_type_it() {
+    let (sys, session, mut screen) = loaded_from(linux_with_sdkman());
+    find(&mut screen, "Gradle");
+    let detail = text(&mut screen, 120, 40);
+    assert!(detail.contains("sdk install gradle 9.9.4"), "{detail}");
+    session.open_plan(&mut screen, Verb::Update);
+    assert!(matches!(screen.overlay, Overlay::Confirm(_)), "{:?}", screen.overlay);
+    let seen = text(&mut screen, 120, 40);
+    for part in [" Update Gradle  9.5.1 → 9.9.4 ", "Command   sdk install gradle 9.9.4", "Run update?"] {
+        assert!(seen.contains(part), "{part:?} is not in the confirmation:\n{seen}");
+    }
+    for hidden in ["bash", "sdkman-init.sh", "Program "] {
+        assert!(!seen.contains(hidden), "{hidden:?} is in the confirmation:\n{seen}");
+    }
+    assert!(sys.ran().is_empty(), "nothing runs before yes: {:?}", sys.ran());
 }
 
 #[test]
@@ -1318,4 +1338,19 @@ fn clipped_preview_does_not_leave_an_orphaned_actions_heading_and_table_shortens
     let seen = text(&mut screen, 160, 40);
     assert!(seen.contains("the link's target is missing: ~/old/tool"), "{seen}");
     assert!(!seen.contains("/home/sam/old/tool"), "{seen}");
+}
+
+#[test]
+fn many_same_folder_aliases_collapse_into_one_compact_also_field() {
+    let (_, _, mut screen) = loaded("linux-wsl");
+    find(&mut screen, "github");
+    let at = screen.selected_index().expect("selected");
+    screen.items[at].paths.also = vec![
+        "/home/sam/.local/bin/gh-a".to_string(),
+        "/home/sam/.local/bin/gh-b".to_string(),
+        "/home/sam/.local/bin/gh-c".to_string(),
+    ];
+    let seen = text(&mut screen, 160, 40);
+    assert!(seen.contains("Also        gh-a, gh-b, gh-c"), "{seen}");
+    assert_eq!(seen.matches("Also ").count(), 1, "{seen}");
 }

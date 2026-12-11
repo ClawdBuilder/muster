@@ -1,7 +1,8 @@
 //! Update, remove and adopt.
 //!
 //! muster runs an item's own command, or the command of the manager that
-//! installed it (npm, mise, uv, cargo, or winget on Windows), and only after
+//! installed it (npm, mise, uv, cargo, SDKMAN, nvm, rustup, or winget on
+//! Windows), and only after
 //! the user has seen the exact command and confirmed it. muster itself never
 //! runs as administrator or with sudo: for a system-wide Windows install,
 //! `winget` runs from the user's normal account and Windows prompts for
@@ -14,7 +15,7 @@ use std::time::Duration;
 
 use crate::catalog::{Catalog, Entry, InstallSpec, SpecKind};
 use crate::checks::{self, Options};
-use crate::managers::{AdopterKind, mise, npm, winget};
+use crate::managers::{AdopterKind, mise, npm, nvm, winget};
 use crate::model::{Action, How, InstallKind, Item, Kind, Owner, StatusWord, Verb};
 use crate::output::table::human_size;
 use crate::platform::{Dirs, SystemKind};
@@ -70,14 +71,15 @@ pub fn offered(offer: &Offer) -> Vec<Action> {
     }
 
     let mut actions = Vec::new();
-    let hint = |verb, text: String| Action { verb, how: How::Hint, command: Vec::new(), text: Some(text) };
+    let hint =
+        |verb, text: String| Action { verb, how: How::Hint, command: Vec::new(), text: Some(text), display: None };
     let see = offer.entry.homepage.as_ref().map(|url| format!(" See {url}")).unwrap_or_default();
 
     let note = offer.spec.update_note.clone();
     let own_command = |args: Vec<String>| {
         let mut command = vec![offer.path.to_string()];
         command.extend(args);
-        Action { verb: Verb::Update, how: How::Run, command, text: note.clone() }
+        Action { verb: Verb::Update, how: How::Run, command, text: note.clone(), display: None }
     };
     match (&offer.spec.update, &offer.spec.update_value) {
         (Some(args), None) => actions.push(own_command(args.clone())),
@@ -123,6 +125,7 @@ pub fn offered(offer: &Offer) -> Vec<Action> {
                             "Windows will ask for administrator permission (UAC) before the installer runs."
                                 .to_string(),
                         ),
+                        display: None,
                     });
                 }
                 (false, SystemKind::Windows, Some(id), None) => {
@@ -152,6 +155,7 @@ pub fn offered(offer: &Offer) -> Vec<Action> {
             how: How::MoveAside,
             command: Vec::new(),
             text: Some(format!("move {} to muster's restore folder", offer.path)),
+            display: None,
         });
     }
     actions.extend(adopt::offered(offer));
@@ -162,7 +166,7 @@ pub fn offered(offer: &Offer) -> Vec<Action> {
 /// deleted. Moved to the restore folder, an old copy would free no space.
 pub fn offered_for_leftover() -> Action {
     let text = "delete this file; it cannot be put back".to_string();
-    Action { verb: Verb::Remove, how: How::Delete, command: Vec::new(), text: Some(text) }
+    Action { verb: Verb::Remove, how: How::Delete, command: Vec::new(), text: Some(text), display: None }
 }
 
 /// Something that shows text to the user and asks for a yes or no.
@@ -198,7 +202,13 @@ impl Plan {
             // mise's install asks nothing; winget's may bring up the Windows
             // administrator prompt (UAC) or a source agreement.
             How::Adopt => !AdopterKind::of(&self.action).is_some_and(|kind| kind.adopter().asks_while_running()),
-            How::Run => !self.is_winget() && (self.item.install.kind.manager().is_some() || self.is_own()),
+            // nvm-windows switches versions with a link, and Windows may ask
+            // for administrator permission (UAC) to make it.
+            How::Run => {
+                !self.is_winget()
+                    && !self.is_nvm_windows()
+                    && (self.item.install.kind.manager().is_some() || self.is_own())
+            }
             How::Hint => false,
         }
     }
@@ -222,10 +232,24 @@ impl Plan {
             && self.action.command.get(1).is_some_and(|argument| argument == subcommand)
     }
 
+    /// True for a command of nvm-windows.
+    pub fn is_nvm_windows(&self) -> bool {
+        self.item.install.kind == InstallKind::Nvm && self.item.system.kind == SystemKind::Windows
+    }
+
     /// The command muster runs after the action's own one succeeds: after
-    /// `mise unuse`, `mise uninstall` deletes the installed version.
+    /// `mise unuse`, `mise uninstall` deletes the installed version; after
+    /// `nvm install` on Windows, `nvm use` switches to the new version.
     pub fn follow_up(&self) -> Option<Vec<String>> {
         let item = &self.item;
+        if self.is_nvm_windows() && self.verb == Verb::Update && self.action.how == How::Run {
+            return match self.action.command.as_slice() {
+                [program, install, version] if install == "install" => {
+                    Some(vec![program.clone(), "use".to_string(), version.clone()])
+                }
+                _ => None,
+            };
+        }
         if self.verb != Verb::Remove || item.install.kind != InstallKind::Mise || self.action.how != How::Run {
             return None;
         }
@@ -494,6 +518,11 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
             }
             prefix
         }
+        (InstallKind::Sdkman | InstallKind::Nvm | InstallKind::Rustup, _, How::Run) => {
+            plan.changes.extend(runtime_changes(item, &plan.action, verb, plan.follow_up()));
+            // The manager's own folder, not the link or the bin folder on PATH.
+            runtime_folder(item)
+        }
         (InstallKind::Mise | InstallKind::UvTool | InstallKind::Cargo, _, How::Run) => {
             let follow_up = plan.follow_up().map(|command| join_short(&command));
             plan.changes.extend(manager_changes(item, verb, follow_up));
@@ -559,11 +588,14 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
         ));
     }
     // muster's own update works while muster runs: the muster that asks is
-    // one of the processes.
-    let pids = if own { Vec::new() } else { running_from(sys, item) };
+    // one of the processes. SDKMAN and nvm install each version into its own
+    // folder, so updating leaves any running copy untouched.
+    let side_by_side = verb == Verb::Update && matches!(item.install.kind, InstallKind::Sdkman | InstallKind::Nvm);
+    let pids = if own || side_by_side { Vec::new() } else { running_from(sys, item) };
     if !pids.is_empty() {
-        let list: Vec<String> = pids.iter().map(u32::to_string).collect();
-        let list = list.join(", ");
+        let shown: Vec<String> = pids.iter().take(4).map(u32::to_string).collect();
+        let list =
+            if pids.len() > 4 { format!("{} and {} more", shown.join(", "), pids.len() - 4) } else { shown.join(", ") };
         let process = if pids.len() == 1 { "process" } else { "processes" };
         let windows = kind == SystemKind::Windows;
         if plan.action.how == How::Delete {
@@ -596,8 +628,81 @@ fn held_message(item: &Item) -> String {
 
 /// A command as the user would type it.
 fn join_short(command: &[String]) -> String {
-    let action = Action { verb: Verb::Remove, how: How::Run, command: command.to_vec(), text: None };
+    let action = Action { verb: Verb::Remove, how: How::Run, command: command.to_vec(), text: None, display: None };
     action.short_command().unwrap_or_default()
+}
+
+/// The folder a runtime manager writes to: SDKMAN's folder of the
+/// candidate, nvm's folder of versions, rustup's folder.
+fn runtime_folder(item: &Item) -> String {
+    let kind = item.system.kind;
+    let root = item.install.prefix.clone().unwrap_or_default();
+    match (item.install.kind, kind) {
+        (InstallKind::Sdkman, _) => {
+            let candidate = item.install.package.clone().unwrap_or_default();
+            kind.join(&kind.join(&root, "candidates"), &candidate)
+        }
+        (InstallKind::Nvm, SystemKind::Linux) => kind.join(&root, "versions/node"),
+        _ => root,
+    }
+}
+
+/// What SDKMAN, nvm or rustup changes, in plain words.
+fn runtime_changes(item: &Item, action: &Action, verb: Verb, follow_up: Option<Vec<String>>) -> Vec<String> {
+    let package = item.install.package.clone().unwrap_or_else(|| item.name.clone());
+    let installed = item.installed.version.clone().unwrap_or_default();
+    let root = item.install.prefix.clone().unwrap_or_default();
+    let target = item.latest.version.clone().filter(|_| item.latest.state == crate::model::LatestState::Read);
+    let shown = action.short_command().unwrap_or_default();
+    let mut changes = Vec::new();
+    match (item.install.kind, verb) {
+        (InstallKind::Sdkman, Verb::Update) => {
+            changes.push(match shown.strip_prefix("sdk install ") {
+                Some(_) => format!(
+                    "SDKMAN installs {package} {} and makes it the version in use. {installed} stays installed.",
+                    action.command.last().cloned().unwrap_or_default()
+                ),
+                None => format!("SDKMAN upgrades {package} to its default version and makes it the version in use."),
+            });
+        }
+        (InstallKind::Sdkman, Verb::Remove) => {
+            changes.push(format!("SDKMAN uninstalls {package} {installed} from {}.", runtime_folder(item)));
+            changes.push(format!("Its commands leave PATH until another {package} version is the default."));
+        }
+        (InstallKind::Nvm, Verb::Update) => {
+            let new = target.map_or_else(|| format!("the newest {} release", package_channel(item)), |v| v.to_string());
+            match follow_up {
+                Some(next) => {
+                    let then = join_short(&next);
+                    changes.push(format!("nvm installs Node.js {new}, then `{then}` switches to it."));
+                    changes.extend(action.text.clone());
+                }
+                None => {
+                    changes.push(format!(
+                        "nvm installs Node.js {new} and installs the global npm packages of {installed} into it again. \
+                         {installed} stays installed."
+                    ));
+                    changes.push(format!(
+                        "Shells that are open keep {installed}: open a new terminal, or run `nvm use` in them."
+                    ));
+                }
+            }
+        }
+        (InstallKind::Nvm, Verb::Remove) => {
+            changes.push(format!("nvm uninstalls Node.js {installed} and the global npm packages installed for it."));
+        }
+        (InstallKind::Rustup, Verb::Update) => {
+            changes.push(format!("rustup downloads the newest {package} toolchain into {root}."));
+            changes.push("A toolchain download can take a few minutes.".to_string());
+        }
+        _ => {}
+    }
+    changes
+}
+
+/// The channel nvm follows for a row, in words.
+fn package_channel(item: &Item) -> String {
+    item.install.requested.clone().unwrap_or_else(|| "Node.js".to_string())
 }
 
 /// What a manager's command changes, in plain words.
@@ -650,7 +755,11 @@ pub fn describe(plan: &Plan) -> String {
     match plan.action.how {
         How::Run | How::Adopt => {
             lines.push(format!("  Command:  {}", plan.action.short_command().unwrap_or_default()));
-            lines.push(format!("  Program:  {}", plan.action.command.first().cloned().unwrap_or_default()));
+            // A command run through a shell names what it runs; the shell
+            // itself is no help.
+            if plan.action.display.is_none() {
+                lines.push(format!("  Program:  {}", plan.action.command.first().cloned().unwrap_or_default()));
+            }
         }
         How::MoveAside | How::Delete | How::Hint => {}
     }
@@ -732,8 +841,13 @@ pub fn carry_out(
                 match run_command(sys.as_ref(), program, args, output) {
                     Ok((Some(0), false, _)) => lines.push(format!("Ran `{shown}` after it.")),
                     Ok((code, _, _)) => lines.push(format!(
-                        "`{shown}` ended with exit code {}. The installed files may have been deleted already.",
-                        code.map_or("none".to_string(), |code| code.to_string())
+                        "`{shown}` ended with exit code {}.{}",
+                        code.map_or("none".to_string(), |code| code.to_string()),
+                        if plan.verb == Verb::Remove {
+                            " The installed files may have been deleted already."
+                        } else {
+                            ""
+                        }
                     )),
                     Err(error) => lines.push(format!("`{shown}` could not be started: {error}")),
                 }
@@ -767,15 +881,20 @@ pub fn carry_out(
         How::Adopt => return adopt::carry_out(sys, catalog, plan, options, output),
     }
 
+    // An update by nvm on Linux puts the new version in a folder of its own.
+    // It goes to the front of PATH, and the row is read from there.
+    let moved = match (plan.verb, exit, stopped, plan.action.how) {
+        (Verb::Update, Some(0), false, How::Run) => nvm::after_update(sys.as_ref(), &before),
+        _ => None,
+    };
     let report = checks::gather(Arc::clone(&sys), Arc::clone(&catalog), options);
     let kind = sys.kind();
+    let found_at = moved.clone().unwrap_or_else(|| before.paths.found.clone());
     let after = report
         .items
         .iter()
         .find(|item| {
-            item.catalog == before.catalog
-                && item.kind == before.kind
-                && kind.same(&item.paths.found, &before.paths.found)
+            item.catalog == before.catalog && item.kind == before.kind && kind.same(&item.paths.found, &found_at)
         })
         .cloned();
     log::append(sys.as_ref(), &dirs, &log::Entry::new(sys.now(), plan, exit, after.as_ref(), None));
@@ -819,6 +938,9 @@ pub fn carry_out(
             }
         }
         (_, Verb::Adopt) => {}
+    }
+    if moved.is_some() {
+        lines.push(format!("Shells that are open still use {was}: open a new terminal, or run `nvm use` in them."));
     }
     Ok(Outcome { exit, before, after, message: lines.join("\n") })
 }

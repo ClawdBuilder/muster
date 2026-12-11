@@ -22,7 +22,7 @@ use crate::checks::{self, Event, Options};
 use crate::holds;
 use crate::latest;
 use crate::managers::AdopterKind;
-use crate::model::{self, How, InstallKind, Item, Kind, Note, StatusWord, Summary, SystemRef, Verb};
+use crate::model::{self, Action, How, InstallKind, Item, Kind, Note, StatusWord, Summary, SystemRef, Verb};
 use crate::output::table;
 use crate::platform::Dirs;
 use crate::probe::{self, Probe, version};
@@ -801,10 +801,15 @@ fn running_note(plan: &Plan) -> String {
     }
     let slow = match plan.item.install.kind {
         InstallKind::Cargo if plan.verb == Verb::Update => "A build can take a few minutes.",
-        InstallKind::Mise | InstallKind::UvTool => "A download can take a few minutes.",
+        InstallKind::Mise | InstallKind::UvTool | InstallKind::Sdkman | InstallKind::Nvm | InstallKind::Rustup => {
+            "A download can take a few minutes."
+        }
         _ => "A large package can take a few minutes.",
     };
-    let then = plan.follow_up().map(|command| format!(" Then `mise {}`.", command[1..].join(" ")));
+    let then = plan.follow_up().map(|command| {
+        let next = Action { verb: plan.verb, how: How::Run, command, text: None, display: None };
+        format!(" Then `{}`.", next.short_command().unwrap_or_default())
+    });
     format!("{slow}{}", then.unwrap_or_default())
 }
 

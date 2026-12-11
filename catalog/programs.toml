@@ -183,10 +183,39 @@ winget = "JohnMacFarlane.Pandoc"
   contains = "pandoc.org"
   version_args = ["--version"]
   version_pattern = '^pandoc (\S+)'
+  bundled = ["pandoc-server", "pandoc-lua"]
 
   [program.latest]
   source = "github"
   repo = "jgm/pandoc"
+
+# Atuin, the shell history tool. Its own install script puts it in
+# ~/.atuin/bin, and `atuin update` updates such a copy. A copy anywhere else
+# has no updater of its own and can be handed to mise.
+[[program]]
+id = "atuin"
+name = "Atuin"
+commands = ["atuin"]
+homepage = "https://github.com/atuinsh/atuin/releases"
+mise = "atuin"
+
+  [[program.install]]
+  kind = "file"
+  system = "linux"
+  path = "~/.atuin/bin/atuin"
+  version_args = ["--version"]
+  version_pattern = '^atuin (\S+)'
+  update = ["update"]
+
+  [[program.install]]
+  kind = "file"
+  contains = "github.com/atuinsh/atuin"
+  version_args = ["--version"]
+  version_pattern = '^atuin (\S+)'
+
+  [program.latest]
+  source = "github"
+  repo = "atuinsh/atuin"
 
 # Postman CLI. It comes from npm, or from Postman's own install script. The
 # script copies one file: among the app aliases on Windows, and to

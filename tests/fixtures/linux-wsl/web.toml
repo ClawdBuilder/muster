@@ -42,3 +42,16 @@ location = "https://github.com/google-antigravity/antigravity-cli/releases/tag/1
 [[web]]
 url = "https://registry.npmjs.org/-/package/prettier/dist-tags"
 body = '{"next": "4.0.0-alpha.12", "latest": "3.6.2"}'
+
+# Node.js's release list, for the Node.js that nvm keeps. It has no default
+# alias here, so muster keeps to the installed major version, 26, and 26.1.0
+# is the newest release of 26 listed. 27.0.0-rc.1 is a pre-release.
+[[web]]
+url = "https://nodejs.org/dist/index.tab"
+body = """
+version\tdate\tfiles\tnpm\tv8\tuv\tzlib\topenssl\tmodules\tlts\tsecurity
+v27.0.0-rc.1\t2026-12-09\tlinux-x64\t12.2.3\t15.6.75.60\t1.52.1\t1.4\t4.1.1\t153\t-\t-
+v26.1.0\t2026-05-06\tlinux-x64\t11.13.0\t14.6.202.34\t1.52.1\t1.3.1\t3.5.6\t147\t-\t-
+v24.12.0\t2026-11-11\tlinux-x64\t11.6.2\t13.6.233.10\t1.51.0\t1.3.1\t3.5.4\t137\tKrypton\t-
+v22.21.1\t2026-10-28\tlinux-x64\t10.9.4\t12.4.254.21\t1.51.0\t1.3.1\t3.5.4\t127\tJod\t-
+"""

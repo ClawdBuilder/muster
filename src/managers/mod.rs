@@ -1,5 +1,5 @@
-//! Managers muster acts through: mise, npm, `uv tool`, `cargo install`, and
-//! winget on Windows.
+//! Managers muster acts through: mise, npm, `uv tool`, `cargo install`,
+//! SDKMAN, nvm, rustup, and winget on Windows.
 //!
 //! A `[[manager]]` entry of the catalog only names folders: a file there is
 //! listed as "managed by" the manager and left alone. The adapters here read
@@ -8,7 +8,9 @@
 //! version, and the manager's own update and remove commands.
 //!
 //! Records are read once per scan. Nothing is run except mise, once, and
-//! only when the catalog identifies its file.
+//! only when the catalog identifies its file. SDKMAN, nvm and rustup are
+//! read from their folders: the names of version folders, links and
+//! settings files.
 //!
 //! One file has one owner. mise claims its shims before the catalog is
 //! asked, because a shim starts whatever tool mise chose. The others claim
@@ -20,11 +22,14 @@ use crate::model::{Action, Evidence, How, Install, Installed, Note, Owner, Verb}
 use crate::platform::{Dirs, SystemKind};
 use crate::probe::LatestJobKind;
 use crate::probe::path_scan::{Found, Scan, Zone};
-use crate::system::System;
+use crate::system::{FileKind, System};
 
 pub mod cargo;
 pub mod mise;
 pub mod npm;
+pub mod nvm;
+pub mod rustup;
+pub mod sdkman;
 pub mod uv_tool;
 pub mod winget;
 
@@ -48,6 +53,9 @@ pub struct ManagerClaim<'a> {
     pub group: String,
     /// The command that is the install's own: the one that gets the row.
     pub main: String,
+    /// The row's name when no catalog entry gives one, such as "Java" or
+    /// "Node.js". The row's id keeps the command's name.
+    pub display_name: Option<String>,
     /// A catalog entry whose name, kind and settings the row takes.
     pub entry: Option<&'a Entry>,
     pub owner: Owner,
@@ -67,6 +75,7 @@ impl ManagerClaim<'_> {
         ManagerClaim {
             group: found.path.clone(),
             main: found.name.clone(),
+            display_name: None,
             entry: None,
             owner,
             install: Install::default(),
@@ -84,6 +93,9 @@ pub struct ManagerInventory {
     mise: Option<mise::Inventory>,
     uv: Option<uv_tool::Inventory>,
     cargo: Option<cargo::Inventory>,
+    rustup: Option<rustup::Inventory>,
+    sdkman: Option<sdkman::Inventory>,
+    nvm: Option<nvm::Inventory>,
     npm: Option<String>,
     /// The winget that PATH leads to on Windows, for system-wide installs
     /// whose catalog entry names a winget id.
@@ -103,6 +115,9 @@ impl ManagerInventory {
             mise,
             uv: uv_tool::Inventory::load(sys, dirs, on_path(sys, scan, "uv")),
             cargo: cargo::Inventory::load(sys, dirs, on_path(sys, scan, "cargo")),
+            rustup: rustup::Inventory::load(sys, dirs),
+            sdkman: sdkman::Inventory::load(sys, dirs, scan),
+            nvm: nvm::Inventory::load(sys, dirs, scan),
             npm: on_path(sys, scan, "npm"),
             winget,
             notes,
@@ -129,11 +144,17 @@ impl ManagerInventory {
         self.mise.as_ref()?.claim(sys, catalog, found)
     }
 
-    /// A claim for a file the catalog did not identify.
+    /// A claim for a file the catalog did not identify. cargo comes before
+    /// rustup, so that a crate `cargo install` put in cargo's folder stays
+    /// cargo's, and nvm before npm, so that Node.js's own commands are not
+    /// read as npm packages.
     pub fn claim<'a>(&self, sys: &dyn System, found: &Found) -> Option<ManagerClaim<'a>> {
         let cargo = self.cargo.as_ref().and_then(|cargo| cargo.claim(sys, found));
         cargo
+            .or_else(|| self.rustup.as_ref().and_then(|rustup| rustup.claim(sys, found)))
             .or_else(|| self.uv.as_ref().and_then(|uv| uv.claim(sys, found)))
+            .or_else(|| self.sdkman.as_ref().and_then(|sdkman| sdkman.claim(sys, found)))
+            .or_else(|| self.nvm.as_ref().and_then(|nvm| nvm.claim(sys, found)))
             .or_else(|| npm::claim(sys, self.npm.as_deref(), found))
     }
 
@@ -240,6 +261,28 @@ impl AdopterKind {
     }
 }
 
+/// True for a value that is safe to pass to a manager as one argument:
+/// letters, digits, `.`, `_`, `+` and `-`, not starting with `-`. A
+/// manager's script gets its values as arguments, never in its text; this is
+/// a second guard.
+pub fn is_safe_token(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && value.len() <= 128
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+}
+
+/// The bash that runs a manager's shell function (`sdk`, `nvm`): the one
+/// PATH leads to, else `/usr/bin/bash` or `/bin/bash`.
+pub fn find_bash(sys: &dyn System, scan: &Scan) -> Option<String> {
+    on_path(sys, scan, "bash").or_else(|| {
+        ["/usr/bin/bash", "/bin/bash"]
+            .into_iter()
+            .find(|path| sys.info(path).is_ok_and(|info| info.kind != FileKind::Folder))
+            .map(str::to_string)
+    })
+}
+
 /// The program PATH leads to for a command, unless it is a Windows file seen
 /// from WSL.
 pub fn on_path(sys: &dyn System, scan: &Scan, command: &str) -> Option<String> {
@@ -272,13 +315,14 @@ fn typed(program: &str, args: &[&str]) -> String {
 fn manager_actions(program: Option<&str>, name: &str, update: Option<&[&str]>, remove: &[&str]) -> Vec<Action> {
     let run = |verb, args: &[&str]| {
         let command = std::iter::once(program.unwrap_or_default()).chain(args.iter().copied());
-        Action { verb, how: How::Run, command: command.map(str::to_string).collect(), text: None }
+        Action { verb, how: How::Run, command: command.map(str::to_string).collect(), text: None, display: None }
     };
     let hint = |verb, args: &[&str]| Action {
         verb,
         how: How::Hint,
         command: Vec::new(),
         text: Some(format!("{name} was not found on PATH. With {name}, the command is: {}", typed(name, args))),
+        display: None,
     };
     let mut actions = Vec::new();
     match program {
@@ -292,4 +336,20 @@ fn manager_actions(program: Option<&str>, name: &str, update: Option<&[&str]>, r
         }),
     }
     actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_safe_token_is_one_plain_argument() {
+        for safe in ["java", "21.0.13.1+2-tem", "v26.15.0", "lts", "1.100.1", "jod", "kotlin_2"] {
+            assert!(is_safe_token(safe), "{safe}");
+        }
+        for unsafe_value in ["", "-rf", "--lts", "21 22", "a;b", "$(id)", "`id`", "a/b", "x\ny", "~", "a\"b"] {
+            assert!(!is_safe_token(unsafe_value), "{unsafe_value:?}");
+        }
+        assert!(!is_safe_token(&"9".repeat(129)));
+    }
 }

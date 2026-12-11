@@ -959,7 +959,7 @@
     {
       "id": "linux:program:node:/home/sam/.nvm/versions/node/v26.1.0/bin/node",
       "kind": "program",
-      "name": "node",
+      "name": "Node.js",
       "catalog": null,
       "likely": [],
       "system": {
@@ -977,9 +977,10 @@
         "modified": "2026-09-21T14:13:20Z"
       },
       "install": {
-        "kind": "unknown",
-        "package": null,
-        "prefix": null
+        "kind": "nvm",
+        "package": "node",
+        "prefix": "/home/sam/.nvm",
+        "requested": "v26"
       },
       "owner": {
         "type": "manager",
@@ -987,29 +988,67 @@
         "name": "nvm"
       },
       "installed": {
-        "state": "none",
-        "version": null,
+        "state": "read",
+        "version": "26.1.0",
         "reason": null
       },
       "latest": {
-        "state": "none",
-        "version": null,
-        "channel": null,
-        "source": null,
+        "state": "read",
+        "version": "26.1.0",
+        "channel": "v26",
+        "source": "nodejs.org",
         "reason": null
       },
       "status": {
-        "word": "no version",
-        "reason": "managed by nvm"
+        "word": "current",
+        "reason": "channel: v26"
       },
       "evidence": [
         {
           "fact": "found",
           "value": "/home/sam/.nvm/versions/node/v26.1.0/bin/node",
           "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "Node.js",
+          "source": "from folder /home/sam/.nvm/versions/node/v26.1.0"
+        },
+        {
+          "fact": "owner",
+          "value": "nvm",
+          "source": "inside /home/sam/.nvm"
+        },
+        {
+          "fact": "installed version",
+          "value": "26.1.0",
+          "source": "from folder /home/sam/.nvm/versions/node/v26.1.0"
+        },
+        {
+          "fact": "channel",
+          "value": "v26",
+          "source": "the installed major version"
+        },
+        {
+          "fact": "latest version",
+          "value": "26.1.0",
+          "source": "from https://nodejs.org/dist/index.tab"
         }
       ],
-      "actions": []
+      "actions": [
+        {
+          "verb": "update",
+          "how": "hint",
+          "command": [],
+          "text": "Node.js 26.1.0 is the newest v26 release. There is nothing to update."
+        },
+        {
+          "verb": "remove",
+          "how": "hint",
+          "command": [],
+          "text": "Node.js 26.1.0 is the only version nvm keeps, and removing it leaves no node on PATH. Install another version first; then the command is: nvm uninstall v26.1.0"
+        }
+      ]
     },
     {
       "id": "linux:program:npm:/home/sam/.nvm/versions/node/v26.1.0/bin/npm",
@@ -1055,7 +1094,7 @@
       },
       "status": {
         "word": "no version",
-        "reason": "managed by nvm"
+        "reason": "comes with Node.js"
       },
       "evidence": [
         {
@@ -1067,6 +1106,11 @@
           "fact": "real file",
           "value": "/home/sam/.nvm/versions/node/v26.1.0/lib/node_modules/npm/bin/npm-cli.js",
           "source": "followed the link"
+        },
+        {
+          "fact": "identified",
+          "value": "Node.js",
+          "source": "from folder /home/sam/.nvm/versions/node/v26.1.0"
         }
       ],
       "actions": []
@@ -1787,12 +1831,12 @@
   ],
   "summary": {
     "items": 25,
-    "current": 4,
+    "current": 5,
     "update_available": 2,
     "not_checked": 1,
     "cannot_tell": 2,
     "broken": 3,
-    "no_version": 13,
+    "no_version": 12,
     "all_current": false
   }
 }

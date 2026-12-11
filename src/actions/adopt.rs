@@ -89,6 +89,7 @@ pub fn offered(offer: &Offer) -> Vec<Action> {
                     adopter.name(),
                     offer.path
                 )),
+                display: None,
             });
         }
     }
@@ -98,6 +99,7 @@ pub fn offered(offer: &Offer) -> Vec<Action> {
             how: How::Hint,
             command: Vec::new(),
             text: Some(install_hint(&named, &offer.entry.name, &offer.entry.id)),
+            display: None,
         });
     }
     actions
@@ -255,7 +257,7 @@ fn action_for(catalog: &Catalog, item: &Item, wanted: AdopterKind) -> Result<Act
         "{manager} was not found on PATH. Install {manager} ({}){shims}, then run: muster adopt {key} --to {manager}",
         adopter.homepage()
     );
-    Ok(Action { verb: Verb::Adopt, how: How::Hint, command: Vec::new(), text: Some(text) })
+    Ok(Action { verb: Verb::Adopt, how: How::Hint, command: Vec::new(), text: Some(text), display: None })
 }
 
 /// Checks an adoption before it is shown, through the first manager the row
@@ -759,6 +761,7 @@ mod tests {
             how: How::Adopt,
             command: command.iter().map(|part| part.to_string()).collect(),
             text: None,
+            display: None,
         };
         let winget = adopt(&[r"C:\Users\sam\AppData\Local\Microsoft\WindowsApps\winget.exe", "install"]);
         assert_eq!(AdopterKind::of(&winget), Some(AdopterKind::Winget));

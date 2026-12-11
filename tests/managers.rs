@@ -1,21 +1,23 @@
-//! The managers muster acts through: mise, npm, `uv tool` and `cargo
-//! install`. Each made-up machine here holds only what its manager writes.
+//! The managers muster acts through: mise, npm, `uv tool`, `cargo install`,
+//! SDKMAN, nvm and rustup. Each made-up machine here holds only what its
+//! manager writes.
 
 mod common;
 
 use std::time::Duration;
 
-use common::{catalog, fixture, gather, gather_with, row, row_at};
+use common::{BASH, SDKMAN, catalog, fixture, gather, gather_with, linux_with_sdkman, row, row_at, sdkman_platform};
 use muster::actions::{self, Output, Plan, plan};
 use muster::catalog::Catalog;
 use muster::checks::Options;
 use muster::managers::cargo::index_path;
+use muster::managers::nvm;
 use muster::model::{How, InstallKind, Item, Kind, LatestState, Owner, Report, StatusWord, Verb};
 use muster::output::table::{self, is_managed};
 use muster::platform::{Dirs, SystemKind};
 use muster::probe::path_scan;
 use muster::system::System;
-use muster::system::fake::{FakeRun, FakeSystem, FakeWeb, FakeWrite};
+use muster::system::fake::{FakeLink, FakeRun, FakeSystem, FakeWeb, FakeWrite};
 use muster::ui::{Overlay, Screen, Session};
 
 const MISE: &str = "/home/sam/.local/bin/mise";
@@ -976,4 +978,439 @@ fn the_json_names_the_new_install_kinds_and_keeps_its_old_shape() {
     let text = serde_json::to_string(&report).expect("JSON");
     let back: Report = serde_json::from_str(&text).expect("it reads back");
     assert_eq!(back, report);
+}
+
+// SDKMAN
+
+fn sdkman_owner() -> Owner {
+    Owner::Manager { id: "sdkman".into(), name: "SDKMAN".into() }
+}
+
+#[test]
+fn sdkman_candidates_are_read_from_their_current_link() {
+    let (sys, report) = gather(linux_with_sdkman());
+    let java = row(&report, "Java");
+    assert_eq!(java.paths.found, format!("{SDKMAN}/candidates/java/current/bin/java"));
+    assert_eq!(
+        java.id,
+        format!("linux:program:java:{SDKMAN}/candidates/java/current/bin/java"),
+        "the id keeps the command"
+    );
+    assert_eq!((java.kind, &java.owner, java.install.kind), (Kind::Program, &sdkman_owner(), InstallKind::Sdkman));
+    assert_eq!((java.install.package.as_deref(), java.install.prefix.as_deref()), (Some("java"), Some(SDKMAN)));
+    // The newest build of the same major version and vendor: not 25, not
+    // zulu, not the fx build.
+    assert_eq!(installed(java), "21.0.11-tem");
+    assert_eq!(java.status.reason, "21.0.11-tem to 21.0.13.1+2-tem");
+    assert_eq!(
+        (java.latest.channel.as_deref(), java.latest.source.as_deref()),
+        (Some("21-tem"), Some("api.sdkman.io"))
+    );
+    assert!(
+        java.evidence.iter().any(|fact| fact.fact == "installed version"
+            && fact.source == format!("read from {SDKMAN}/candidates/java/current"))
+    );
+    for name in ["javac", "javadoc", "jar"] {
+        let item = row(&report, name);
+        assert_eq!((item.status.reason.as_str(), &item.owner), ("comes with Java", &sdkman_owner()), "{name}");
+        assert!(is_managed(item), "{name} is tucked away with the managed rows");
+    }
+
+    // Once the latest version is read, the update installs that exact build.
+    let update = java.action(Verb::Update).expect("an update");
+    assert_eq!(update.how, How::Run);
+    assert_eq!(update.short_command().as_deref(), Some("sdk install java 21.0.13.1+2-tem"));
+    assert_eq!(update.command[0], BASH);
+    assert_eq!(&update.command[3..], ["--", SDKMAN, "java", "21.0.13.1+2-tem"]);
+    assert!(!update.command[2].contains("java") && !update.command[2].contains(SDKMAN), "values are arguments");
+    let remove = java.action(Verb::Remove).expect("a removal");
+    assert_eq!(remove.short_command().as_deref(), Some("sdk uninstall java 21.0.11-tem"));
+    assert_eq!(&remove.command[3..], ["--", SDKMAN, "java", "21.0.11-tem"]);
+
+    // An absolute link works the same, and a candidate other than Java
+    // takes SDKMAN's default version.
+    let gradle = row(&report, "Gradle");
+    assert_eq!((installed(gradle), gradle.status.reason.as_str()), ("9.5.1", "9.5.1 to 9.9.4"));
+    assert_eq!(
+        gradle.action(Verb::Update).and_then(|action| action.short_command()).as_deref(),
+        Some("sdk install gradle 9.9.4")
+    );
+
+    // Nothing is run to read them.
+    assert_eq!(sys.ran(), Vec::<String>::new());
+    let fetched = sys.fetched();
+    assert!(fetched.contains(&format!("https://api.sdkman.io/2/candidates/java/{}/versions/all", sdkman_platform())));
+}
+
+#[test]
+fn a_java_update_runs_sdk_and_reads_the_new_current_link() {
+    let (sys, report) = gather(linux_with_sdkman());
+    let java = row(&report, "Java");
+    let plan = plan_of(&sys, java, Verb::Update);
+    assert!(plan.blocked.is_none() && plan.asks_nothing(), "{:?}", plan.blocked);
+    assert_eq!(
+        plan.changes,
+        ["SDKMAN installs java 21.0.13.1+2-tem and makes it the version in use. 21.0.11-tem stays installed."]
+    );
+    let shown = actions::describe(&plan);
+    assert!(shown.contains("Command:  sdk install java 21.0.13.1+2-tem"), "{shown}");
+    assert!(!shown.contains("Program:") && !shown.contains("bash"), "the shell is not shown:\n{shown}");
+
+    // The made-up sdk installs the build and moves the link.
+    let new = format!("{SDKMAN}/candidates/java/21.0.13.1+2-tem");
+    let mut sys = linux_with_sdkman();
+    let args: Vec<&str> = plan.action.command[1..].iter().map(String::as_str).collect();
+    sys.add_run(FakeRun {
+        writes: ["java", "javac", "javadoc", "jar"]
+            .iter()
+            .map(|command| FakeWrite { path: format!("{new}/bin/{command}"), text: "\u{0}ELF".to_string() })
+            .collect(),
+        links: vec![FakeLink {
+            path: format!("{SDKMAN}/candidates/java/current"),
+            target: "21.0.13.1+2-tem".to_string(),
+        }],
+        ..run(BASH, &args)
+    });
+    let sys = std::sync::Arc::new(sys);
+    let outcome = actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Kept).expect("it runs");
+    assert_eq!(outcome.message, "Java: 21.0.11-tem to 21.0.13.1+2-tem. Now current.");
+    sys.assert_clean();
+}
+
+#[test]
+fn offline_java_is_never_upgraded_blindly() {
+    let (sys, report) = gather_with(linux_with_sdkman(), Options { offline: true });
+    let java = row(&report, "Java");
+    let update = java.action(Verb::Update).expect("an update");
+    assert_eq!(update.how, How::Hint, "no sdk upgrade, which could move Java to 25");
+    let blocked = plan_of(&sys, java, Verb::Update).blocked.expect("nothing runs");
+    assert!(blocked.contains("newest 21 (tem) build"), "{blocked}");
+    // Gradle has no major version to keep, so SDKMAN's own upgrade is offered.
+    let gradle = row(&report, "Gradle");
+    let update = gradle.action(Verb::Update).expect("an update");
+    assert_eq!((update.how, update.short_command().as_deref()), (How::Run, Some("sdk upgrade gradle")));
+    let plan = plan_of(&sys, gradle, Verb::Update);
+    assert_eq!(plan.changes, ["SDKMAN upgrades gradle to its default version and makes it the version in use."]);
+}
+
+#[test]
+fn sdkman_without_its_init_script_only_shows_the_commands() {
+    let mut sys = linux_with_sdkman();
+    sys.delete(&format!("{SDKMAN}/bin"));
+    let (_, report) = gather(sys);
+    let java = row(&report, "Java");
+    assert!(java.actions.iter().all(|action| action.how == How::Hint), "{:?}", java.actions);
+    let update = java.action(Verb::Update).and_then(|action| action.text.clone()).unwrap_or_default();
+    assert!(update.ends_with("the command is: sdk install java 21.0.13.1+2-tem"), "{update}");
+    // A candidate whose current link is broken stays passive.
+    let mut sys = linux_with_sdkman();
+    sys.delete(&format!("{SDKMAN}/candidates/gradle/9.5.1"));
+    sys.add_file(&format!("{SDKMAN}/candidates/gradle/9.4.0/bin/gradle"), "#!/bin/sh\n");
+    let (_, report) = gather(sys);
+    assert!(report.items.iter().all(|item| item.name != "Gradle"), "no Gradle row without its version");
+}
+
+// nvm
+
+const NVM: &str = "/home/sam/.nvm";
+
+/// Node.js's release list: 26.15.0 is the newest release and the newest LTS.
+const INDEX_TAB: &str = "version\tdate\tfiles\tnpm\tv8\tuv\tzlib\topenssl\tmodules\tlts\tsecurity\n\
+    v27.0.0-rc.1\t2026-12-09\tlinux-x64\t12.2.3\t15.6\t1.52.1\t1.4\t4.1.1\t153\t-\t-\n\
+    v26.15.0\t2026-12-07\tlinux-x64\t11.21.3\t14.6\t1.52.1\t1.4\t3.5.10\t147\tLithium\ttrue\n\
+    v26.1.0\t2026-05-06\tlinux-x64\t11.13.0\t14.6\t1.52.1\t1.3.1\t3.5.6\t147\t-\t-\n\
+    v24.12.0\t2026-11-11\tlinux-x64\t11.6.2\t13.6\t1.51.0\t1.3.1\t3.5.4\t137\tKrypton\t-\n";
+
+/// The Linux fixture with nvm's script, a default alias, npx and corepack
+/// beside node, and Node.js 24 kept as well.
+fn with_nvm(alias: Option<&str>) -> FakeSystem {
+    let mut sys = fixture("linux-wsl");
+    sys.add_file(BASH, "\u{0}ELF");
+    sys.add_file(&format!("{NVM}/nvm.sh"), "# nvm\n");
+    if let Some(alias) = alias {
+        sys.add_file(&format!("{NVM}/alias/default"), &format!("{alias}\n"));
+    }
+    sys.add_file(&format!("{NODE}/lib/node_modules/npm/bin/npx-cli.js"), "#!/usr/bin/env node\n");
+    sys.add_link(&format!("{NODE}/bin/npx"), "../lib/node_modules/npm/bin/npx-cli.js");
+    sys.add_file(&format!("{NODE}/lib/node_modules/corepack/dist/corepack.js"), "#!/usr/bin/env node\n");
+    sys.add_link(&format!("{NODE}/bin/corepack"), "../lib/node_modules/corepack/dist/corepack.js");
+    sys.add_file(&format!("{NVM}/versions/node/v24.12.0/bin/node"), "\u{0}ELF");
+    sys.add_web(web(nvm::INDEX, INDEX_TAB));
+    sys
+}
+
+fn nvm_owner() -> Owner {
+    Owner::Manager { id: "nvm".into(), name: "nvm".into() }
+}
+
+#[test]
+fn nvm_claims_node_and_its_own_commands_only() {
+    let (sys, report) = gather(with_nvm(Some("lts/*")));
+    let node = row_at(&report, &format!("{NODE}/bin/node"));
+    assert_eq!((node.name.as_str(), &node.owner, node.install.kind), ("Node.js", &nvm_owner(), InstallKind::Nvm));
+    assert_eq!((node.install.prefix.as_deref(), node.install.requested.as_deref()), (Some(NVM), Some("lts/*")));
+    assert_eq!((installed(node), node.status.reason.as_str()), ("26.1.0", "26.1.0 to 26.15.0"));
+    assert_eq!((node.latest.channel.as_deref(), node.latest.source.as_deref()), (Some("lts/*"), Some("nodejs.org")));
+    assert!(
+        node.evidence
+            .iter()
+            .any(|fact| fact.fact == "channel"
+                && fact.source == format!("default alias \"lts/*\" in {NVM}/alias/default"))
+    );
+    for name in ["npm", "npx", "corepack"] {
+        let item = row_at(&report, &format!("{NODE}/bin/{name}"));
+        assert_eq!((item.status.reason.as_str(), &item.owner), ("comes with Node.js", &nvm_owner()), "{name}");
+        assert!(is_managed(item), "{name}");
+    }
+    // Global npm packages in the same folder stay npm's.
+    for path in ["prettier", "dsh", "pi"].map(|name| format!("{NODE}/bin/{name}")) {
+        let item = row_at(&report, &path);
+        assert_eq!((&item.owner, item.install.kind), (&Owner::Npm, InstallKind::Npm), "{path}");
+    }
+    let update = node.action(Verb::Update).expect("an update");
+    assert_eq!(update.short_command().as_deref(), Some("nvm install --lts --reinstall-packages-from=v26.1.0"));
+    assert_eq!(&update.command[..2], [BASH, "-c"]);
+    assert_eq!(&update.command[3..], ["--", NVM, "v26.1.0"]);
+    // Node.js 24 is kept too, so this version can go.
+    let remove = node.action(Verb::Remove).expect("a removal");
+    assert_eq!((remove.how, remove.short_command().as_deref()), (How::Run, Some("nvm uninstall v26.1.0")));
+    assert!(!sys.ran().iter().any(|line| line.starts_with(BASH)), "nothing of nvm's is run: {:?}", sys.ran());
+}
+
+#[test]
+fn an_nvm_update_installs_the_new_version_and_reads_it_from_its_folder() {
+    let (sys, report) = gather(with_nvm(Some("lts/*")));
+    let node = row_at(&report, &format!("{NODE}/bin/node"));
+    let plan = plan_of(&sys, node, Verb::Update);
+    assert!(plan.blocked.is_none() && plan.asks_nothing(), "{:?}", plan.blocked);
+    assert_eq!(
+        plan.changes,
+        [
+            "nvm installs Node.js 26.15.0 and installs the global npm packages of 26.1.0 into it again. 26.1.0 stays installed.",
+            "Shells that are open keep 26.1.0: open a new terminal, or run `nvm use` in them.",
+        ]
+    );
+
+    let mut sys = with_nvm(Some("lts/*"));
+    let args: Vec<&str> = plan.action.command[1..].iter().map(String::as_str).collect();
+    let new = format!("{NVM}/versions/node/v26.15.0/bin");
+    sys.add_run(FakeRun {
+        writes: vec![FakeWrite { path: format!("{new}/node"), text: "\u{0}ELF".to_string() }],
+        ..run(BASH, &args)
+    });
+    let sys = std::sync::Arc::new(sys);
+    let outcome = actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Kept).expect("it runs");
+    assert_eq!(
+        outcome.message,
+        "Node.js: 26.1.0 to 26.15.0. Now current.\nShells that are open still use 26.1.0: open a new terminal, or run \
+         `nvm use` in them."
+    );
+    let after = outcome.after.expect("the new row");
+    assert_eq!(after.paths.found, format!("{new}/node"));
+    assert!(sys.env("PATH").is_some_and(|path| path.starts_with(&new)), "the new folder leads PATH");
+    sys.assert_clean();
+}
+
+#[test]
+fn a_pinned_node_keeps_its_major_version_and_waits_for_the_check() {
+    let (sys, report) = gather(with_nvm(Some("v26.1.0")));
+    let node = row_at(&report, &format!("{NODE}/bin/node"));
+    assert_eq!((node.latest.channel.as_deref(), node.status.reason.as_str()), (Some("v26"), "26.1.0 to 26.15.0"));
+    let update = node.action(Verb::Update).expect("an update");
+    assert_eq!(
+        update.short_command().as_deref(),
+        Some("nvm install v26.15.0 --reinstall-packages-from=v26.1.0 && nvm alias default v26.15.0")
+    );
+    assert_eq!(&update.command[3..], ["--", NVM, "v26.15.0", "v26.1.0"]);
+    // It is nvm's default, so it is not removed from here.
+    let remove = node.action(Verb::Remove).expect("a hint");
+    assert_eq!(remove.how, How::Hint);
+    assert!(remove.text.as_deref().is_some_and(|text| text.contains("nvm alias default v24.12.0")), "{remove:?}");
+    let blocked = plan_of(&sys, node, Verb::Remove).blocked.expect("blocked");
+    assert!(blocked.contains("is nvm's default version"), "{blocked}");
+
+    // Offline, the exact version is not known: nothing runs.
+    let (sys, report) = gather_with(with_nvm(Some("v26.1.0")), Options { offline: true });
+    let node = row_at(&report, &format!("{NODE}/bin/node"));
+    let blocked = plan_of(&sys, node, Verb::Update).blocked.expect("blocked");
+    assert!(blocked.contains("names it once the latest version is checked"), "{blocked}");
+}
+
+#[test]
+fn nvm_windows_installs_then_switches_with_nvm_use() {
+    let roaming = r"C:\Users\sam\AppData\Roaming";
+    let home = format!(r"{roaming}\nvm");
+    let link = r"C:\nvm4w\nodejs";
+    let program = format!(r"{home}\nvm.exe");
+    let mut sys = FakeSystem::new(SystemKind::Windows);
+    sys.set_env("USERPROFILE", r"C:\Users\sam")
+        .set_env("APPDATA", roaming)
+        .set_env("LOCALAPPDATA", r"C:\Users\sam\AppData\Local")
+        .set_env("Path", &format!("{home};{link}"));
+    sys.add_file(&program, "MZ");
+    for name in ["node.exe", "npm.cmd", "npx.cmd"] {
+        sys.add_file(&format!(r"{home}\v26.1.0\{name}"), "MZ");
+    }
+    sys.add_file(&format!(r"{home}\v24.12.0\node.exe"), "MZ");
+    sys.add_link(link, &format!(r"{home}\v26.1.0"));
+    sys.add_web(web(nvm::INDEX, INDEX_TAB));
+    sys.add_run(FakeRun {
+        writes: vec![FakeWrite { path: format!(r"{home}\v26.15.0\node.exe"), text: "MZ".to_string() }],
+        ..run(&program, &["install", "26.15.0"])
+    });
+    sys.add_run(FakeRun {
+        links: vec![FakeLink { path: link.to_string(), target: format!(r"{home}\v26.15.0") }],
+        ..run(&program, &["use", "26.15.0"])
+    });
+    let (sys, report) = gather(sys);
+    let node = row_at(&report, &format!(r"{link}\node.exe"));
+    assert_eq!((node.name.as_str(), &node.owner, installed(node)), ("Node.js", &nvm_owner(), "26.1.0"));
+    assert_eq!(node.status.reason, "26.1.0 to 26.15.0");
+    assert_eq!(row_at(&report, &format!(r"{link}\npm.cmd")).status.reason, "comes with Node.js");
+    let update = node.action(Verb::Update).expect("an update");
+    assert_eq!(update.command, [program.as_str(), "install", "26.15.0"]);
+
+    let plan = plan_of(&sys, node, Verb::Update);
+    assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
+    assert!(!plan.asks_nothing(), "nvm use may bring up the administrator prompt");
+    assert_eq!(plan.follow_up(), Some(vec![program.clone(), "use".to_string(), "26.15.0".to_string()]));
+    assert_eq!(plan.changes[0], "nvm installs Node.js 26.15.0, then `nvm use 26.15.0` switches to it.");
+    let outcome = actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Kept).expect("it runs");
+    assert_eq!(outcome.message, "Ran `nvm use 26.15.0` after it.\nNode.js: 26.1.0 to 26.15.0. Now current.");
+    sys.assert_clean();
+}
+
+// rustup
+
+const RUSTUP_HOME: &str = "/home/sam/.rustup";
+
+fn manifest(version: &str) -> String {
+    format!(
+        "manifest-version = \"2\"\ndate = \"2026-11-27\"\n\n[pkg.cargo]\nversion = \"0.101.0 (3acc79c0c 2026-11-05)\"\n\n\
+         [pkg.rust]\nversion = \"{version} (20ddd0171 2026-11-25)\"\ngit_commit_hash = \"20ddd01\"\n\n\
+         [pkg.rust.target.x86_64-unknown-linux-gnu]\navailable = true\n"
+    )
+}
+
+/// The Linux fixture with rustup: cargo, rustc and rustdoc are links to
+/// rustup, the stable toolchain has Rust 1.100.0, and 1.100.1 is out.
+/// ripgrep and rust-analyzer were installed with `cargo install`.
+fn with_rustup(toolchain: &str) -> FakeSystem {
+    let mut sys = with_crates();
+    sys.add_file(
+        "/home/sam/.cargo/.crates2.json",
+        &CRATES2.replace(
+            r#""bat 0.26.0"#,
+            r#""rust-analyzer 2026.12.1 (registry+https://github.com/rust-lang/crates.io-index)": {"bins": ["rust-analyzer"]}, "bat 0.26.0"#,
+        ),
+    );
+    sys.add_file(&format!("{CARGO_BIN}/rust-analyzer"), "\u{0}ELF");
+    sys.add_web(web("https://index.crates.io/ru/st/rust-analyzer", r#"{"name":"rust-analyzer","vers":"2026.12.1"}"#));
+    sys.add_file(&format!("{CARGO_BIN}/rustup"), "\u{0}ELF rustup");
+    for proxy in ["cargo", "rustc", "rustdoc"] {
+        sys.add_link(&format!("{CARGO_BIN}/{proxy}"), "rustup");
+    }
+    sys.add_file(
+        &format!("{RUSTUP_HOME}/settings.toml"),
+        &format!("version = \"12\"\ndefault_toolchain = \"{toolchain}\"\nprofile = \"default\"\n"),
+    );
+    sys.add_file(
+        &format!(
+            "{RUSTUP_HOME}/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/multirust-channel-manifest.toml"
+        ),
+        &manifest("1.100.0"),
+    );
+    sys.add_web(web("https://static.rust-lang.org/dist/channel-rust-stable.toml", &manifest("1.100.1")));
+    sys
+}
+
+fn rustup_owner() -> Owner {
+    Owner::Manager { id: "rustup".into(), name: "rustup".into() }
+}
+
+#[test]
+fn rustup_s_commands_are_one_rust_row_and_cargo_keeps_its_crates() {
+    let (sys, report) = gather(with_rustup("stable-x86_64-unknown-linux-gnu"));
+    let rust = row(&report, "Rust");
+    assert_eq!(rust.paths.found, format!("{CARGO_BIN}/rustup"));
+    let mut also = rust.paths.also.clone();
+    also.sort();
+    assert_eq!(also, ["cargo", "rustc", "rustdoc"].map(|name| format!("{CARGO_BIN}/{name}")), "links merge into it");
+    assert_eq!((&rust.owner, rust.install.kind), (&rustup_owner(), InstallKind::Rustup));
+    assert_eq!((rust.install.package.as_deref(), rust.install.prefix.as_deref()), (Some("stable"), Some(RUSTUP_HOME)));
+    assert_eq!((installed(rust), rust.status.reason.as_str()), ("1.100.0", "1.100.0 to 1.100.1"));
+    assert_eq!(
+        (rust.latest.channel.as_deref(), rust.latest.source.as_deref()),
+        (Some("stable"), Some("static.rust-lang.org"))
+    );
+    assert!(rust.evidence.iter().any(|fact| fact.fact == "installed version"
+        && fact.source.ends_with("stable-x86_64-unknown-linux-gnu/lib/rustlib/multirust-channel-manifest.toml")));
+    let update = rust.action(Verb::Update).expect("an update");
+    assert_eq!(update.command, [format!("{CARGO_BIN}/rustup").as_str(), "update", "stable"]);
+    // Removing Rust is never one key away.
+    let remove = rust.action(Verb::Remove).expect("a hint");
+    assert_eq!(remove.how, How::Hint);
+    assert!(remove.text.as_deref().is_some_and(|text| text.ends_with("rustup self uninstall")), "{remove:?}");
+
+    // Crates of cargo install stay cargo's, rust-analyzer among them.
+    let cargo = Owner::Manager { id: "cargo".into(), name: "cargo".into() };
+    for name in ["rg", "rust-analyzer"] {
+        assert_eq!(row(&report, name).owner, cargo, "{name}");
+    }
+    assert!(!sys.ran().iter().any(|line| line.starts_with(CARGO_BIN)), "{:?}", sys.ran());
+
+    let plan = plan_of(&sys, rust, Verb::Update);
+    assert!(plan.blocked.is_none() && plan.asks_nothing(), "{:?}", plan.blocked);
+    assert_eq!(
+        plan.changes,
+        [
+            format!("rustup downloads the newest stable toolchain into {RUSTUP_HOME}."),
+            "A toolchain download can take a few minutes.".to_string(),
+        ]
+    );
+    let blocked = plan_of(&sys, rust, Verb::Remove).blocked.expect("only shown");
+    assert!(blocked.contains("rustup self uninstall"), "{blocked}");
+}
+
+#[test]
+fn a_pinned_rust_toolchain_has_no_latest_version() {
+    let (sys, report) = gather(with_rustup("1.99.0-x86_64-unknown-linux-gnu"));
+    let rust = row(&report, "Rust");
+    assert_eq!((installed(rust), rust.latest.state), ("1.99.0", LatestState::NoSource));
+    assert_eq!(rust.action(Verb::Update).map(|action| action.how), Some(How::Hint));
+    assert!(!sys.fetched().iter().any(|url| url.contains("static.rust-lang.org")), "{:?}", sys.fetched());
+}
+
+#[test]
+fn rustup_on_windows_collapses_its_exe_copies() {
+    let cargo_bin = r"C:\Users\sam\.cargo\bin";
+    let rustup_home = r"C:\Users\sam\.rustup";
+    let mut sys = FakeSystem::new(SystemKind::Windows);
+    sys.set_env("USERPROFILE", r"C:\Users\sam")
+        .set_env("APPDATA", r"C:\Users\sam\AppData\Roaming")
+        .set_env("LOCALAPPDATA", r"C:\Users\sam\AppData\Local")
+        .set_env("Path", cargo_bin);
+    for name in ["rustup", "cargo", "rustc", "rustfmt", "cargo-clippy"] {
+        sys.add_file(&format!(r"{cargo_bin}\{name}.exe"), "MZ rustup");
+    }
+    sys.add_file(&format!(r"{rustup_home}\settings.toml"), "default_toolchain = \"stable-x86_64-pc-windows-gnu\"\n");
+    sys.add_file(
+        &format!(r"{rustup_home}\toolchains\stable-x86_64-pc-windows-gnu\lib\rustlib\multirust-channel-manifest.toml"),
+        &manifest("1.100.1"),
+    );
+    sys.add_web(web("https://static.rust-lang.org/dist/channel-rust-stable.toml", &manifest("1.100.1")));
+    let (sys, report) = gather(sys);
+    let rust = row(&report, "Rust");
+    assert_eq!(rust.paths.found, format!(r"{cargo_bin}\rustup.exe"));
+    assert_eq!(
+        (installed(rust), rust.status.word, rust.status.reason.as_str()),
+        ("1.100.1", StatusWord::Current, "channel: stable")
+    );
+    for name in ["cargo", "rustc", "rustfmt", "cargo-clippy"] {
+        let item = row(&report, name);
+        assert_eq!((item.status.reason.as_str(), &item.owner), ("comes with Rust", &rustup_owner()), "{name}");
+        assert!(is_managed(item), "{name}");
+    }
+    let blocked = plan_of(&sys, rust, Verb::Update).blocked.expect("current");
+    assert!(blocked.contains("is current (1.100.1)"), "{blocked}");
 }

@@ -4,7 +4,8 @@
 //! 2. Identified by the catalog: an agent or a program. A single file with no
 //!    updater, in a folder of a manager the catalog lists, is that manager's.
 //! 3. Claimed by a manager from its own records: a crate of `cargo install`,
-//!    a tool of `uv tool`, an npm global package.
+//!    the Rust toolchain of rustup, a tool of `uv tool`, a candidate of
+//!    SDKMAN, a Node.js of nvm, an npm global package.
 //! 4. In a folder that belongs to a manager the catalog lists.
 //! 5. Outside the user's home folder, or a link that leads outside it.
 //! 6. A text script that no manager put there: the user's own.
@@ -332,7 +333,9 @@ fn update_values(sys: &dyn System, dirs: &Dirs, spec: &InstallSpec) -> Vec<Strin
 }
 
 /// The row of a file a manager claimed. A catalog entry the claim names
-/// gives the row its name and kind; the manager stays the owner.
+/// gives the row its name and kind; the manager stays the owner. Without an
+/// entry, the claim's display name is the row's name, and the command's name
+/// stays in its id.
 fn claimed_item(system: &SystemRef, found: &Found, claim: &ManagerClaim) -> Item {
     let mut item = match claim.entry {
         Some(entry) => {
@@ -344,7 +347,10 @@ fn claimed_item(system: &SystemRef, found: &Found, claim: &ManagerClaim) -> Item
             item.catalog = Some(entry.id.clone());
             item
         }
-        None => new_item(system, Kind::Program, &found.name, &found.name, found),
+        None => {
+            let name = claim.display_name.as_deref().unwrap_or(&found.name);
+            new_item(system, Kind::Program, name, &found.name, found)
+        }
     };
     item.evidence.extend(claim.evidence.iter().cloned());
     item.owner = claim.owner.clone();

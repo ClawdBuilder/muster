@@ -135,6 +135,7 @@ impl Inventory {
         Some(ManagerClaim {
             group: format!("cargo:{name}"),
             main: own.or(krate.bins.first()).cloned().unwrap_or_else(|| name.clone()),
+            display_name: None,
             entry: None,
             owner: Owner::Manager { id: "cargo".to_string(), name: "cargo".to_string() },
             install: Install { kind: InstallKind::Cargo, package: Some(name.clone()), prefix: None, requested: None },

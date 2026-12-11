@@ -15,8 +15,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::{FileInfo, FileKind, ProcessInfo, RunOutput, RunRequest, System, WebAnswer, WebError};
 use crate::platform::SystemKind;
 
-/// The most text muster keeps from one web answer.
-const WEB_BODY_CAP: u64 = 256 * 1024;
+/// The most text muster keeps from one web answer. A longer answer is an
+/// error, not cut short. The largest answers muster reads are Rust's channel
+/// manifests (`channel-rust-stable.toml`, about 0.9 MB in December 2026)
+/// and Node.js's release list (`dist/index.tab`, about 0.2 MB); the cap
+/// leaves room for both to grow.
+const WEB_BODY_CAP: u64 = 4 * 1024 * 1024;
 /// The largest file muster downloads.
 const DOWNLOAD_CAP: u64 = 256 * 1024 * 1024;
 

@@ -240,6 +240,7 @@ impl Inventory {
         Some(ManagerClaim {
             group: format!("mise:{name}"),
             main: tool.main(kind),
+            display_name: None,
             entry,
             owner,
             install: Install {

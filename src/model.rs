@@ -103,6 +103,12 @@ pub enum InstallKind {
     UvTool,
     /// A crate installed with `cargo install`.
     Cargo,
+    /// A candidate installed with SDKMAN, such as Java or Gradle.
+    Sdkman,
+    /// A Node.js version installed with nvm.
+    Nvm,
+    /// The Rust toolchain rustup installed.
+    Rustup,
     #[default]
     Unknown,
 }
@@ -117,6 +123,9 @@ impl InstallKind {
             InstallKind::Mise => "mise tool",
             InstallKind::UvTool => "uv tool",
             InstallKind::Cargo => "cargo crate",
+            InstallKind::Sdkman => "SDKMAN candidate",
+            InstallKind::Nvm => "nvm Node.js",
+            InstallKind::Rustup => "rustup toolchain",
             InstallKind::Unknown => "not known",
         }
     }
@@ -129,6 +138,9 @@ impl InstallKind {
             InstallKind::Mise => Some("mise"),
             InstallKind::UvTool => Some("uv"),
             InstallKind::Cargo => Some("cargo"),
+            InstallKind::Sdkman => Some("sdkman"),
+            InstallKind::Nvm => Some("nvm"),
+            InstallKind::Rustup => Some("rustup"),
             InstallKind::File | InstallKind::Folder | InstallKind::Git | InstallKind::Unknown => None,
         }
     }
@@ -391,12 +403,21 @@ pub struct Action {
     pub command: Vec<String>,
     #[serde(default)]
     pub text: Option<String>,
+    /// The command as the user would type it, when `command` runs it
+    /// through a shell: `sdk install java 21.0.13.1+2-tem` in place of
+    /// `bash -c "source ..." -- ...`. Left out of the JSON otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
 }
 
 impl Action {
     /// The command as the user would type it: the program's name, not its
-    /// full path, then the arguments.
+    /// full path, then the arguments. A command run through a shell shows
+    /// the command the shell runs.
     pub fn short_command(&self) -> Option<String> {
+        if let Some(display) = &self.display {
+            return Some(display.clone());
+        }
         let (program, args) = self.command.split_first()?;
         let name = program.rsplit(['\\', '/']).next().unwrap_or(program);
         let lower = name.to_lowercase();
@@ -755,11 +776,37 @@ mod tests {
                 "@openai/codex@latest".into(),
             ],
             text: None,
+            display: None,
         };
         assert_eq!(action.short_command().as_deref(), Some("npm install -g @openai/codex@latest"));
         assert_eq!(
             action.full_command().as_deref(),
             Some(r#""C:\Program Files\nodejs\npm.cmd" install -g @openai/codex@latest"#)
         );
+    }
+
+    #[test]
+    fn a_command_run_through_a_shell_shows_the_command_it_runs() {
+        let action = Action {
+            verb: Verb::Update,
+            how: How::Run,
+            command: vec![
+                "/usr/bin/bash".into(),
+                "-c".into(),
+                r#"source "$1/bin/sdkman-init.sh" && sdk install "$2" "$3""#.into(),
+                "--".into(),
+                "/home/sam/.sdkman".into(),
+                "java".into(),
+                "21.0.13.1+2-tem".into(),
+            ],
+            text: None,
+            display: Some("sdk install java 21.0.13.1+2-tem".into()),
+        };
+        assert_eq!(action.short_command().as_deref(), Some("sdk install java 21.0.13.1+2-tem"));
+        assert!(action.full_command().is_some_and(|full| full.starts_with("/usr/bin/bash -c ")));
+        let json = serde_json::to_value(&action).expect("JSON");
+        assert_eq!(json["display"], "sdk install java 21.0.13.1+2-tem");
+        let plain = Action { display: None, ..action };
+        assert!(serde_json::to_value(&plain).expect("JSON").get("display").is_none(), "left out when not set");
     }
 }

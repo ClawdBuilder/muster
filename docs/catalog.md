@@ -102,7 +102,13 @@ The signs:
 | `link_into` | The file is a link into a folder that matches this pattern. |
 | `contains` | This text is found inside the file. At least 6 characters. |
 
-Every install needs at least one sign.
+Every install needs at least one sign. The signs of one install are
+alternatives: any one of them identifies the file. So an install with an
+`update` command that is right only in its installer's folder, such as Atuin's
+`~/.atuin/bin/atuin`, should use `path` alone. A `contains` there would also
+match a copy made by hand anywhere else, and give it that update command. Put
+the `contains` sign on a second install without `update`, as the `atuin`
+entry does; such a copy can then be adopted by mise.
 
 A file in your own PATH folders that no entry identifies is listed under
 unknown programs. muster never runs it. When it is a Go program, muster reads
@@ -180,8 +186,10 @@ newest release then. With no target, or targets on two or more servers, the
 
 `[[manager]]` entries name the folders that another installer owns. A file in
 such a folder is listed as "managed by" that manager, and muster offers no
-action on it, unless one of the four managers below claims it from its own
-records. This holds also for a file a program entry identifies, when its
+action on it, unless one of the seven managers below claims it from its own
+records. The `sdkman`, `nvm` and `cargo` folder entries stay in
+`catalog/managers.toml` for the files their adapters do not claim, such as a
+candidate whose `current` link is broken. This holds also for a file a program entry identifies, when its
 install is a single file with no `update` command: it is the manager's, not a
 hand copy, so it is not moved aside or adopted. One exception: a file in
 winget's folders (`Links` and `Packages` under
@@ -208,14 +216,19 @@ target of their links.
 `[system_folders]` lists folders owned by the operating system. Their
 programs are counted and not listed.
 
-Four managers are read from their own records, and need no entry:
+Seven managers are read from their own records, and need no entry. None of
+them is run to read its records; only mise is run, and only after the catalog
+identifies it.
 
 | Manager | What muster reads | Update and removal |
 | --- | --- | --- |
 | mise | `mise ls --global --json`, once, and only when the `mise` entry identifies the file. Each shim is the tool that provides the command. Latest versions come from one `mise outdated --global --json`, which keeps to the version the config asks for. | `mise upgrade --global <tool>`; `mise unuse --global --no-prune <tool>`, then `mise uninstall --all <tool>` |
-| npm | The `package.json` of a global package a command leads into. Latest versions come from the npm registry, or from the registry its `publishConfig.registry` names. A package marked `"private": true` with no `publishConfig.registry` is never asked about on the public registry: it gets no latest version and no update, only removal. `npm`, `npx` and `corepack` are left to whatever installed Node.js. | `npm install -g <package>@latest`; `npm uninstall -g <package>` |
+| npm | The `package.json` of a global package a command leads into. Latest versions come from the npm registry, or from the registry its `publishConfig.registry` names. A package marked `"private": true` with no `publishConfig.registry` is never asked about on the public registry: it gets no latest version and no update, only removal. `npm`, `npx` and `corepack` are left to whatever installed Node.js (the nvm adapter, for nvm's). | `npm install -g <package>@latest`; `npm uninstall -g <package>` |
 | uv tool | `uv-receipt.toml` and the package's `METADATA` in uv's tools folder (`UV_TOOL_DIR`). Latest versions come from PyPI. | `uv tool upgrade <package>`; `uv tool uninstall <package>` |
-| cargo | `.crates2.json` in cargo's home (`CARGO_HOME`). rustup's commands are not in it and are left alone. Latest versions come from the crates.io index. | `cargo install <crate>` (crates.io only); `cargo uninstall <crate>` |
+| cargo | `.crates2.json` in cargo's home (`CARGO_HOME`). rustup's commands are not in it; the rustup adapter reads them. A crate of `cargo install` is cargo's even when rustup could also name it. Latest versions come from the crates.io index. | `cargo install <crate>` (crates.io only); `cargo uninstall <crate>` |
+| SDKMAN (Linux) | The `current` link of each candidate in SDKMAN's folder (`SDKMAN_DIR`, else `~/.sdkman`); the version is the name of the folder it leads to. The command named like the candidate gets the row (`java` as "Java"); `javac` and the others come with it. Latest versions come from `api.sdkman.io`: for Java, the newest build of the installed major version and vendor (`21.0.11-tem` stays on 21 and Temurin); for other candidates, SDKMAN's default version. | `sdk install <candidate> <version>` and `sdk default`, run through bash with SDKMAN's `sdkman-init.sh`; `sdk uninstall <candidate> <version>`. Java is updated only once the exact build is known. |
+| nvm | The `versions/node/v<version>` folder a `node` on PATH is in, under nvm's folder (`NVM_DIR`, else `~/.nvm`), and the `alias/default` file. The alias picks the line: `lts/*`, an LTS name such as `lts/jod`, `node`, or a major version; with no alias, or a pinned version, the installed major version. nvm-windows (`NVM_HOME`) is read the same way from its folders. Latest versions come from `nodejs.org/dist/index.tab`; pre-releases are skipped. Global npm packages in the same folder stay npm's. | `nvm install --lts --reinstall-packages-from=<installed>` (or the exact version and `nvm alias default` for a pinned one), run through bash with `nvm.sh`; on Windows `nvm install <version>`, then `nvm use <version>`, which can ask for UAC permission. After an update, muster puts the new folder first on PATH for itself; open shells keep the old version. `nvm uninstall <version>` only when another version is installed and the default does not pin this one. |
+| rustup | `settings.toml` in rustup's home (`RUSTUP_HOME`) for the default toolchain, and its `multirust-channel-manifest.toml` for the version. rustup's proxies in cargo's `bin` folder are one "Rust" row: links to `rustup` on Linux, copies of `rustup.exe` on Windows. Latest versions come from `static.rust-lang.org` for `stable`, `beta` and `nightly`; a dated or numbered toolchain has none. | `rustup update <channel>`. Removal is shown, not run: `rustup self uninstall`. |
 
 A command of an install that has a row of its own is listed as "comes with"
 that row.

@@ -123,13 +123,17 @@ question for a file on PATH: is this yours? A "yes" is a claim.
 
 | Part | What it is |
 | --- | --- |
-| `ManagerInventory` | What every adapter read, loaded once per scan. Holds mise's tools, uv's receipts, cargo's record and the npm on PATH. |
-| `ManagerClaim` | An adapter's answer for one file: the owner, the package, the installed version, the evidence, where the latest version comes from, and the actions. Its `group` is the same for every file of one install. |
-| `LatestSource` | Where a claimed row's latest version is read: a job of its own (npm registry, PyPI, crates.io index), one batched call to mise, or nowhere. |
+| `ManagerInventory` | What every adapter read, loaded once per scan. Holds mise's tools, uv's receipts, cargo's record, rustup's default toolchain, SDKMAN's candidates, nvm's folder and default alias, and the npm on PATH. |
+| `ManagerClaim` | An adapter's answer for one file: the owner, the package, the installed version, the evidence, where the latest version comes from, and the actions. Its `group` is the same for every file of one install. `display_name` names the row when the command's name is not the program's (`node` is "Node.js", `rustup` is "Rust"); the row's `id` keeps the command. |
+| `LatestSource` | Where a claimed row's latest version is read: a job of its own (npm registry, PyPI, crates.io index, SDKMAN's API, Node.js's `index.tab`, Rust's channel manifest), one batched call to mise, or nowhere. An SDKMAN or nvm job also returns the exact update command once it knows the version, and the checks replace the row's update with it. |
 | `Adopter` | A manager that can take over a program copied by hand: its name, what sets it apart, the catalog field it reads, its install and undo commands, and whether its install can ask the user something while it runs. `AdopterKind` lists the two (winget on Windows, mise on both systems) in the order they are offered. How the new copy is found differs, so that part is in `actions::adopt`. |
 | `manager_actions` | Builds the manager's update and remove commands, or a hint with the command when the manager is not on PATH. Every adapter uses it, so the wording of a hint is the same for all. |
 
-The four adapters:
+The seven adapters. mise is asked first, before the catalog, since its shims
+are its own. A file the catalog does not identify is then offered to cargo,
+rustup, uv, SDKMAN, nvm and npm, in that order: cargo before rustup so that a
+crate of `cargo install` stays cargo's, and nvm before npm so that Node.js's
+own commands are not read as npm packages.
 
 | Adapter | Records it reads | Latest version | Update; remove |
 | --- | --- | --- | --- |
@@ -137,9 +141,31 @@ The four adapters:
 | npm (`npm.rs`) | The `package.json` of the package a command leads into | The package's registry | `npm install -g <package>@latest`; `npm uninstall -g <package>` |
 | uv tool (`uv_tool.rs`) | `uv-receipt.toml` and the package's `METADATA` in uv's tools folder (`UV_TOOL_DIR`) | `https://pypi.org/pypi/<package>/json` | `uv tool upgrade <package>`; `uv tool uninstall <package>` |
 | cargo (`cargo.rs`) | `.crates2.json` in cargo's home (`CARGO_HOME`) | The crates.io index, for crates from crates.io only | `cargo install <crate>`; `cargo uninstall <crate>` |
+| rustup (`rustup.rs`) | `settings.toml` in `RUSTUP_HOME`, and the toolchain's `multirust-channel-manifest.toml`. Proxies in cargo's `bin`: links to `rustup` (Linux) or copies of `rustup.exe` (Windows) | `static.rust-lang.org/dist/channel-rust-<channel>.toml` (about 0.9 MB, read up to 4 MB) | `rustup update <channel>`; removal is a hint, `rustup self uninstall` |
+| SDKMAN (`sdkman.rs`, Linux) | Each candidate's `current` link in `SDKMAN_DIR` | `api.sdkman.io/2`: Java's full list for the platform, filtered to the installed major version and vendor; the default version for other candidates | `sdk install <c> <v>` and `sdk default`; `sdk uninstall <c> <v>` |
+| nvm (`nvm.rs`) | The `versions/node/v<version>` folder of `node`, and `alias/default`, in `NVM_DIR`; nvm-windows' folders in `NVM_HOME` | `nodejs.org/dist/index.tab` (about 0.2 MB), on the line the alias names | `nvm install` with `--reinstall-packages-from`; `nvm uninstall <version>`. On Windows, `nvm install` then `nvm use` |
 
 Only mise is run, and only after the catalog identifies its file by the text
 `mise.jdx.dev` inside it. Every other record is a file muster reads.
+
+**Runtimes are programs.** Java, Node.js and Rust are rows under Programs,
+not a kind of their own. Their other commands (`javac`, `npm`, `cargo`) are
+"comes with" rows, tucked into "Managed by something else".
+
+**Shell functions run with fixed scripts.** `sdk` and `nvm` are bash
+functions, not programs. muster runs `bash -c '<script>' -- <values>`: the
+script is a constant in the source and every value (the manager's folder, the
+candidate, the version) is a separate argument, checked by `is_safe_token`
+first. The action's `display` field holds the command as the user would type
+it, which is what the screen and `--json` show. Without bash or the
+manager's script file, the action is a hint.
+
+**A runtime update keeps its line.** Java is never moved to a new major
+version or vendor: offline, before the list is read, its update is a hint.
+nvm keeps to its default alias; a pinned version waits for the check to name
+the exact version. After an nvm update muster puts the new version's folder
+first on its own PATH, reads the row again from there, and says that open
+shells keep the old version.
 
 **npm is one module.** `src/managers/npm.rs` is the only code that follows a
 command to an npm package and the only code that builds npm's commands. Both
@@ -155,7 +181,7 @@ adapter (for any other global package) call it:
     `npm uninstall -g <package>`, or the hint when npm is not on PATH.
 
 `npm`, `npx` and `corepack` themselves are left to whatever installed
-Node.js.
+Node.js: the nvm adapter for nvm's, the passive rules for others.
 
 **One owner per file.** A claim is made once per file, and the first group
 that takes a file keeps it. Files whose claims share a `group` are one
@@ -184,7 +210,7 @@ manager's records are not enough:
     entries carry a `mise` field, so they can be adopted.
 
 `catalog/managers.toml` lists the folders of other managers. A file there is
-passive ("managed by X") unless one of the four adapters claims it from its
+passive ("managed by X") unless one of the seven adapters claims it from its
 records.
 
 ### Tier 3: programs nobody manages
@@ -420,10 +446,17 @@ to show its latest version.
 
 All tests use `FakeSystem` (`src/system/fake.rs`): a made-up machine with its
 own files, links, environment, programs and web answers. No test touches the
-real machine or the network. There are 268 tests, run on Windows and in WSL.
+real machine or the network. There are 314 tests, run on Windows and in WSL.
 The ones for this design:
 
 *   `tests/managers.rs`: claims by mise, npm, uv and cargo on both systems;
+    SDKMAN's Java with its companions and Gradle, the exact-build update run
+    and read again through the moved link, offline Java kept to a hint, and
+    a missing init script; nvm's Node.js with `npm`, `npx` and `corepack`,
+    global packages kept by npm, `lts/*` and a pinned default, the update
+    with PATH moved to the new folder, and nvm-windows' `nvm use`; rustup's
+    proxies as one row on Linux and Windows, a pinned toolchain, and crates
+    of `cargo install` kept by cargo;
     mise shims kept as separate rows; a mise the catalog does not identify
     never run; a package checked at its own registry, and a private one not
     asked about; a failed `mise outdated` never making a tool current; the
@@ -455,6 +488,9 @@ The ones for this design:
 *   On Windows and in WSL, with a test home folder: a mise tool, an npm
     package, a `uv tool` tool and a `cargo install` crate each show their
     versions, update and remove.
+*   In WSL: SDKMAN's Java and Gradle, nvm's Node.js and rustup's Rust show
+    their versions and channels; `muster update` of each runs the command
+    shown.
 *   `muster adopt` of a hand copy, then `muster restore` and `mise unuse`.
 *   On Windows, `muster adopt helm` through winget (a portable package) and
     `muster adopt pandoc` (an installer in Program Files, with UAC), then
@@ -470,7 +506,7 @@ The ones for this design:
 *   **More adapters.** pipx, Homebrew and scoop are passive today, and
     winget acts only on files in its own folders and system-wide installs
     with a catalog id; muster reads none of its records. Each would answer
-    the same questions as the four adapters.
+    the same questions as the seven adapters.
 *   **More adopters.** winget and mise take over hand copies. The `Adopter`
     trait and `AdopterKind` are the place for another.
 *   **Adopting an unknown Go program.** The `adopt hint` names a mise line

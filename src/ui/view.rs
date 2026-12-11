@@ -434,7 +434,7 @@ fn columns(screen: &Screen, rows: &[usize], width: u16) -> Columns {
         // One system: it is named in the header and needs no column.
         system: if systems.len() > 1 { widest(&|item| item.system.label(), 6, 18) } else { 0 },
         installed: widest(&table::installed_cell, 9, 14),
-        latest: widest(&table::latest_cell, 6, 18),
+        latest: widest(&table::latest_cell, 6, if width >= 102 { 24 } else { 18 }),
         // The longest word the screen gives a status: "not checked".
         status: 11,
     };
@@ -933,8 +933,20 @@ fn record_lines(
     if item.paths.real != item.paths.found {
         field("Real file", &[(short(&item.paths.real), muted)]);
     }
-    for other in &item.paths.also {
-        field("Also", &[(short(other), second)]);
+    let same_folder = item.paths.also.len() > 2
+        && item.system.kind.parent(&item.paths.found).is_some_and(|dir| {
+            item.paths
+                .also
+                .iter()
+                .all(|other| item.system.kind.parent(other).is_some_and(|parent| item.system.kind.same(&parent, &dir)))
+        });
+    if same_folder {
+        let names: Vec<String> = item.paths.also.iter().map(|other| item.system.kind.file_name(other)).collect();
+        field("Also", &[(names.join(", "), muted)]);
+    } else {
+        for other in &item.paths.also {
+            field("Also", &[(short(other), second)]);
+        }
     }
     if let Some(earlier) = &item.paths.shadowed_by {
         field("Shadowed", &[(format!("{} comes first on PATH", short(earlier)), second)]);
@@ -1486,7 +1498,9 @@ pub fn confirm_lines(plan: &Plan, home: Option<&str>, inside: usize, theme: &The
     match plan.action.how {
         How::Run => {
             field("Command", muted, command.clone(), theme.strong());
+            // A command run through a shell shows what it runs, not the shell.
             if let Some(program) = plan.action.command.first()
+                && plan.action.display.is_none()
                 && command.split_whitespace().next() != Some(program.as_str())
             {
                 field("Program", muted, short(program), second);
@@ -1506,7 +1520,7 @@ pub fn confirm_lines(plan: &Plan, home: Option<&str>, inside: usize, theme: &The
                 );
             }
             if let Some(next) = plan.follow_up() {
-                let then = Action { verb: Verb::Remove, how: How::Run, command: next, text: None };
+                let then = Action { verb: Verb::Remove, how: How::Run, command: next, text: None, display: None };
                 field("Then", muted, then.short_command().unwrap_or_default(), second);
             }
         }

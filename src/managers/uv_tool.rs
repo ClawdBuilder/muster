@@ -136,6 +136,7 @@ impl Inventory {
         Some(ManagerClaim {
             group: format!("uv:{}", kind.key(&tool.folder)),
             main: kind.file_name(&tool.folder),
+            display_name: None,
             entry: None,
             owner: Owner::Manager { id: "uv-tools".to_string(), name: "uv tool".to_string() },
             install: Install {

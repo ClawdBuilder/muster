@@ -3,7 +3,9 @@
 mod common;
 
 use common::{fixture, gather, row, row_at};
-use muster::model::{InstallKind, Item, Kind, Owner, Report, StatusWord};
+use muster::model::{How, InstallKind, Item, Kind, Owner, Report, StatusWord, Verb};
+use muster::system::System;
+use muster::system::fake::FakeWeb;
 
 fn installed(item: &Item) -> &str {
     item.installed.version.as_deref().unwrap_or("(none)")
@@ -175,14 +177,19 @@ fn each_group_has_its_case_on_linux() {
     let cargo = row_at(&report, "/home/sam/.cargo/bin/cargo");
     assert_eq!(cargo.owner, Owner::Manager { id: "cargo".into(), name: "cargo".into() });
     assert_eq!(cargo.status.reason, "managed by cargo");
+    // nvm's Node.js is read from its folder. Without nvm.sh, its commands are
+    // only shown.
     let node = row_at(&report, "/home/sam/.nvm/versions/node/v26.1.0/bin/node");
+    assert_eq!((node.name.as_str(), node.install.kind), ("Node.js", InstallKind::Nvm));
     assert_eq!(node.owner, Owner::Manager { id: "nvm".into(), name: "nvm".into() });
+    assert_eq!((installed(node), node.status.word), ("26.1.0", StatusWord::Current));
+    assert!(node.actions.iter().all(|action| action.how == muster::model::How::Hint), "{:?}", node.actions);
     // 4. Outside the home folder, or a link that leads outside it.
     let fd = row_at(&report, "/home/sam/.local/bin/fd");
     assert_eq!(fd.status.reason, "managed elsewhere: it is a link to /usr/bin/fdfind");
     let helper = row_at(&report, "/usr/local/bin/helper");
     assert_eq!(helper.status.reason, "managed elsewhere: it is outside your home folder");
-    for item in [cargo, node, fd, helper] {
+    for item in [cargo, fd, helper] {
         assert_eq!(item.kind, Kind::Program);
         assert!(item.actions.is_empty(), "{} is managed by something else", item.name);
     }
@@ -294,6 +301,84 @@ fn files_that_come_with_an_item_are_tied_to_it() {
 
     let (_, report) = gather(fixture("linux-wsl"));
     assert_eq!(row(&report, "uvx").status.reason, "comes with uv");
+}
+
+#[test]
+fn atuin_updates_itself_only_in_its_own_folder() {
+    let latest = FakeWeb {
+        url: "https://github.com/atuinsh/atuin/releases/latest".to_string(),
+        location: Some("https://github.com/atuinsh/atuin/releases/tag/v18.11.0".to_string()),
+        ..FakeWeb::default()
+    };
+    // From Atuin's install script: ~/.atuin/bin, and `atuin update`.
+    let own = "/home/sam/.atuin/bin/atuin";
+    let mut sys = fixture("linux-wsl");
+    let path = format!("/home/sam/.atuin/bin:{}", sys.env("PATH").unwrap_or_default());
+    sys.set_env("PATH", &path);
+    sys.add_file(own, "\u{0}ELF https://github.com/atuinsh/atuin\u{0}");
+    sys.add_simple_run(own, &["--version"], "atuin 18.10.0\n");
+    sys.add_web(latest.clone());
+    let (_, report) = gather(sys);
+    let atuin = row(&report, "Atuin");
+    assert_eq!((atuin.kind, &atuin.owner), (Kind::Program, &Owner::Itself));
+    assert_eq!((installed(atuin), atuin.status.reason.as_str()), ("18.10.0", "18.10.0 to 18.11.0"));
+    let update = atuin.action(Verb::Update).expect("its own command updates it");
+    assert_eq!(update.command, [own, "update"]);
+    assert!(atuin.action(Verb::Adopt).is_none(), "{:?}", atuin.actions);
+
+    // A copy put anywhere else by hand has no updater: mise can take it.
+    let copy = "/home/sam/.local/bin/atuin";
+    let mut sys = fixture("linux-wsl");
+    sys.add_file(copy, "\u{0}ELF https://github.com/atuinsh/atuin\u{0}");
+    sys.add_simple_run(copy, &["--version"], "atuin 18.10.0\n");
+    sys.add_web(latest);
+    let (_, report) = gather(sys);
+    let atuin = row(&report, "Atuin");
+    assert_eq!((&atuin.owner, installed(atuin)), (&Owner::Nobody, "18.10.0"));
+    assert!(atuin.action(Verb::Update).is_none_or(|action| action.how == How::Hint), "{:?}", atuin.actions);
+    let adopt = atuin.action(Verb::Adopt).expect("an adoption");
+    assert!(adopt.text.as_deref().is_some_and(|text| text.contains("mise")), "{adopt:?}");
+}
+
+#[test]
+fn pandoc_s_server_and_lua_commands_come_with_it() {
+    let mut sys = fixture("linux-wsl");
+    sys.add_file("/home/sam/.local/bin/pandoc", "\u{0}ELF https://pandoc.org\u{0}");
+    sys.add_simple_run("/home/sam/.local/bin/pandoc", &["--version"], "pandoc 3.8.3\nFeatures: +server +lua\n");
+    sys.add_web(FakeWeb {
+        url: "https://github.com/jgm/pandoc/releases/latest".to_string(),
+        location: Some("https://github.com/jgm/pandoc/releases/tag/3.8.3".to_string()),
+        ..FakeWeb::default()
+    });
+    // Copied beside it, the two are rows of their own, tied to pandoc.
+    for name in ["pandoc-server", "pandoc-lua"] {
+        sys.add_file(&format!("/home/sam/.local/bin/{name}"), "\u{0}ELF https://pandoc.org\u{0}");
+    }
+    let (sys, report) = gather(sys);
+    assert_eq!(installed(row(&report, "pandoc")), "3.8.3");
+    for name in ["pandoc-server", "pandoc-lua"] {
+        let item = row(&report, name);
+        assert_eq!(item.status.reason, "comes with pandoc", "{name}");
+        assert!(item.actions.is_empty(), "{name}: {:?}", item.actions);
+    }
+    assert!(!sys.ran().iter().any(|line| line.contains("pandoc-")), "{:?}", sys.ran());
+
+    // As links to pandoc, as its release archive has them, they are one row.
+    let mut sys = fixture("linux-wsl");
+    sys.add_file("/home/sam/.local/bin/pandoc", "\u{0}ELF https://pandoc.org\u{0}");
+    sys.add_simple_run("/home/sam/.local/bin/pandoc", &["--version"], "pandoc 3.8.3\n");
+    sys.add_web(FakeWeb {
+        url: "https://github.com/jgm/pandoc/releases/latest".to_string(),
+        location: Some("https://github.com/jgm/pandoc/releases/tag/3.8.3".to_string()),
+        ..FakeWeb::default()
+    });
+    for name in ["pandoc-server", "pandoc-lua"] {
+        sys.add_link(&format!("/home/sam/.local/bin/{name}"), "pandoc");
+    }
+    let (_, report) = gather(sys);
+    let mut also = row(&report, "pandoc").paths.also.clone();
+    also.sort();
+    assert_eq!(also, ["/home/sam/.local/bin/pandoc-lua", "/home/sam/.local/bin/pandoc-server"]);
 }
 
 #[test]

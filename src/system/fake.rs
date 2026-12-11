@@ -56,6 +56,10 @@ pub struct FakeRun {
     pub writes: Vec<FakeWrite>,
     #[serde(default)]
     pub removes: Vec<String>,
+    /// Links the run leaves behind, in place of whatever was there: what a
+    /// manager does when it switches its current version.
+    #[serde(default)]
+    pub links: Vec<FakeLink>,
     /// Answers that hold from this run on, in place of the recorded ones:
     /// what an updater changes about later runs.
     #[serde(default)]
@@ -67,6 +71,13 @@ pub struct FakeRun {
 pub struct FakeWrite {
     pub path: String,
     pub text: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeLink {
+    pub path: String,
+    pub target: String,
 }
 
 /// One recorded web answer.
@@ -406,18 +417,43 @@ impl FakeSystem {
     }
 
     fn follow(&self, state: &State, path: &str) -> Option<Node> {
-        let mut current = self.kind.clean(path);
+        let mut current = self.through_links(state, path);
         for _ in 0..16 {
             let node = state.nodes.get(&self.kind.key(&current))?;
             match &node.what {
                 What::Link { target } => {
                     let folder = self.kind.parent(&current)?;
-                    current = self.kind.join(&folder, target);
+                    current = self.through_links(state, &self.kind.join(&folder, target));
                 }
                 _ => return Some(node.clone()),
             }
         }
         None
+    }
+
+    /// The path with every link among its folders followed, as a real
+    /// system does: `~/.sdkman/candidates/java/current/bin/java` when
+    /// `current` is a link. The last part is left as it is.
+    fn through_links(&self, state: &State, path: &str) -> String {
+        let path = self.kind.clean(path);
+        match self.kind.parent(&path) {
+            Some(parent) => self.kind.join(&self.real_folder(state, &parent, 0), &self.kind.file_name(&path)),
+            None => path,
+        }
+    }
+
+    /// A folder with every link in it followed, the folder itself too.
+    fn real_folder(&self, state: &State, folder: &str, depth: usize) -> String {
+        let kind = self.kind;
+        let Some(parent) = kind.parent(folder).filter(|_| depth < 16) else { return folder.to_string() };
+        let here = kind.join(&self.real_folder(state, &parent, depth + 1), &kind.file_name(folder));
+        match state.nodes.get(&kind.key(&here)).map(|node| &node.what) {
+            Some(What::Link { target }) => {
+                let parent = kind.parent(&here).unwrap_or_default();
+                self.real_folder(state, &kind.join(&parent, target), depth + 1)
+            }
+            _ => here,
+        }
     }
 
     /// The key that every path below `folder` starts with.
@@ -467,6 +503,11 @@ impl FakeSystem {
                 for path in &run.removes {
                     state.nodes.remove(&self.kind.key(path));
                 }
+                for link in &run.links {
+                    let path = self.kind.clean(&link.path);
+                    let what = What::Link { target: link.target.clone() };
+                    state.nodes.insert(self.kind.key(&path), Node { path, what });
+                }
                 Ok(run)
             }
             None => {
@@ -498,7 +539,7 @@ impl System for FakeSystem {
 
     fn list(&self, folder: &str) -> io::Result<Vec<String>> {
         let state = self.state();
-        let folder = self.kind.clean(folder);
+        let folder = self.real_folder(&state, &self.kind.clean(folder), 0);
         if !self.is_folder(&state, &folder) {
             return Err(not_found(&folder));
         }
@@ -517,7 +558,7 @@ impl System for FakeSystem {
 
     fn info(&self, path: &str) -> io::Result<FileInfo> {
         let state = self.state();
-        let path = self.kind.clean(path);
+        let path = self.through_links(&state, path);
         let folder = FileInfo { kind: FileKind::Folder, size: 0, modified: None, executable: true, link_target: None };
         match state.nodes.get(&self.kind.key(&path)) {
             Some(node) => Ok(match &node.what {

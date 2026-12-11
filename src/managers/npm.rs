@@ -198,6 +198,7 @@ pub fn claim<'a>(sys: &dyn System, npm: Option<&str>, found: &Found) -> Option<M
     Some(ManagerClaim {
         group: format!("npm:{}:{package}", kind.key(&prefix)),
         main,
+        display_name: None,
         entry: None,
         owner: Owner::Npm,
         install: Install { kind: InstallKind::Npm, package: Some(package), prefix: Some(prefix), requested: None },

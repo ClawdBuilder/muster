@@ -5,10 +5,14 @@
 # folders whose catalog entry has a winget id is updated and removed through
 # winget.
 #
-# Four managers have adapters in muster: mise, npm, uv tool and cargo install.
-# An adapter reads the manager's own records, and a file those records name is
-# claimed: it gets its installed and latest version and the manager's own
-# update and remove commands. A file the records do not name stays passive.
+# Eight managers have adapters in muster: mise, npm, uv tool, cargo install,
+# SDKMAN, nvm, rustup, and winget on Windows. An adapter reads the manager's
+# own records, and a file those records name is claimed: it gets its installed
+# and latest version and the manager's own update and remove commands. A file
+# the records do not name stays passive: the folders below still name its
+# manager. So a global npm package in nvm's folder stays npm's, a crate of
+# cargo install in cargo's folder stays cargo's, and a broken SDKMAN
+# candidate is listed as managed by SDKMAN.
 #
 # A folder whose last part is "shims" holds launchers that all lead to one
 # program. Its files are never merged with each other, or with other files,
