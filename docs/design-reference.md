@@ -8,7 +8,7 @@ activity screens were read before muster's screen was reworked on 2026-12-05.
 
 | Rule of the workbench | In muster |
 | --- | --- |
-| **Normal states are quiet.** What is allowed, done or current is plain text. Only what asks for a decision or was refused has colour. | "current" and "no version" are plain. "update available", "not checked" and "cannot tell" are amber. "broken" is coral. No status is green. |
+| **Normal states are quiet.** What is allowed, done or current is plain text. Only what asks for a decision or was refused has colour. | "current" is plain, and a row with no version shows no status word in the list ("no version" stays in the counts and CLI output). "update" (for "update available"), "not checked" and "cannot tell" are amber. "broken" is coral. No status is green. |
 | **Lime has a budget.** It marks the open item, its tab and line, and the live dot. It is never the colour of a button, a heading or a decision. | Lime is the mark of the selected row, the tab and rule of its record, the nodes of its evidence and the "Ready" square. Keys and the program's name are plain. |
 | **On a light background lime is a fill only.** Lines and text that would be lime are olive. | The tab keeps its lime fill under dark text. The mark, the rule and the nodes are olive. |
 | **A label names a group.** Small capitals in the muted colour, with a count. | `AGENTS  6`, `PROGRAMS  3`, `ACTIONS`, `EVIDENCE`, the column names, `GROUPS` in the sidebar. `ACTIONS` and `EVIDENCE` end in a quiet rule. |

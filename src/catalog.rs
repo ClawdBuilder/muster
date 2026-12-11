@@ -182,6 +182,11 @@ pub struct LatestSpec {
     pub channel_key: Option<String>,
     #[serde(default)]
     pub channel_default: Option<String>,
+    /// For Concourse `fly`: the `~/.flyrc` that names its targets. With one
+    /// server in it, the latest version is the one that server runs, read
+    /// from `<api>/api/v1/info`; else the `github` release is read.
+    #[serde(default)]
+    pub concourse_flyrc: Option<String>,
 }
 
 impl LatestSpec {
@@ -632,6 +637,16 @@ fn check_entry(entry: &Entry, problems: &mut Vec<String>) {
     }
     if latest.channel_file.is_some() != latest.channel_key.is_some() {
         problem("latest: `channel_file` and `channel_key` go together".to_string());
+    }
+    if let Some(file) = &latest.concourse_flyrc {
+        let absolute = file.starts_with('/')
+            || file.as_bytes().get(1..3).is_some_and(|rest| rest == b":\\" || rest == b":/")
+                && file.as_bytes()[0].is_ascii_alphabetic();
+        if file.trim().is_empty() || file.chars().any(char::is_control) || !(file.starts_with("~/") || absolute) {
+            problem(format!(
+                "latest: `concourse_flyrc` must be a path that starts with ~/ or is absolute, and {file:?} is not"
+            ));
+        }
     }
     for channel in latest.channel_default.iter() {
         if !is_plain(channel, "._-") {

@@ -115,6 +115,7 @@ homepage = "https://github.com/concourse/concourse/releases"
   [program.latest]
   source = "github"
   repo = "concourse/concourse"
+  concourse_flyrc = "~/.flyrc"
 
 [[program]]
 id = "yt-dlp"

@@ -150,6 +150,10 @@ struct State {
     unanswered: Vec<String>,
     /// Answers that earlier runs put in place of the recorded ones.
     later: Vec<FakeRun>,
+    /// Folders put in front of PATH by `prepend_path`, the first first.
+    path_front: Vec<String>,
+    /// The user's own Path on Windows, as `add_user_path` left it.
+    user_path: Vec<String>,
 }
 
 pub struct FakeSystem {
@@ -391,6 +395,11 @@ impl FakeSystem {
         assert!(unanswered.is_empty(), "the fixture has no answer for: {unanswered:#?}");
     }
 
+    /// The folders `add_user_path` put in the user's own Path, the first first.
+    pub fn user_path(&self) -> Vec<String> {
+        self.state().user_path.clone()
+    }
+
     /// The content of a file as text, for checks in tests.
     pub fn text_of(&self, path: &str) -> Option<String> {
         self.read(path, usize::MAX).ok().map(|content| String::from_utf8_lossy(&content).into_owned())
@@ -474,7 +483,17 @@ impl System for FakeSystem {
     }
 
     fn env(&self, name: &str) -> Option<String> {
-        self.env.get(&self.kind.name_key(name)).cloned()
+        let key = self.kind.name_key(name);
+        let value = self.env.get(&key).cloned();
+        if key != self.kind.name_key("PATH") {
+            return value;
+        }
+        let front = self.state().path_front.clone();
+        if front.is_empty() {
+            return value;
+        }
+        let sep = self.kind.list_sep().to_string();
+        Some(front.into_iter().chain(value).collect::<Vec<_>>().join(&sep))
     }
 
     fn list(&self, folder: &str) -> io::Result<Vec<String>> {
@@ -674,5 +693,25 @@ impl System for FakeSystem {
 
     fn can_write(&self, folder: &str) -> bool {
         !self.read_only.iter().any(|locked| self.kind.is_under(folder, locked))
+    }
+
+    fn prepend_path(&self, folder: &str) {
+        let kind = self.kind;
+        let mut state = self.state();
+        if !state.path_front.iter().any(|known| kind.same(known, folder)) {
+            state.path_front.insert(0, folder.to_string());
+        }
+    }
+
+    fn add_user_path(&self, folder: &str) -> io::Result<bool> {
+        if self.kind != SystemKind::Windows {
+            return Ok(false);
+        }
+        let mut state = self.state();
+        if state.user_path.iter().any(|known| self.kind.same(known, folder)) {
+            return Ok(false);
+        }
+        state.user_path.insert(0, folder.to_string());
+        Ok(true)
     }
 }

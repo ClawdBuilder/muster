@@ -285,10 +285,126 @@ fn without_mise_the_adoption_is_a_hint() {
     assert!(prompter.asked.is_empty() && prompter.text().contains(hint));
 }
 
+/// A Linux machine whose PATH does not have mise's shims, with this shell.
+fn without_shims(shell: &str) -> FakeSystem {
+    let mut sys = machine("/home/sam/.local/bin", true);
+    sys.set_env("SHELL", shell);
+    sys
+}
+
+const BASHRC: &str = "/home/sam/.bashrc";
+/// The line that puts mise's shims on PATH in bash and zsh.
+const SHIMS_LINE: &str = "export PATH=\"$HOME/.local/share/mise/shims:$PATH\"";
+
 #[test]
-fn without_the_shims_on_path_the_adoption_is_refused() {
-    let (sys, report) = gather(machine("/home/sam/.local/bin", true));
+fn without_the_shims_on_path_adopting_adds_them_to_the_shells_startup_file() {
+    let mut machine = without_shims("/bin/bash");
+    machine.add_file(BASHRC, "alias ll='ls -l'\n");
+    mise_use_works(&mut machine, "gh", "latest", "2.106.0", "gh version 2.106.0 (2026-12-01)\n");
+    let (sys, report) = gather(machine);
     let plan = plan_of(&sys, gh(&report), None).expect("a plan");
+    assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
+    assert_eq!(plan.path_setup.as_deref(), Some("~/.bashrc"));
+    let said = format!("muster adds mise's shims folder to ~/.bashrc ({SHIMS_LINE}).");
+    assert!(plan.changes.contains(&said), "{:?}", plan.changes);
+    assert_eq!(sys.text_of(BASHRC).as_deref(), Some("alias ll='ls -l'\n"), "nothing is written before the yes");
+
+    let outcome = carry(&sys, &plan).expect("adopted");
+    sys.assert_clean();
+    assert_eq!(
+        sys.text_of(BASHRC),
+        Some(format!("alias ll='ls -l'\n\n# Added by muster for mise shims\n{SHIMS_LINE}\n"))
+    );
+    assert!(sys.info(GH).is_err(), "the hand copy was moved");
+    // muster's own PATH has the shims at once, so the new row is mise's.
+    assert!(sys.env("PATH").unwrap_or_default().starts_with(SHIMS), "{:?}", sys.env("PATH"));
+    let after = outcome.after.as_ref().expect("mise's row at once");
+    assert_eq!((after.paths.found.as_str(), after.install.kind), (GH_SHIM, InstallKind::Mise));
+    assert!(
+        outcome.message.contains("Added mise shims to ~/.bashrc. Run `source ~/.bashrc` or open a new terminal."),
+        "{}",
+        outcome.message
+    );
+}
+
+#[test]
+fn zsh_and_fish_get_their_own_startup_files() {
+    let fish_line = "fish_add_path $HOME/.local/share/mise/shims";
+    for (shell, file, line, said) in [
+        ("/usr/bin/zsh", "/home/sam/.zshrc", SHIMS_LINE, "Run `source ~/.zshrc` or open a new terminal."),
+        ("/usr/bin/fish", "/home/sam/.config/fish/config.fish", fish_line, "Open a new terminal."),
+    ] {
+        let mut machine = without_shims(shell);
+        mise_use_works(&mut machine, "gh", "latest", "2.106.0", "gh version 2.106.0 (2026-12-01)\n");
+        let (sys, report) = gather(machine);
+        let plan = plan_of(&sys, gh(&report), None).expect("a plan");
+        let shown = file.replace("/home/sam", "~");
+        assert_eq!(plan.path_setup.as_deref(), Some(shown.as_str()), "{shell}");
+        let outcome = carry(&sys, &plan).expect("adopted");
+        sys.assert_clean();
+        assert_eq!(sys.text_of(file), Some(format!("# Added by muster for mise shims\n{line}\n")), "{shell}");
+        assert!(outcome.message.contains(&format!("Added mise shims to {shown}. {said}")), "{}", outcome.message);
+        assert!(outcome.after.is_some_and(|after| after.install.kind == InstallKind::Mise), "{shell}");
+    }
+}
+
+#[test]
+fn a_startup_file_that_already_has_the_shims_is_left_as_it_is() {
+    let mut machine = without_shims("/bin/bash");
+    let before = format!("# mise\n{SHIMS_LINE}\n");
+    machine.add_file(BASHRC, &before);
+    mise_use_works(&mut machine, "gh", "latest", "2.106.0", "gh version 2.106.0 (2026-12-01)\n");
+    let (sys, report) = gather(machine);
+    let plan = plan_of(&sys, gh(&report), None).expect("a plan");
+    let outcome = carry(&sys, &plan).expect("adopted");
+    assert_eq!(sys.text_of(BASHRC), Some(before), "nothing is added twice");
+    assert!(
+        outcome
+            .message
+            .contains("mise shims are already in ~/.bashrc (run `source ~/.bashrc` or open a new terminal)."),
+        "{}",
+        outcome.message
+    );
+    assert!(outcome.after.is_some_and(|after| after.install.kind == InstallKind::Mise));
+}
+
+#[test]
+fn the_startup_file_is_not_touched_when_mise_or_its_shim_fails() {
+    // mise fails: nothing else happens.
+    let mut machine = without_shims("/bin/bash");
+    machine.add_run(FakeRun {
+        exit: 1,
+        stderr: "mise ERROR no such tool\n".to_string(),
+        ..run(MISE, &["use", "--global", "gh@latest"])
+    });
+    let (sys, report) = gather(machine);
+    let plan = plan_of(&sys, gh(&report), None).expect("a plan");
+    let error = carry(&sys, &plan).expect_err("mise failed");
+    assert!(error.ends_with(&format!("{GH} was not touched.")), "{error}");
+    assert_eq!(sys.text_of(BASHRC), None);
+    assert!(!sys.env("PATH").unwrap_or_default().contains(SHIMS));
+    assert!(sys.info(GH).is_ok());
+
+    // The new shim does not start: nothing else happens either.
+    let mut machine = without_shims("/bin/bash");
+    mise_use_works(&mut machine, "gh", "latest", "2.106.0", "");
+    machine.add_run(FakeRun { exit: 127, ..run(GH_SHIM, &["--version"]) });
+    let (sys, report) = gather(machine);
+    let plan = plan_of(&sys, gh(&report), None).expect("a plan");
+    let error = carry(&sys, &plan).expect_err("the shim did not start");
+    assert!(error.contains("its copy did not start"), "{error}");
+    assert_eq!(sys.text_of(BASHRC), None);
+    assert!(!sys.env("PATH").unwrap_or_default().contains(SHIMS));
+    assert!(sys.info(GH).is_ok());
+}
+
+#[test]
+fn without_a_startup_file_muster_can_write_the_adoption_is_refused() {
+    let mut machine = without_shims("/bin/bash");
+    machine.add_read_only("/home/sam");
+    let (sys, report) = gather(machine);
+    let plan = plan_of(&sys, gh(&report), None).expect("a plan");
+    assert_eq!(plan.path_setup, None);
     assert_eq!(
         plan.blocked.as_deref(),
         Some(
@@ -300,6 +416,51 @@ fn without_the_shims_on_path_the_adoption_is_refused() {
     assert_eq!(carry(&sys, &plan).map(|_| ()), Err(plan.blocked.clone().unwrap_or_default()));
     assert!(sys.info(GH).is_ok());
     assert!(!sys.ran().iter().any(|line| line.contains(" use ")));
+}
+
+#[test]
+fn on_windows_adopting_with_mise_adds_the_shims_to_the_user_path() {
+    let mut machine = windows_with_mise(false);
+    let shim = format!(r"{WINDOWS_SHIMS}\helm.exe");
+    let install = r"C:\\Users\\sam\\AppData\\Local\\mise\\installs\\helm\\4.3.2";
+    let listed = format!(
+        r#"{{"helm": [{{"version": "4.3.2", "requested_version": "latest", "install_path": "{install}", "installed": true, "active": true}}]}}"#
+    );
+    machine.add_run(FakeRun {
+        stdout: "mise helm@4.3.2 installed\n".to_string(),
+        writes: vec![FakeWrite { path: shim.clone(), text: "mise shim".to_string() }],
+        then: vec![
+            answer(WINDOWS_MISE, &["ls", "--global", "--json"], &listed),
+            answer(WINDOWS_MISE, &["outdated", "--global", "--json"], "{}"),
+        ],
+        ..run(WINDOWS_MISE, &["use", "--global", "helm@latest"])
+    });
+    machine.add_simple_run(&shim, &["version", "--short"], "v4.3.2+g1\n");
+    let (sys, report) = gather(machine);
+    let dirs = Dirs::read(sys.as_ref());
+    let plan = adopt::plan_with(sys.as_ref(), &catalog(), &dirs, helm_of(&report), None, Some("mise")).expect("a plan");
+    assert!(plan.blocked.is_none(), "{:?}", plan.blocked);
+    assert_eq!(plan.path_setup.as_deref(), Some("your Windows user PATH"));
+    assert!(plan.changes.iter().any(|change| change == "muster adds mise's shims folder to your Windows user PATH."));
+    assert!(sys.user_path().is_empty(), "nothing is changed before the yes");
+
+    let outcome = carry(&sys, &plan).expect("adopted");
+    sys.assert_clean();
+    assert_eq!(sys.user_path(), [WINDOWS_SHIMS]);
+    let after = outcome.after.as_ref().expect("mise's row at once");
+    assert_eq!(after.install.kind, InstallKind::Mise);
+    assert!(SystemKind::Windows.same(&after.paths.found, &shim), "{}", after.paths.found);
+    assert!(
+        outcome.message.contains("Added mise shims to your Windows user PATH. Open a new terminal for other shells."),
+        "{}",
+        outcome.message
+    );
+    // A second time, the user Path already has it.
+    assert_eq!(
+        muster::managers::mise::ensure_shims_on_path(sys.as_ref(), &dirs, WINDOWS_SHIMS).as_deref(),
+        Ok("mise shims are already in your Windows user PATH.")
+    );
+    assert_eq!(sys.user_path(), [WINDOWS_SHIMS]);
 }
 
 #[test]
@@ -553,6 +714,7 @@ fn a_adopts_inside_the_screen_and_the_row_becomes_mise_s() {
     press(&mut screen, KeyCode::Enter);
     let seen = screen_text(&mut screen, 130, 46);
     assert!(seen.contains("a  Adopt    mise use --global gh@latest"), "{seen}");
+    assert!(!seen.contains("muster has no update command"), "the adoption stands alone: {seen}");
     assert!(!seen.contains("/home/sam/.local/bin/mise use"), "the record names the program, not its path: {seen}");
     assert!(seen.contains("a adopt") && seen.contains("h hold"), "{seen}");
 
@@ -561,7 +723,9 @@ fn a_adopts_inside_the_screen_and_the_row_becomes_mise_s() {
     };
     session.open_plan(&mut screen, Verb::Adopt);
     let Overlay::Confirm(plan) = screen.overlay.clone() else { panic!("a confirmation: {:?}", screen.overlay) };
-    assert!(screen_text(&mut screen, 130, 46).contains("Adopt it?"));
+    let seen = screen_text(&mut screen, 130, 46);
+    assert!(seen.contains(" Adopt GitHub CLI  2.92.0 ") && seen.contains("Adopt?  y yes  n no"), "{seen}");
+    assert!(!seen.contains("PATH      "), "the shims are on PATH already: {seen}");
     assert!(plan.asks_nothing());
 
     let Some(Request::Run(plan)) = press(&mut screen, KeyCode::Char('y')) else { panic!("y runs it") };
@@ -577,6 +741,45 @@ fn a_adopts_inside_the_screen_and_the_row_becomes_mise_s() {
     let selected = screen.selected().expect("a row").clone();
     assert_eq!((selected.paths.found.as_str(), selected.install.kind), (GH_SHIM, InstallKind::Mise));
     assert!(screen.items.iter().all(|item| item.paths.found != GH));
+    sys.assert_clean();
+}
+
+#[test]
+fn the_screen_says_where_the_shims_go_and_the_new_row_is_mise_s_at_once() {
+    let mut machine = without_shims("/bin/bash");
+    mise_use_works(&mut machine, "gh", "latest", "2.106.0", "gh version 2.106.0\n");
+    let sys = Arc::new(machine);
+    let mut session = Session::new(sys.clone(), false, false);
+    let mut screen = Screen::new(false, false);
+    let inbox = session.load();
+    while let Ok(msg) = inbox.recv_timeout(Duration::from_secs(60)) {
+        session.absorb(&mut screen, msg);
+    }
+    press(&mut screen, KeyCode::Char('/'));
+    for letter in "github".chars() {
+        press(&mut screen, KeyCode::Char(letter));
+    }
+    press(&mut screen, KeyCode::Enter);
+    session.open_plan(&mut screen, Verb::Adopt);
+    let seen = screen_text(&mut screen, 130, 46);
+    for part in [
+        " Adopt GitHub CLI  2.92.0 ",
+        "Command   mise use --global gh@latest",
+        "PATH      Adds mise shims to ~/.bashrc",
+        "Moves     ~/.local/bin/gh → restore folder (after verify)",
+        "Undo      muster restore, then mise unuse --global gh",
+        "Adopt?  y yes  n no",
+    ] {
+        assert!(seen.contains(part), "{part:?} is not in:\n{seen}");
+    }
+    let Some(Request::Run(plan)) = press(&mut screen, KeyCode::Char('y')) else { panic!("y runs it") };
+    let done = session.start(&mut screen, &plan);
+    let result = done.recv_timeout(Duration::from_secs(60)).expect("a result");
+    let text = session.finish(&mut screen, result);
+    assert!(text.contains("Added mise shims to ~/.bashrc."), "{text}");
+    let selected = screen.selected().expect("a row").clone();
+    assert_eq!((selected.paths.found.as_str(), selected.install.kind), (GH_SHIM, InstallKind::Mise));
+    assert!(sys.text_of(BASHRC).is_some_and(|text| text.contains(SHIMS_LINE)));
     sys.assert_clean();
 }
 
@@ -937,15 +1140,15 @@ fn with_winget_and_mise_both_are_offered_winget_first() {
         Err("muster does not hand programs to \"brew\". Name winget (Windows) or mise.".to_string())
     );
 
-    // mise's shims must be on PATH; winget needs no such folder.
+    // Without mise's shims on PATH, mise's plan puts them on the user Path;
+    // winget needs no such folder.
     let (sys, report) = gather(windows_with_mise(false));
     let dirs = Dirs::read(sys.as_ref());
-    let blocked = adopt::plan_with(sys.as_ref(), &catalog(), &dirs, helm_of(&report), None, Some("mise"))
-        .expect("a plan")
-        .blocked
-        .unwrap_or_default();
-    assert!(blocked.starts_with(&format!("mise's shims folder ({WINDOWS_SHIMS}) is not on PATH")), "{blocked}");
-    assert!(plan_of(&sys, helm_of(&report), None).expect("a plan").blocked.is_none());
+    let mise = adopt::plan_with(sys.as_ref(), &catalog(), &dirs, helm_of(&report), None, Some("mise")).expect("a plan");
+    assert!(mise.blocked.is_none(), "{:?}", mise.blocked);
+    assert_eq!(mise.path_setup.as_deref(), Some("your Windows user PATH"));
+    let winget = plan_of(&sys, helm_of(&report), None).expect("a plan");
+    assert!(winget.blocked.is_none() && winget.path_setup.is_none());
 }
 
 fn helm_of(report: &Report) -> &Item {

@@ -20,12 +20,17 @@
 //!    its package folder, or the folder its installer chose) and starts it by
 //!    its full path, with the catalog's version arguments. When there is no
 //!    such copy, or it does not start, the hand copy is not touched.
-//! 3. The hand copy goes to muster's restore folder, so `muster restore`
+//! 3. For mise, when its shims folder is not on PATH yet, muster puts it
+//!    there: a line in the shell's startup file on Linux (`~/.bashrc`,
+//!    `~/.zshrc` or fish's `config.fish`), the user's Path on Windows, and
+//!    this process's PATH, so the rows read next find the shim. When that
+//!    fails, the hand copy is not touched.
+//! 4. The hand copy goes to muster's restore folder, so `muster restore`
 //!    puts it back.
-//! 4. muster reads the rows again and logs the action.
+//! 5. muster reads the rows again and logs the action.
 //!
-//! Before any of that, a mise plan is refused when mise's shims folder is not
-//! on PATH: moving the hand copy aside would leave the command not found.
+//! A mise plan is refused when its shims are not on PATH and muster cannot
+//! put them there (no home folder, or a startup file it cannot write).
 //! winget runs on the plain terminal, because Windows may ask there for
 //! administrator permission (UAC) for the installer. muster itself never asks
 //! for more rights.
@@ -301,6 +306,7 @@ pub fn plan_with(
         changes: Vec::new(),
         warnings: Vec::new(),
         blocked: None,
+        path_setup: None,
     };
     let name = &item.name;
 
@@ -351,15 +357,35 @@ pub fn plan_with(
             let check = version_args(kind, entry).join(" ");
             plan.changes.push(format!("mise installs {package}@{spec} and adds it to its global config."));
             plan.changes.push(format!("muster starts the new shim in {shims} with `{check}` to check that it runs."));
-            moves(&mut plan, &restore_folder);
             let path = sys.env("PATH").unwrap_or_default();
             if !kind.split_list(&path).iter().any(|folder| kind.same(folder, &shims)) {
-                plan.blocked = Some(format!(
-                    "mise's shims folder ({shims}) is not on PATH, so once the hand copy is moved aside `{command}` \
-                     would not be found. {}",
-                    mise::Adoption.path_advice(sys, dirs, &shims)
-                ));
+                // Without the shims on PATH, `{command}` would not be found
+                // once the hand copy is moved aside: muster puts them there
+                // after the shim started, and before the move.
+                match kind {
+                    SystemKind::Windows => {
+                        plan.path_setup = Some("your Windows user PATH".to_string());
+                        plan.changes.push("muster adds mise's shims folder to your Windows user PATH.".to_string());
+                    }
+                    SystemKind::Linux => match mise::profile_target(sys, dirs, &shims) {
+                        Some(target) if writable(sys, &target.path) => {
+                            plan.changes.push(format!(
+                                "muster adds mise's shims folder to {} ({}).",
+                                target.display, target.line
+                            ));
+                            plan.path_setup = Some(target.display);
+                        }
+                        _ => {
+                            plan.blocked = Some(format!(
+                                "mise's shims folder ({shims}) is not on PATH, so once the hand copy is moved aside \
+                                 `{command}` would not be found. {}",
+                                mise::Adoption.path_advice(sys, dirs, &shims)
+                            ));
+                        }
+                    },
+                }
             }
+            moves(&mut plan, &restore_folder);
         }
         AdopterKind::Winget => {
             let version_note = if spec == LATEST { String::new() } else { format!(" at version {spec}") };
@@ -419,6 +445,20 @@ fn moves(plan: &mut Plan, restore_folder: &str) {
     }
     changes.push(format!("If {manager} fails, or its copy does not start, the hand copy is not touched."));
     plan.changes.extend(changes);
+}
+
+/// True when the user can write this file: the first folder above it that
+/// exists can be written.
+fn writable(sys: &dyn System, file: &str) -> bool {
+    let kind = sys.kind();
+    let mut folder = kind.parent(file);
+    while let Some(here) = folder {
+        if exists(sys, &here) {
+            return sys.can_write(&here);
+        }
+        folder = kind.parent(&here);
+    }
+    false
 }
 
 /// The manager's launcher for a command in its shims folder: the plain name
@@ -561,7 +601,23 @@ pub fn carry_out(
         ));
     }
 
-    // 3. The hand copy goes to the restore folder.
+    // 3. mise's shims go on PATH, when they are not there yet, so that
+    // `{command}` is still found once the hand copy is moved.
+    let mut path_said = None;
+    if chosen == AdopterKind::Mise && plan.path_setup.is_some() {
+        let shims = mise::shims_folder(sys.as_ref(), &dirs).unwrap_or_default();
+        match mise::ensure_shims_on_path(sys.as_ref(), &dirs, &shims) {
+            Ok(said) => path_said = Some(said),
+            Err(error) => {
+                return fail(format!(
+                    "{manager} installed {package} and its copy starts, but {error}. {untouched} To undo \
+                     {manager}'s part, run: {undo}"
+                ));
+            }
+        }
+    }
+
+    // 4. The hand copy goes to the restore folder.
     let moved = match restore::move_aside(sys.as_ref(), &dirs, &before) {
         Ok(moved) => moved,
         Err(error) => {
@@ -572,7 +628,7 @@ pub fn carry_out(
         }
     };
 
-    // 4. The rows as they are now: the manager's row takes the place of the
+    // 5. The rows as they are now: the manager's row takes the place of the
     // hand copy's.
     let report = checks::gather(Arc::clone(&sys), Arc::clone(&catalog), options);
     let after = match chosen {
@@ -612,6 +668,7 @@ pub fn carry_out(
             "{name} was installed by winget at {new_copy}. Open a new terminal so the updated PATH takes effect."
         )),
     }
+    lines.extend(path_said);
     lines.push(format!("Moved the hand copy to {}.", moved.file));
     lines.push(format!("To undo: `muster restore {}`, then `{undo}`.", moved.id));
     if kind == SystemKind::Linux {

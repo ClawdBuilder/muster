@@ -477,6 +477,103 @@ impl Adoption {
     }
 }
 
+/// The shell startup file that gets the line putting mise's shims on PATH,
+/// on Linux.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileTarget {
+    /// The file as the user would write it: `~/.bashrc`.
+    pub display: String,
+    /// The file's full path.
+    pub path: String,
+    /// The line that goes into it.
+    pub line: String,
+}
+
+/// The line muster writes above the one it adds to a startup file.
+const PROFILE_MARK: &str = "# Added by muster for mise shims";
+
+/// The startup file of the user's shell (`$SHELL`): `~/.zshrc` for zsh,
+/// `~/.config/fish/config.fish` for fish, `~/.bashrc` for bash and any other
+/// shell. None on Windows, without a home folder, or for a shims folder that
+/// cannot be written into a shell's line as it is.
+pub fn profile_target(sys: &dyn System, dirs: &Dirs, shims: &str) -> Option<ProfileTarget> {
+    let kind = sys.kind();
+    if kind != SystemKind::Linux {
+        return None;
+    }
+    let home = dirs.home.clone()?;
+    let shell = sys.env("SHELL").unwrap_or_default();
+    let shell = shell.rsplit('/').next().unwrap_or_default();
+    let usual = kind.same(shims, &kind.join(&home, ".local/share/mise/shims"));
+    let fish = shell == "fish";
+    let folder = if usual {
+        "$HOME/.local/share/mise/shims".to_string()
+    } else if shims.chars().any(|letter| letter.is_control() || "\"'$`\\".contains(letter)) {
+        return None;
+    } else if fish {
+        format!("'{shims}'")
+    } else {
+        shims.to_string()
+    };
+    let (display, line) = match shell {
+        "zsh" => ("~/.zshrc", format!("export PATH=\"{folder}:$PATH\"")),
+        "fish" => ("~/.config/fish/config.fish", format!("fish_add_path {folder}")),
+        _ => ("~/.bashrc", format!("export PATH=\"{folder}:$PATH\"")),
+    };
+    let path = dirs.expand(display)?;
+    Some(ProfileTarget { display: display.to_string(), path, line })
+}
+
+/// Puts mise's shims folder on PATH for new terminals: a line in the shell's
+/// startup file on Linux, the user's Path on Windows. This process's PATH
+/// gets it too, so the rows read next find mise's shims. Returns what was
+/// done, in words.
+pub fn ensure_shims_on_path(sys: &dyn System, dirs: &Dirs, shims: &str) -> Result<String, String> {
+    if sys.kind() == SystemKind::Windows {
+        let added = sys
+            .add_user_path(shims)
+            .map_err(|error| format!("{shims} could not be added to your Windows user PATH: {error}"))?;
+        sys.prepend_path(shims);
+        return Ok(if added {
+            "Added mise shims to your Windows user PATH. Open a new terminal for other shells.".to_string()
+        } else {
+            "mise shims are already in your Windows user PATH.".to_string()
+        });
+    }
+    let target = profile_target(sys, dirs, shims)
+        .ok_or_else(|| "muster does not know which shell startup file to change".to_string())?;
+    let shown = &target.display;
+    let content =
+        sys.read(&target.path, 1024 * 1024).ok().map(|content| String::from_utf8_lossy(&content).into_owned());
+    let present = content
+        .as_deref()
+        .is_some_and(|text| text.contains(shims) || text.contains("mise/shims") || text.contains("mise activate"));
+    if present {
+        sys.prepend_path(shims);
+        return Ok(format!("mise shims are already in {shown} (run `source {shown}` or open a new terminal)."));
+    }
+    let failed = |error: std::io::Error| format!("{shown} could not be changed: {error}");
+    let block = format!("{PROFILE_MARK}\n{}\n", target.line);
+    match content {
+        Some(text) => {
+            let lead = if text.is_empty() || text.ends_with('\n') { "\n" } else { "\n\n" };
+            sys.append(&target.path, format!("{lead}{block}").as_bytes()).map_err(failed)?;
+        }
+        None => {
+            if let Some(folder) = sys.kind().parent(&target.path) {
+                sys.create_folder(&folder).map_err(failed)?;
+            }
+            sys.write(&target.path, block.as_bytes()).map_err(failed)?;
+        }
+    }
+    sys.prepend_path(shims);
+    Ok(if target.line.starts_with("fish_add_path") {
+        format!("Added mise shims to {shown}. Open a new terminal.")
+    } else {
+        format!("Added mise shims to {shown}. Run `source {shown}` or open a new terminal.")
+    })
+}
+
 /// The command that removes all installed versions of a tool and its shim
 /// after `mise unuse`.
 pub fn uninstall_command(program: &str, tool: &str) -> Option<Vec<String>> {

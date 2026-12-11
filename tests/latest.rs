@@ -194,3 +194,94 @@ fn no_source_makes_no_request() {
     assert_eq!(latest.state, LatestState::NoSource);
     assert_eq!(sys.fetched(), Vec::<String>::new());
 }
+
+/// Concourse fly's latest version: the one its server runs.
+fn fly() -> LatestSpec {
+    LatestSpec { concourse_flyrc: Some("~/.flyrc".to_string()), ..github("concourse/concourse") }
+}
+
+const FLYRC: &str = "/home/sam/.flyrc";
+const INFO: &str = "https://concourse.example.com/api/v1/info";
+const RELEASES: &str = "https://github.com/concourse/concourse/releases/latest";
+
+/// One target of a `~/.flyrc`.
+fn target(name: &str, api: &str) -> String {
+    format!("  {name}:\n    api: {api}\n    team: main\n    token:\n      type: bearer\n      value: x\n")
+}
+
+#[test]
+fn fly_reads_the_version_of_the_one_server_its_flyrc_names() {
+    let mut sys = machine();
+    // Two targets, two teams, one server.
+    let both = format!(
+        "targets:\n{}{}",
+        target("ci", "https://concourse.example.com"),
+        target("ci-other", "\"https://concourse.example.com/\"")
+    );
+    sys.add_file(FLYRC, &both);
+    sys.add_web(web(
+        INFO,
+        r#"{"version":"7.11.2","worker_version":"2.5","external_url":"https://concourse.example.com"}"#,
+    ));
+    let (latest, evidence) = check(&sys, &Dirs::read(&sys), &fly());
+    sys.assert_clean();
+    assert_eq!(latest.state, LatestState::Read);
+    assert_eq!(latest.version.as_deref(), Some("7.11.2"));
+    assert_eq!(latest.source.as_deref(), Some("concourse.example.com"));
+    assert_eq!(sys.fetched(), [INFO], "the server, and not GitHub");
+    let has = |fact: &str, value: &str, source: &str| {
+        evidence.iter().any(|known| known.fact == fact && known.value == value && known.source == source)
+    };
+    assert!(has("server", "concourse.example.com", "read from ~/.flyrc"), "{evidence:?}");
+    assert!(has("latest version", "7.11.2", &format!("from {INFO}")), "{evidence:?}");
+}
+
+#[test]
+fn an_unreachable_concourse_server_is_not_checked_and_github_is_not_asked() {
+    let mut sys = machine();
+    sys.add_file(FLYRC, &format!("targets:\n{}", target("ci", "https://concourse.example.com")));
+    sys.add_web(FakeWeb { url: INFO.to_string(), error: Some("offline".to_string()), ..FakeWeb::default() });
+    let latest = read(&sys, &fly());
+    assert_eq!(latest.state, LatestState::NotChecked);
+    assert_eq!(latest.reason.as_deref(), Some("offline: concourse.example.com could not be reached"));
+    assert_eq!(latest.source.as_deref(), Some("concourse.example.com"));
+    assert_eq!(sys.fetched(), [INFO]);
+
+    // A server that refuses is a "cannot tell", also without GitHub.
+    let mut sys = machine();
+    sys.add_file(FLYRC, &format!("targets:\n{}", target("ci", "https://concourse.example.com")));
+    sys.add_web(FakeWeb { url: INFO.to_string(), status: Some(403), ..FakeWeb::default() });
+    let latest = read(&sys, &fly());
+    assert_eq!(latest.state, LatestState::CannotTell);
+    assert_eq!(sys.fetched(), [INFO]);
+}
+
+#[test]
+fn without_one_concourse_server_fly_reads_the_newest_release() {
+    // No ~/.flyrc at all.
+    let mut sys = machine();
+    sys.add_web(redirect(RELEASES, "https://github.com/concourse/concourse/releases/tag/v8.3.4"));
+    let (latest, evidence) = check(&sys, &Dirs::read(&sys), &fly());
+    sys.assert_clean();
+    assert_eq!(latest.version.as_deref(), Some("8.3.4"));
+    assert_eq!(latest.source.as_deref(), Some("github.com/concourse/concourse"));
+    assert!(evidence.iter().all(|fact| fact.fact != "server"), "{evidence:?}");
+
+    // A ~/.flyrc with no target.
+    sys.add_file(FLYRC, "targets: {}\n");
+    assert_eq!(read(&sys, &fly()).version.as_deref(), Some("8.3.4"));
+
+    // Two servers: muster does not choose, and says so.
+    let two = format!(
+        "targets:\n{}{}",
+        target("ci", "https://concourse.example.com"),
+        target("old", "https://old-concourse.example.com")
+    );
+    sys.add_file(FLYRC, &two);
+    let (latest, evidence) = check(&sys, &Dirs::read(&sys), &fly());
+    sys.assert_clean();
+    assert_eq!(latest.version.as_deref(), Some("8.3.4"));
+    let note = evidence.iter().find(|fact| fact.fact == "server").expect("a note about the servers");
+    assert_eq!((note.value.as_str(), note.source.as_str()), ("multiple targets in ~/.flyrc", "falling back to GitHub"));
+    assert!(sys.fetched().iter().all(|url| !url.contains("example.com")), "{:?}", sys.fetched());
+}

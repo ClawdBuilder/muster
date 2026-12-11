@@ -23,11 +23,24 @@ const DOWNLOAD_CAP: u64 = 256 * 1024 * 1024;
 #[derive(Default)]
 pub struct RealSystem {
     agent: OnceLock<ureq::Agent>,
+    /// Folders put in front of PATH by `prepend_path`, the first first.
+    path_front: Mutex<Vec<String>>,
 }
 
 impl RealSystem {
     pub fn new() -> RealSystem {
         RealSystem::default()
+    }
+
+    /// A command for a program, with PATH as `env` gives it when folders were
+    /// put in front of it.
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        let changed = self.path_front.lock().is_ok_and(|front| !front.is_empty());
+        if changed && let Some(path) = self.env("PATH") {
+            command.env("PATH", path);
+        }
+        command
     }
 
     fn agent(&self) -> &ureq::Agent {
@@ -73,7 +86,20 @@ impl System for RealSystem {
     }
 
     fn env(&self, name: &str) -> Option<String> {
-        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+        let value = std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
+        let is_path = match self.kind() {
+            SystemKind::Windows => name.eq_ignore_ascii_case("PATH"),
+            SystemKind::Linux => name == "PATH",
+        };
+        if !is_path {
+            return value;
+        }
+        let front = self.path_front.lock().map(|front| front.clone()).unwrap_or_default();
+        if front.is_empty() {
+            return value;
+        }
+        let sep = self.kind().list_sep().to_string();
+        Some(front.into_iter().chain(value).collect::<Vec<_>>().join(&sep))
     }
 
     fn list(&self, folder: &str) -> io::Result<Vec<String>> {
@@ -131,7 +157,8 @@ impl System for RealSystem {
     }
 
     fn run(&self, request: &RunRequest) -> io::Result<RunOutput> {
-        let mut child = Command::new(request.program)
+        let mut child = self
+            .command(request.program)
             .args(request.args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -163,7 +190,7 @@ impl System for RealSystem {
     }
 
     fn run_attached(&self, program: &str, args: &[String]) -> io::Result<Option<i32>> {
-        Ok(Command::new(program).args(args).status()?.code())
+        Ok(self.command(program).args(args).status()?.code())
     }
 
     fn web_get(&self, url: &str, time_limit: Duration, follow: bool) -> Result<WebAnswer, WebError> {
@@ -315,6 +342,51 @@ impl System for RealSystem {
                 true
             }
             Err(_) => false,
+        }
+    }
+
+    fn prepend_path(&self, folder: &str) {
+        let kind = self.kind();
+        let mut front = self.path_front.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !front.iter().any(|known| kind.same(known, folder)) {
+            front.insert(0, folder.to_string());
+        }
+    }
+
+    fn add_user_path(&self, folder: &str) -> io::Result<bool> {
+        if self.kind() != SystemKind::Windows {
+            return Ok(false);
+        }
+        // The folder reaches PowerShell as an environment variable, never as
+        // part of the script. The user Path is read without expanding its
+        // %NAMES% and written back with its own kind, then a change of a
+        // variable of muster's own tells Windows to read the environment
+        // again.
+        let script = "$f = $env:MUSTER_ADD_TO_PATH; \
+            $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true); \
+            $p = [string]$k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); \
+            $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString; \
+            if ($p -ne '') { $kind = $k.GetValueKind('Path') }; \
+            $parts = @($p -split ';' | Where-Object { $_.Trim() -ne '' }); \
+            if (@($parts | Where-Object { $_.Trim().TrimEnd('\\') -ieq $f.TrimEnd('\\') }).Count -gt 0) { 'present'; exit 0 }; \
+            $k.SetValue('Path', ((@($f) + $parts) -join ';'), $kind); \
+            [Environment]::SetEnvironmentVariable('MUSTER_PATH_CHANGED', '1', 'User'); \
+            [Environment]::SetEnvironmentVariable('MUSTER_PATH_CHANGED', $null, 'User'); \
+            'added'";
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("MUSTER_ADD_TO_PATH", folder)
+            .stdin(Stdio::null())
+            .output()?;
+        let said = String::from_utf8_lossy(&output.stdout);
+        match said.lines().map(str::trim).rfind(|line| !line.is_empty()) {
+            Some("added") if output.status.success() => Ok(true),
+            Some("present") if output.status.success() => Ok(false),
+            _ => {
+                let error = String::from_utf8_lossy(&output.stderr);
+                let error = error.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("no reason was given");
+                Err(io::Error::other(format!("PowerShell could not change the user Path: {error}")))
+            }
         }
     }
 }

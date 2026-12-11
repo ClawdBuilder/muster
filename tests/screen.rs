@@ -103,7 +103,7 @@ fn the_list_the_detail_and_the_summary_are_drawn() {
         "MANAGED BY SOMETHING ELSE  ",
         "m lists them",
         "Ready",
-        "tab group",
+        "enter detail",
         "1 of ",
         "q quit",
         "u update",
@@ -114,17 +114,25 @@ fn the_list_the_detail_and_the_summary_are_drawn() {
     // One row: its cells in order.
     let codex = seen.lines().find(|line| line.contains("Codex CLI")).expect("the codex row");
     let cells: Vec<&str> = codex.split("  ").map(str::trim).filter(|cell| !cell.is_empty()).collect();
-    assert_eq!(cells, ["Codex CLI", "0.166.0", "0.173.0", "update available", "npm"]);
+    assert_eq!(cells, ["Codex CLI", "0.166.0", "0.173.0", "update", "npm"]);
+    // A row with no version has no word: that is its normal state. The JSON
+    // and the table keep their words.
+    let rows = |seen: &str| seen.lines().filter(|line| !line.starts_with(" ■ ")).collect::<Vec<_>>().join("\n");
+    assert!(!rows(&seen).contains("no version"), "only the summary counts them:\n{seen}");
+    let notes = seen.lines().find(|line| line.contains("  notes ")).expect("the script row");
+    assert_eq!(notes.split_whitespace().collect::<Vec<_>>(), ["notes", "-", "-"], "a script says nothing more");
     // One system only: it is in the header, not in a column.
     assert!(!seen.contains("SYSTEM"), "{seen}");
     assert!(seen.lines().next().is_some_and(|line| line.ends_with("windows")), "{seen}");
     // The first row is selected and its detail is below.
     assert_eq!(selected_name(&screen), "Antigravity");
     assert!(seen.contains("> Antigravity"), "{seen}");
-    assert!(seen.contains(r"Path        C:\Users\sam\AppData\Local\agy\bin\agy.exe"), "{seen}");
+    assert!(seen.contains(r"Path        ~\AppData\Local\agy\bin\agy.exe  (238 MB · 2026-09-21)"), "{seen}");
     assert!(seen.contains("u  Update   agy update"), "{seen}");
     assert!(!seen.contains(r"agy.exe update"), "the record names the program, not its path:\n{seen}");
-    assert!(seen.contains("Status      update available  1.5.23 to 1.5.24"), "{seen}");
+    assert!(seen.contains("Version     1.5.23 → 1.5.24  (github.com/google-antigravity/antigravity-cli)"), "{seen}");
+    assert!(seen.contains("Managed by  itself · single file"), "{seen}");
+    assert!(!seen.contains("Status ") && !seen.contains("1.5.23 to 1.5.24"), "the versions are said once:\n{seen}");
     // The open row has its tab, with what it is beside it, on a rule.
     let tab = seen.lines().position(|line| line.starts_with(" Antigravity   agent on windows")).expect("the tab");
     assert!(seen.lines().nth(tab + 1).is_some_and(|line| line.starts_with("─────")), "{seen}");
@@ -149,7 +157,7 @@ fn keys_move_the_selection() {
         !seen.contains(r#""C:\Program Files\nodejs\npm.cmd" install"#),
         "the path waits for the confirmation:\n{seen}"
     );
-    assert!(seen.contains(r"Also        C:\Users\sam\AppData\Roaming\npm\codex.ps1"), "{seen}");
+    assert!(seen.contains(r"Also        ~\AppData\Roaming\npm\codex.ps1"), "{seen}");
     press(&mut screen, KeyCode::Up);
     press(&mut screen, KeyCode::Char('k'));
     press(&mut screen, KeyCode::Up);
@@ -233,7 +241,7 @@ fn managed_rows_are_counted_until_asked_for() {
     assert!(seen.contains("rustc") && !seen.contains("m lists them"), "{seen}");
     // The Linux rows carry what is special about them.
     assert!(seen.contains("resolves to the Windows copy; does not start here"), "{seen}");
-    assert!(seen.contains("shadowed: /home/sam/.local/bin/pi comes first on PATH"), "{seen}");
+    assert!(seen.contains("shadowed: ~/.local/bin/pi comes first on PATH"), "{seen}");
     assert!(seen.contains("wsl: Ubuntu-24.04"), "{seen}");
 }
 
@@ -247,16 +255,15 @@ fn enter_opens_the_full_detail() {
     for part in [
         " Claude Code ",
         "agent on wsl: Ubuntu-24.04",
-        "Status      current  channel: latest",
-        "Latest  2.1.334 (latest) from downloads.claude.ai",
-        "Managed by  itself  (single file)",
-        "Path        /home/sam/.local/bin/claude",
-        "Real file   /home/sam/.local/share/claude/versions/2.1.334",
+        "Version     2.1.334  current  (latest · downloads.claude.ai)",
+        "Managed by  itself · single file",
+        "Path        ~/.local/bin/claude  (229 MB · 2026-09-21)",
+        "Real file   ~/.local/share/claude/versions/2.1.334",
         "ACTIONS ──",
         "EVIDENCE ──",
         "■ installed version: 2.1.334",
-        "□ found: /home/sam/.local/bin/claude",
-        "back to the list",
+        "□ found: ~/.local/bin/claude  (a folder on PATH)",
+        "enter list",
     ] {
         assert!(seen.contains(part), "{part:?} is not in the detail:\n{seen}");
     }
@@ -276,19 +283,21 @@ fn an_update_shows_the_exact_command_and_waits_for_yes() {
     assert!(matches!(screen.overlay, Overlay::Confirm(_)));
     let seen = text(&mut screen, 120, 40);
     for part in [
-        " Confirm ",
-        "Update Codex CLI 0.166.0",
-        "Command:  npm install -g @openai/codex@latest",
-        r"Program:  C:\Program Files\nodejs\npm.cmd",
-        "Run this command?",
+        " Update Codex CLI  0.166.0 → 0.173.0 ",
+        "Command   npm install -g @openai/codex@latest",
+        r"Program   C:\Program Files\nodejs\npm.cmd",
+        "Run update?",
         "y yes",
         "n no",
     ] {
         assert!(seen.contains(part), "{part:?} is not in the confirmation:\n{seen}");
     }
+    // Two lines: no filler about what npm does.
+    let inside = seen.lines().filter(|line| line.contains('╎') && !line.trim_matches([' ', '╎']).is_empty()).count();
+    assert_eq!(inside, 2, "{seen}");
     // In a small window the command and the question are both still in sight.
     let small = text(&mut screen, 62, 12);
-    assert!(small.contains("npm install -g @openai/codex@latest") && small.contains("Run this command?"), "{small}");
+    assert!(small.contains("npm install -g @openai/codex@latest") && small.contains("Run update?"), "{small}");
     assert!(!sys.ran().iter().any(|line| line.contains("install -g")), "nothing runs before yes");
 
     // Any other key leaves the question open. "n" closes it.
@@ -330,14 +339,14 @@ fn an_npm_update_runs_inside_the_screen_which_shows_that_it_is_running() {
     let seen = text(&mut screen, 120, 40);
     assert!(seen.contains(" Update Codex CLI "), "{seen}");
     assert!(seen.contains("npm install -g @openai/codex@latest"), "{seen}");
-    assert!(seen.contains("Running for 1:12. npm prints nothing until it ends."), "{seen}");
+    assert!(seen.contains("1:12 · Running...  A large package can take a few minutes."), "{seen}");
     assert!(seen.contains("Wait for it to end."), "{seen}");
     let bar = |seen: &str| seen.lines().find(|line| line.contains('━')).map(str::to_string).expect("a bar");
     screen.set_elapsed(Duration::from_millis(72_600));
     assert_ne!(bar(&seen), bar(&text(&mut screen, 120, 40)), "the bar moves");
     // It also fits a small window.
     let small = text(&mut screen, 62, 12);
-    assert!(small.contains("Running for 1:12.") && small.contains('━'), "{small}");
+    assert!(small.contains("1:12 · Running...") && small.contains('━'), "{small}");
 
     // No key ends the action or muster while it runs.
     assert!(press(&mut screen, KeyCode::Char('q')).is_none());
@@ -369,7 +378,8 @@ fn muster_s_own_update_runs_inside_the_screen() {
     session.open_plan(&mut screen, Verb::Update);
     let seen = text(&mut screen, 120, 40);
     assert!(seen.contains("muster self-update"), "{seen}");
-    assert!(seen.contains("checks it against SHA256SUMS"), "{seen}");
+    assert!(seen.contains("Checks    Verifies SHA256SUMS and tests the new file before replacing."), "{seen}");
+    assert!(seen.contains(r"Program   ~\.local\bin\muster.exe"), "{seen}");
     let Some(Request::Run(plan)) = press(&mut screen, KeyCode::Char('y')) else {
         panic!("yes hands the plan to the loop")
     };
@@ -379,7 +389,7 @@ fn muster_s_own_update_runs_inside_the_screen() {
     screen.set_elapsed(Duration::from_secs(3));
     let seen = text(&mut screen, 120, 40);
     assert!(seen.contains(" Update muster "), "{seen}");
-    assert!(seen.contains("Running for 0:03. muster checks the new file"), "{seen}");
+    assert!(seen.contains("0:03 · Running...  The new file is checked"), "{seen}");
     assert!(seen.contains('━'), "{seen}");
 
     let result = done.recv_timeout(Duration::from_secs(60)).expect("the action reports");
@@ -418,7 +428,8 @@ fn a_removal_moves_the_file_aside_and_the_row_leaves_the_list() {
     assert!(matches!(press(&mut screen, KeyCode::Char('x')), Some(Request::Plan(Verb::Remove))));
     session.open_plan(&mut screen, Verb::Remove);
     let seen = text(&mut screen, 130, 40);
-    assert!(seen.contains(r"File:     C:\Users\sam\tools\helm.exe") && seen.contains("Move it?"), "{seen}");
+    assert!(seen.contains(r"Moves     ~\tools\helm.exe → restore folder"), "{seen}");
+    assert!(seen.contains(" Remove Helm  3.14.0 ") && seen.contains("Move to restore?"), "{seen}");
     let Some(Request::Run(plan)) = press(&mut screen, KeyCode::Char('y')) else {
         panic!("yes hands the plan to the loop")
     };
@@ -436,10 +447,12 @@ fn a_leftover_is_deleted_inside_the_screen() {
     let (sys, session, mut screen) = loaded("windows");
     find(&mut screen, "claude.exe.old");
     let seen = text(&mut screen, 200, 40);
-    assert!(seen.contains("x  Remove   delete this file; it cannot be put back"), "{seen}");
+    assert!(seen.contains("x  Remove   Delete permanently (400 MB)"), "{seen}");
     session.open_plan(&mut screen, Verb::Remove);
     let seen = text(&mut screen, 130, 40);
-    assert!(seen.contains("Delete it?") && seen.contains("muster deletes"), "{seen}");
+    assert!(seen.contains(" Delete claude.exe.old.1796263646097.11992 (400 MB) "), "{seen}");
+    assert!(seen.contains(r"File      ~\.local\bin\claude.exe.old.1796263646097.11992"), "{seen}");
+    assert!(seen.contains("Effect    Permanent delete (400 MB freed)") && seen.contains("Delete?"), "{seen}");
     let Some(Request::Run(plan)) = press(&mut screen, KeyCode::Char('y')) else {
         panic!("yes hands the plan to the loop")
     };
@@ -531,6 +544,7 @@ fn the_list_is_shown_at_once_and_filled_in_as_readings_arrive() {
         items: found.items.clone(),
         notes: found.notes.clone(),
         readings,
+        home: Dirs::read(sys.as_ref()).home,
     });
     // Before any reading: the rows are there, versions read from files are
     // there, the rest is marked as still to come, and nothing is counted.
@@ -559,7 +573,7 @@ fn notes_and_help_open_and_close() {
     assert!(matches!(screen.overlay, Overlay::None), "a key closes the notes and does not quit");
     press(&mut screen, KeyCode::Char('?'));
     let seen = text(&mut screen, 120, 44);
-    assert!(seen.contains(" Help ") && seen.contains("asks before every action"), "{seen}");
+    assert!(seen.contains(" Help ") && seen.contains("Nothing changes without your yes."), "{seen}");
     press(&mut screen, KeyCode::Esc);
     assert!(matches!(press(&mut screen, KeyCode::Char('q')), Some(Request::Quit)));
     assert!(matches!(press(&mut screen, KeyCode::Char('r')), Some(Request::Refresh)));
@@ -591,12 +605,15 @@ fn normal_states_are_quiet_and_only_what_needs_the_user_is_coloured() {
         (Color::Rgb(0xf0, 0xef, 0xe9), Color::Rgb(0xd9, 0xd8, 0xd0), Color::Rgb(0x9e, 0x9d, 0x95));
     let (lime, ask, ask_fill) =
         (Color::Rgb(0xe6, 0xf4, 0x38), Color::Rgb(0xf2, 0xdc, 0x6d), Color::Rgb(0x32, 0x2c, 0x14));
-    // "current" is plain text. "update available" is an amber chip.
-    let current = cell_at(&buffer, "current           itself");
+    // "current" is plain text. "update" is an amber chip. A row with no
+    // version says nothing at all.
+    let current = cell_at(&buffer, "current      itself");
     assert_eq!(current.fg, second);
-    let behind = cell_at(&buffer, "update available  npm");
+    let behind = cell_at(&buffer, "update       npm");
     assert_eq!((behind.fg, behind.bg), (ask, ask_fill));
-    assert_eq!(cell_at(&buffer, "no version").fg, muted);
+    let rows: String = (0..40).flat_map(|y| (0..130).map(move |x| (x, y))).map(|at| buffer[at].symbol()).collect();
+    assert!(!rows.contains("no version"), "only the summary on the last lines counts them");
+    assert_eq!(cell_at(&buffer, "16 MB").fg, muted);
     // Lime is spent on the open row: its mark, its tab and the rule under it.
     let mark = cell_at(&buffer, "■ Antigravity");
     assert_eq!((mark.fg, mark.bg), (lime, Color::Rgb(0x23, 0x24, 0x1b)));
@@ -621,7 +638,7 @@ fn normal_states_are_quiet_and_only_what_needs_the_user_is_coloured() {
     let tab = cell_at(&light, " Antigravity   agent on");
     assert_eq!((tab.fg, tab.bg), (Color::Rgb(0x13, 0x13, 0x11), lime));
     assert_eq!(cell_at(&light, "■ Antigravity").fg, Color::Rgb(0x6b, 0x73, 0x00));
-    assert_eq!(cell_at(&light, "update available  npm").fg, Color::Rgb(0x6b, 0x55, 0x00));
+    assert_eq!(cell_at(&light, "update       npm").fg, Color::Rgb(0x6b, 0x55, 0x00));
 }
 
 #[test]
@@ -639,8 +656,10 @@ fn a_wide_window_lists_the_groups_and_puts_the_record_beside_the_list() {
     assert!(side.starts_with("> Agents") && side.trim_end().ends_with('6'), "{seen}");
     assert!(lines[5].trim_start().starts_with("4 update available"), "{seen}");
     // The views and the notes are under the groups.
-    assert!(seen.contains("  VIEWS") && seen.contains("Needs attention       8"), "{seen}");
-    assert!(seen.contains("  NOTES                 3"), "{seen}");
+    assert!(seen.contains("  VIEWS") && seen.contains("  All                  23"), "{seen}");
+    assert!(seen.contains("! Needs attention     8"), "{seen}");
+    assert!(seen.contains("  n Notes               3"), "{seen}");
+    assert!(!seen.contains("! toggles") && !seen.contains("n shows them"), "{seen}");
     assert!(seen.contains("  Managed elsewhere") && seen.contains("  Unknown programs"), "{seen}");
     assert!(!seen.contains("SYSTEMS"), "one system needs no list of systems:\n{seen}");
     // The list is in the middle and the record is beside it, not under it.
@@ -696,8 +715,8 @@ fn a_reading_that_stopped_is_a_bar_on_the_rows_line_and_the_question_is_a_dashed
     find(&mut screen, "codex");
     session.open_plan(&mut screen, Verb::Update);
     let seen = text(&mut screen, 120, 40);
-    assert!(seen.contains("┌ Confirm ╌╌") && seen.contains("╎  Update Codex CLI 0.166.0"), "{seen}");
-    assert!(seen.contains("└╌ Run this command?  y yes  n no ╌"), "{seen}");
+    assert!(seen.contains("┌ Update Codex CLI  0.166.0 → 0.173.0 ╌╌"), "{seen}");
+    assert!(seen.contains("└╌ Run update?  y yes  n no ╌"), "{seen}");
     // A notice does not wait: its edge is solid.
     assert!(press(&mut screen, KeyCode::Char('n')).is_none());
     find(&mut screen, "helm");
@@ -825,12 +844,22 @@ fn every_window_size_is_drawn() {
     press(&mut scrolled, KeyCode::Enter);
     press(&mut scrolled, KeyCode::End);
     screens.push(scrolled);
-    // The chooser of a manager, with mise blocked: its shims are not on PATH.
+    // The chooser of a manager, with mise's shims not on PATH yet, and the
+    // confirmation of mise's plan, which puts them there.
     let (_, choosing_session, mut choosing) = loaded_from(windows_with_mise(false));
     find(&mut choosing, "helm");
     choosing_session.open_plan(&mut choosing, Verb::Adopt);
     assert!(matches!(choosing.overlay, Overlay::Choose { .. }), "{:?}", choosing.overlay);
+    screens.push(choosing.clone());
+    press(&mut choosing, KeyCode::Char('2'));
+    assert!(matches!(&choosing.overlay, Overlay::Confirm(plan) if plan.path_setup.is_some()), "{:?}", choosing.overlay);
     screens.push(choosing);
+    // A notice that says only why an action cannot run.
+    let mut blocked = screen.clone();
+    find(&mut blocked, "claude agent");
+    session.open_plan(&mut blocked, Verb::Update);
+    assert!(matches!(blocked.overlay, Overlay::Notice { .. }), "{:?}", blocked.overlay);
+    screens.push(blocked);
 
     let themes = [
         Theme { depth: Depth::Full, ground: Ground::Dark },
@@ -963,17 +992,17 @@ fn a_digit_jumps_to_the_group_at_that_place_in_the_sidebar() {
 fn shift_j_and_k_scroll_the_detail_beside_the_list() {
     // A window this low leaves the record under the list less room than it needs.
     let (_, _, mut screen) = loaded("windows");
-    let seen = text(&mut screen, 130, 28);
+    let seen = text(&mut screen, 130, 24);
     let tab = seen.lines().find(|line| line.starts_with(" Antigravity ")).expect("the tab").to_string();
     assert!(tab.trim_end().ends_with(" more · enter") && tab.contains(" +"), "the record says it is cut:\n{seen}");
-    assert!(seen.contains("Status      update available"), "{seen}");
+    assert!(seen.contains("Version     1.5.23 → 1.5.24"), "{seen}");
 
     press(&mut screen, KeyCode::Char('J'));
     press(&mut screen, KeyCode::Char('J'));
-    let seen = text(&mut screen, 130, 28);
+    let seen = text(&mut screen, 130, 24);
     assert_eq!(selected_name(&screen), "Antigravity", "the selection stays");
     assert_eq!(screen.detail_top, 2);
-    assert!(!seen.contains("Status      update available"), "{seen}");
+    assert!(!seen.contains("Version     1.5.23 → 1.5.24"), "{seen}");
     let tab = seen.lines().find(|line| line.starts_with(" Antigravity ")).expect("the tab").to_string();
     assert!(tab.contains("3-") && tab.trim_end().ends_with(" · enter"), "{tab}");
 
@@ -981,11 +1010,11 @@ fn shift_j_and_k_scroll_the_detail_beside_the_list() {
     for _ in 0..50 {
         press(&mut screen, KeyCode::Char('J'));
     }
-    let seen = text(&mut screen, 130, 28);
-    assert!(seen.contains("x  Remove   move "), "{seen}");
+    let seen = text(&mut screen, 130, 24);
+    assert!(seen.contains("x  Remove   Move to restore folder"), "{seen}");
     let end = screen.detail_top;
     press(&mut screen, KeyCode::Char('K'));
-    text(&mut screen, 130, 28);
+    text(&mut screen, 130, 24);
     assert_eq!(screen.detail_top, end - 1);
     // Moving to another row starts its record at the top.
     press(&mut screen, KeyCode::Char('j'));
@@ -1042,14 +1071,22 @@ fn the_help_is_a_key_to_the_colours() {
     let (_, _, mut screen) = loaded("windows");
     press(&mut screen, KeyCode::Char('?'));
     let seen = text(&mut screen, 120, 44);
-    for part in ["KEYS", "STATUS WORDS", "1–6", "jump straight to a group", "] / [", "J/K scrolls in place"] {
+    for part in
+        ["KEYS", "STATUS", "1–6", "jump to a group", "]  [", "scroll the detail", "tab  shift+tab", "list managed"]
+    {
         assert!(seen.contains(part), "{part:?} is not in the help:\n{seen}");
     }
+    // The words are the ones the list shows, and a row with no version has none.
+    for word in ["not checked", "cannot tell", "broken", "held"] {
+        assert!(seen.contains(word), "{word:?} is not in the help:\n{seen}");
+    }
+    let panel: String = seen.lines().filter(|line| line.contains('│')).collect::<Vec<_>>().join("\n");
+    assert!(!panel.contains("no version") && !panel.contains("update available"), "{panel}");
     let dark = Theme { depth: Depth::Full, ground: Ground::Dark };
     let buffer = drawn(&mut screen, &dark, 120, 44);
-    let word = cell_at(&buffer, "update available  the published");
+    let word = cell_at(&buffer, "update            a newer");
     assert_eq!((word.fg, word.bg), (Color::Rgb(0xf2, 0xdc, 0x6d), Color::Rgb(0x32, 0x2c, 0x14)));
-    assert_eq!(cell_at(&buffer, "current           the installed").fg, Color::Rgb(0xd9, 0xd8, 0xd0));
+    assert_eq!(cell_at(&buffer, "current           matches").fg, Color::Rgb(0xd9, 0xd8, 0xd0));
     // The panel is only as wide as its text needs.
     let top = seen.lines().find(|line| line.contains(" Help ")).expect("the top edge");
     let edge: String = top.chars().skip_while(|letter| *letter != '┌').collect();
@@ -1101,7 +1138,11 @@ fn with_two_managers_a_opens_a_chooser_and_a_number_picks_one() {
     assert_eq!(plan.action.short_command().as_deref(), Some("winget install --id Helm.Helm --exact"));
     assert!(!plan.asks_nothing());
     assert!(!plan.changes.iter().any(|change| change.contains("To use mise instead")), "{:?}", plan.changes);
-    assert!(text(&mut first, 120, 40).contains("Adopt it?"));
+    let seen = text(&mut first, 120, 40);
+    assert!(seen.contains(" Adopt Helm  3.14.0 ") && seen.contains("Adopt?"), "{seen}");
+    assert!(seen.contains("Note      Windows may prompt for admin (UAC)."), "{seen}");
+    assert!(seen.contains(r"Moves     ~\tools\helm.exe → restore folder (after verify)"), "{seen}");
+    assert!(seen.contains("Undo      muster restore, then winget uninstall --id Helm.Helm --exact"), "{seen}");
     let Some(Request::Run(run)) = press(&mut first, KeyCode::Char('y')) else { panic!("y runs it") };
     assert_eq!(run.action.command[1], "install");
 
@@ -1123,14 +1164,59 @@ fn with_two_managers_a_opens_a_chooser_and_a_number_picks_one() {
 }
 
 #[test]
-fn a_blocked_choice_is_marked_and_picking_it_says_why() {
-    let (_, _, mut screen) = choosing(false);
+fn without_the_shims_on_path_mise_s_choice_says_it_adds_them() {
+    let (sys, _, mut screen) = choosing(false);
     let seen = text(&mut screen, 120, 40);
-    assert!(seen.contains("(blocked: mise's shims folder"), "{seen}");
+    assert!(!seen.contains("blocked"), "{seen}");
+    press(&mut screen, KeyCode::Char('2'));
+    let Overlay::Confirm(plan) = &screen.overlay else { panic!("a confirmation: {:?}", screen.overlay) };
+    assert_eq!(plan.path_setup.as_deref(), Some("your Windows user PATH"));
+    let seen = text(&mut screen, 120, 40);
+    for part in [
+        " Adopt Helm  3.14.0 ",
+        "Command   mise use --global helm@latest",
+        "PATH      Adds mise shims to your Windows user PATH",
+        r"Moves     ~\tools\helm.exe → restore folder (after verify)",
+        "Undo      muster restore, then mise unuse --global helm",
+        "Warning   This crosses a major version (3.14.0 to 4.3.2).",
+        "Adopt?  y yes  n no",
+    ] {
+        assert!(seen.contains(part), "{part:?} is not in:\n{seen}");
+    }
+    assert!(!seen.contains("UAC"), "mise needs no administrator: {seen}");
+    assert!(sys.user_path().is_empty(), "nothing is changed before the yes");
+}
+
+#[test]
+fn a_blocked_choice_is_marked_and_picking_it_says_only_why() {
+    let mut sys = windows_with_mise(true);
+    sys.add_read_only(r"C:\Users\sam\tools");
+    let (_, session, mut screen) = loaded_from(sys);
+    find(&mut screen, "helm");
+    session.open_plan(&mut screen, Verb::Adopt);
+    let seen = text(&mut screen, 120, 40);
+    assert!(seen.contains("(blocked: You cannot write to"), "{seen}");
     press(&mut screen, KeyCode::Char('2'));
     let Overlay::Notice { title, text: why } = &screen.overlay else { panic!("a notice: {:?}", screen.overlay) };
     assert_eq!(title, "Adopt Helm");
-    assert!(why.contains(r"mise's shims folder (C:\Users\sam\AppData\Local\mise\shims) is not on PATH"), "{why}");
+    // Only the reason, with the home folder as ~: no command and no changes
+    // that would not happen.
+    assert_eq!(
+        why,
+        r"You cannot write to ~\tools, so muster could not move the hand copy aside. muster does not ask for more rights."
+    );
+}
+
+#[test]
+fn a_blocked_update_says_only_why() {
+    let (_, session, mut screen) = loaded("windows");
+    find(&mut screen, "claude agent");
+    session.open_plan(&mut screen, Verb::Update);
+    let Overlay::Notice { title, text } = &screen.overlay else { panic!("a notice: {:?}", screen.overlay) };
+    assert_eq!(title, "Update Claude Code");
+    assert_eq!(text, "Claude Code is current (2.1.331). There is nothing to update.");
+    let seen = self::text(&mut screen, 120, 40);
+    assert!(!seen.contains("Command") && !seen.contains("Changes"), "{seen}");
 }
 
 #[test]
@@ -1198,7 +1284,7 @@ fn the_full_record_has_the_evidence_and_keeps_each_source_whole() {
         line.len() - line.trim_start().len()
     };
     let path = seen.lines().find(|line| line.trim_start().starts_with("Path ")).expect(&seen);
-    let value = path.find(r"C:\").expect("the path's value");
+    let value = path.find(r"~\").expect("the path's value");
     let update = seen.lines().find(|line| line.contains("u  Update   ")).expect("the update");
     assert_eq!(update.find("npm install -g @openai/codex@latest"), Some(value), "{seen}");
     assert_eq!(column("ACTIONS"), column("Path "), "{seen}");
@@ -1214,4 +1300,22 @@ fn the_full_record_has_the_evidence_and_keeps_each_source_whole() {
         assert!(!line.ends_with('(') && !line.ends_with("(read from"), "{line:?} in:\n{seen}");
         assert!(!body.starts_with(')'), "{line:?} in:\n{seen}");
     }
+}
+
+#[test]
+fn clipped_preview_does_not_leave_an_orphaned_actions_heading_and_table_shortens_home() {
+    let (_, _, mut screen) = loaded("windows");
+    find(&mut screen, "codex");
+    // At 80x24 the preview below the list has 5 text lines; the heading for
+    // ACTIONS must not dangle alone on the fifth line with no action under it.
+    let seen = text(&mut screen, 80, 24);
+    assert!(!seen.contains("ACTIONS ──"), "orphaned heading in clipped preview:\n{seen}");
+    assert!(seen.contains(" more · enter"), "{seen}");
+
+    // A broken symlink reason in the table also shortens the home folder to `~`.
+    let (_, _, mut screen) = loaded("linux-wsl");
+    find(&mut screen, "stale");
+    let seen = text(&mut screen, 160, 40);
+    assert!(seen.contains("the link's target is missing: ~/old/tool"), "{seen}");
+    assert!(!seen.contains("/home/sam/old/tool"), "{seen}");
 }

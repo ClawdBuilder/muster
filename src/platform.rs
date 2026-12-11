@@ -46,7 +46,7 @@ impl SystemKind {
         }
     }
 
-    fn list_sep(self) -> char {
+    pub fn list_sep(self) -> char {
         match self {
             SystemKind::Windows => ';',
             SystemKind::Linux => ':',

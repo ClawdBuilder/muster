@@ -124,6 +124,16 @@ pub trait System: Send + Sync {
     fn make_executable(&self, path: &str) -> io::Result<()>;
     /// Whether the user can create files in this folder.
     fn can_write(&self, folder: &str) -> bool;
+
+    /// Puts a folder at the front of PATH for every later `env("PATH")` of
+    /// this process, and for the programs it starts. The process's own
+    /// environment is not changed.
+    fn prepend_path(&self, folder: &str);
+    /// Puts a folder at the front of the user's own `Path` on Windows, for
+    /// new terminals. Returns true when it was added, false when it was
+    /// there already. On Linux nothing is done and the answer is false: a
+    /// shell's startup file is changed with `append` instead.
+    fn add_user_path(&self, folder: &str) -> io::Result<bool>;
 }
 
 /// Why a link could not be followed to a file.

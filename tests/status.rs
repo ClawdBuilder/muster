@@ -8,7 +8,7 @@ use common::{fixture, gather, gather_with, row, row_at};
 use muster::catalog::Catalog;
 use muster::checks::{self, Options};
 use muster::model::{Installed, Item, Latest, LatestState, StatusWord, Summary, status_of};
-use muster::system::fake::FakeRun;
+use muster::system::fake::{FakeRun, FakeWeb};
 
 #[test]
 fn equal_versions_are_current() {
@@ -159,6 +159,35 @@ fn a_release_page_without_a_release_cannot_be_told() {
     let fly = row(&report, "Concourse fly");
     assert_eq!(fly.status.word, StatusWord::CannotTell);
     assert_eq!(fly.status.reason, "concourse/concourse has no published release");
+}
+
+#[test]
+fn fly_is_compared_with_the_concourse_server_its_flyrc_names() {
+    let info = "https://concourse.example.com/api/v1/info";
+    let with_server = |answer: FakeWeb| {
+        let mut sys = fixture("linux-wsl");
+        sys.add_file("/home/sam/.flyrc", "targets:\n  ci:\n    api: https://concourse.example.com\n    team: main\n");
+        sys.add_web(answer);
+        let (sys, report) = gather(sys);
+        assert!(sys.fetched().iter().all(|url| !url.contains("concourse/concourse")), "{:?}", sys.fetched());
+        row(&report, "Concourse fly").clone()
+    };
+    let server = |version: &str| FakeWeb {
+        url: info.to_string(),
+        body: format!(r#"{{"version":"{version}","worker_version":"2.5"}}"#),
+        ..FakeWeb::default()
+    };
+    // The server runs the version fly has.
+    let fly = with_server(server("7.11.2"));
+    assert_eq!(fly.status.word, StatusWord::Current);
+    assert_eq!(fly.latest.source.as_deref(), Some("concourse.example.com"));
+    // The server was upgraded.
+    let fly = with_server(server("7.12.0"));
+    assert_eq!((fly.status.word, fly.status.reason.as_str()), (StatusWord::UpdateAvailable, "7.11.2 to 7.12.0"));
+    // Off the VPN the server does not answer, and no other version stands in.
+    let fly = with_server(FakeWeb { url: info.to_string(), error: Some("offline".to_string()), ..FakeWeb::default() });
+    assert_eq!(fly.status.word, StatusWord::NotChecked);
+    assert_eq!(fly.latest.version, None);
 }
 
 #[test]

@@ -668,6 +668,7 @@ fn only_a_plain_leftover_file_is_ever_deleted() {
         changes: Vec::new(),
         warnings: Vec::new(),
         blocked: None,
+        path_setup: None,
     };
     let refused =
         actions::carry_out(sys.clone(), catalog(), &forged, Options::default(), Output::Kept).expect_err("refused");
@@ -779,6 +780,12 @@ fn fly_is_updated_through_its_target_and_the_plan_says_whose_version_it_takes() 
     };
     let mut sys = fixture("linux-wsl");
     sys.add_file("/home/sam/.flyrc", "targets:\n  ci:\n    api: https://ci.example.com\n");
+    // The one server of ~/.flyrc names the version fly must match.
+    sys.add_web(muster::system::fake::FakeWeb {
+        url: "https://ci.example.com/api/v1/info".to_string(),
+        body: r#"{"version":"7.14.3","worker_version":"2.5"}"#.to_string(),
+        ..muster::system::fake::FakeWeb::default()
+    });
     sys.add_run(FakeRun { then: vec![run(&["--version"], "7.14.3\n")], ..run(&["-t", "ci", "sync"], "done\n") });
     let (sys, _) = gather(sys);
 

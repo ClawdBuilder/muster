@@ -280,3 +280,26 @@ fn the_settings_folder_follows_the_system() {
     assert_eq!(dirs.user_catalog().as_deref(), Some("/home/sam/.config/muster/catalog"));
     assert_eq!(dirs.log_file().as_deref(), Some("/data/muster/log.jsonl"));
 }
+
+#[test]
+fn a_concourse_flyrc_is_a_path_from_the_home_folder_or_an_absolute_one() {
+    let with = |value: &str| {
+        GOOD.replace(
+            r#"repo = "BurntSushi/ripgrep""#,
+            &format!("repo = \"BurntSushi/ripgrep\"\n  concourse_flyrc = {value:?}"),
+        )
+    };
+    for bad in ["flyrc", "", "  ", "~/.fly\nrc", "../.flyrc"] {
+        let problem = problem_of(&with(bad));
+        assert!(problem.contains("concourse_flyrc"), "{bad:?}: {problem}");
+    }
+    for good in ["~/.flyrc", "/etc/concourse/flyrc", r"C:\Users\sam\.flyrc"] {
+        let mut catalog = Catalog::default();
+        catalog.add_file("test.toml", &with(good), false);
+        assert_eq!(catalog.files[0].problem, None, "{good:?}");
+    }
+    let catalog = Catalog::built_in();
+    let fly = catalog.entry("concourse-fly").expect("fly is in the catalog");
+    assert_eq!(fly.latest.source, Source::Github);
+    assert_eq!(fly.latest.concourse_flyrc.as_deref(), Some("~/.flyrc"));
+}

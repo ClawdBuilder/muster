@@ -20,10 +20,10 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::theme::{Depth, Theme};
 use super::{Line, MANAGED, Overlay, Screen, needs_attention};
-use crate::actions::{self, Plan};
+use crate::actions::Plan;
 use crate::holds;
 use crate::managers::AdopterKind;
-use crate::model::{Action, Evidence, How, InstalledState, Item, Kind, LatestState, StatusWord, Verb};
+use crate::model::{Action, Evidence, How, InstallKind, InstalledState, Item, Kind, LatestState, StatusWord, Verb};
 use crate::output::table;
 
 /// The smallest window the screen is drawn in.
@@ -81,6 +81,74 @@ const NEEDS_YOU: [StatusWord; 4] =
 /// The mark of the selected row and of its group.
 fn marker(theme: &Theme) -> &'static str {
     if theme.depth == Depth::None { ">" } else { "■" }
+}
+
+/// The status of a row as the screen says it, in at most 11 letters. A row
+/// with no version says nothing: that is its normal state. The words of the
+/// JSON and of the table (`StatusWord::as_str`) are not changed by this.
+pub fn tui_status(item: &Item) -> &'static str {
+    if item.is_held() {
+        return "held";
+    }
+    match item.status.word {
+        StatusWord::UpdateAvailable => "update",
+        StatusWord::Current => "current",
+        StatusWord::NotChecked => "not checked",
+        StatusWord::CannotTell => "cannot tell",
+        StatusWord::Broken => "broken",
+        StatusWord::NoVersion => "",
+    }
+}
+
+/// True for a home folder written the Windows way, whose paths are compared
+/// without regard to case.
+fn windows_home(home: &str) -> bool {
+    home.contains('\\') || home.as_bytes().get(1) == Some(&b':')
+}
+
+/// A path with the home folder at its start written as `~`, for the screen
+/// only. A path outside the home folder, or with no home folder known, is
+/// kept as it is.
+pub fn short_path(path: &str, home: Option<&str>) -> String {
+    let Some(home) = home.map(|home| home.trim_end_matches(['/', '\\'])).filter(|home| !home.is_empty()) else {
+        return path.to_string();
+    };
+    let Some(head) = path.get(..home.len()) else { return path.to_string() };
+    let same = if windows_home(home) { head.eq_ignore_ascii_case(home) } else { head == home };
+    let rest = &path[home.len()..];
+    match rest.chars().next() {
+        _ if !same => path.to_string(),
+        None => "~".to_string(),
+        Some('/' | '\\') => format!("~{rest}"),
+        Some(_) => path.to_string(),
+    }
+}
+
+/// Text with every path in it that starts in the home folder written from
+/// `~`. A path starts the text or follows a space, a bracket or a quote.
+pub fn tilde(text: &str, home: Option<&str>) -> String {
+    let Some(home) = home.map(|home| home.trim_end_matches(['/', '\\'])).filter(|home| !home.is_empty()) else {
+        return text.to_string();
+    };
+    let windows = windows_home(home);
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let starts = at == 0 || text[..at].ends_with([' ', '(', '"', '\'', '`', '[', ',']);
+        let here = text
+            .get(at..at + home.len())
+            .is_some_and(|head| if windows { head.eq_ignore_ascii_case(home) } else { head == home });
+        let after = text[at + if here { home.len() } else { 0 }..].chars().next();
+        if starts && here && matches!(after, None | Some('/' | '\\' | ' ' | ')' | '"' | '\'' | '`' | ',' | '.')) {
+            out.push('~');
+            at += home.len();
+            continue;
+        }
+        let letter = text[at..].chars().next().expect("inside the text");
+        out.push(letter);
+        at += letter.len_utf8();
+    }
+    out
 }
 
 /// Draws everything.
@@ -311,16 +379,18 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme, ruled: 
             y += 1;
         }
     }
-    // The two views of the list: every row, or only what needs the user.
-    if y + 4 < inner.bottom() {
+    // The views of the list, each with the key that opens it: every row,
+    // only what needs the user, and the notes.
+    let notes = !screen.notes.is_empty();
+    if y + 3 + u16::from(notes) < inner.bottom() {
         y += 1;
         put(buf, inner.x + 2, y, inner.width.saturating_sub(3), "VIEWS", panel.patch(theme.label()));
         y += 1;
         let all = if screen.attention_only { panel.patch(theme.muted()) } else { panel.patch(theme.strong()) };
-        entry(buf, y, "All rows", screen.items.len(), all, theme.count());
+        entry(buf, y, "All", screen.items.len(), all, theme.count());
         y += 1;
         let needing = screen.items.iter().filter(|item| needs_attention(item)).count();
-        let name = if inner.width >= 24 { "Needs attention" } else { "Attention" };
+        let name = if inner.width >= 24 { "! Needs attention" } else { "! Attention" };
         if screen.attention_only {
             let style = theme.selected();
             buf.set_style(Rect { y, height: 1, ..inner }, style);
@@ -331,16 +401,9 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme, ruled: 
             entry(buf, y, name, needing, panel.patch(theme.second()), boxed);
         }
         y += 1;
-        if y + 1 < inner.bottom() {
-            put(buf, inner.x + 2, y, inner.width.saturating_sub(3), "! toggles   ] next", panel.patch(theme.muted()));
-            y += 1;
+        if notes {
+            entry(buf, y, "n Notes", screen.notes.len(), panel.patch(theme.second()), theme.count());
         }
-    }
-    if !screen.notes.is_empty() && y + 3 < inner.bottom() {
-        y += 1;
-        entry(buf, y, "NOTES", screen.notes.len(), panel.patch(theme.label()), theme.count());
-        y += 1;
-        put(buf, inner.x + 2, y, inner.width.saturating_sub(3), "n shows them", panel.patch(theme.muted()));
     }
 }
 
@@ -372,7 +435,8 @@ fn columns(screen: &Screen, rows: &[usize], width: u16) -> Columns {
         system: if systems.len() > 1 { widest(&|item| item.system.label(), 6, 18) } else { 0 },
         installed: widest(&table::installed_cell, 9, 14),
         latest: widest(&table::latest_cell, 6, 18),
-        status: 16,
+        // The longest word the screen gives a status: "not checked".
+        status: 11,
     };
     // In a narrow window the names give way, so that the status stays in sight.
     let others: u16 = [columns.system, columns.installed, columns.latest, columns.status]
@@ -384,7 +448,13 @@ fn columns(screen: &Screen, rows: &[usize], width: u16) -> Columns {
     columns
 }
 
-/// What the last column says: who manages the row, or what the row is.
+/// What an unknown file says when nothing more is known of it.
+const NOT_KNOWN: &str = "muster does not know this program and has not run it";
+/// What one's own script says. The heading of its group says it already.
+const OWN_SCRIPT: &str = "your own script";
+
+/// What the last column says: who manages the row, or what the row is. What
+/// a heading or every other row of the group says already is left out.
 fn about(item: &Item) -> String {
     if let Some(more) = table::detail_line(item) {
         return more;
@@ -392,8 +462,18 @@ fn about(item: &Item) -> String {
     if item.status.word != StatusWord::NoVersion {
         return item.owner.label();
     }
+    let size = table::human_size(item.file.size);
     match item.kind {
-        Kind::Leftover | Kind::Unknown => format!("{}, {}", table::human_size(item.file.size), item.status.reason),
+        Kind::Script if item.status.reason == OWN_SCRIPT => String::new(),
+        Kind::Unknown => {
+            let module = item.evidence.iter().find(|fact| fact.fact == "go module").map(|fact| fact.value.as_str());
+            match module {
+                Some(module) => format!("{size}, Go ({module})"),
+                None if item.status.reason == NOT_KNOWN => size,
+                None => format!("{size}, {}", item.status.reason),
+            }
+        }
+        Kind::Leftover => format!("{size}, {}", item.status.reason),
         _ => item.status.reason.clone(),
     }
 }
@@ -592,7 +672,7 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
                     plain
                 };
                 // A held row is quiet whatever its versions say.
-                let (status_style, chip) = if item.is_held() {
+                let (status_style, chip) = if item.is_held() || tui_status(item).is_empty() {
                     (base.patch(theme.muted()), None)
                 } else {
                     (base.patch(theme.status(word)), theme.chip(word))
@@ -605,8 +685,8 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
                         cell(item.system.label(), widths.system, base.patch(quiet)),
                         cell(installed, widths.installed, installed_style),
                         cell(latest, widths.latest, latest_style),
-                        Cell { text: table::status_cell(item), width: widths.status, style: status_style, chip },
-                        cell(about(item), 1, base.patch(quiet)),
+                        Cell { text: tui_status(item).to_string(), width: widths.status, style: status_style, chip },
+                        cell(tilde(&about(item), screen.home.as_deref()), 1, base.patch(quiet)),
                     ],
                 );
             }
@@ -626,13 +706,31 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
     listed
 }
 
+/// The start of a hint that only says muster has no command for the row.
+const NO_COMMAND: &str = "muster has no update command";
+
 /// What an action will run or do, as the record shows it: a command by the
 /// program's name. The confirmation shows the program's full path before
 /// anything runs.
-fn action_text(action: &Action) -> String {
+fn action_text(item: &Item, action: &Action, home: Option<&str>) -> String {
     match action.how {
         How::Run | How::Adopt => action.short_command().or_else(|| action.full_command()).unwrap_or_default(),
-        How::MoveAside | How::Delete | How::Hint => action.text.clone().unwrap_or_default(),
+        How::MoveAside => "Move to restore folder".to_string(),
+        How::Delete => format!("Delete permanently ({})", table::human_size(item.file.size)),
+        How::Hint => {
+            let text = action.text.clone().unwrap_or_default();
+            if !text.starts_with(NO_COMMAND) {
+                return tilde(&text, home);
+            }
+            let url = text
+                .split_whitespace()
+                .find(|word| word.starts_with("https://") || word.starts_with("http://"))
+                .map(|url| url.trim_end_matches(['.', ',', ')']));
+            match url {
+                Some(url) => format!("Manual ({url})"),
+                None => "Manual".to_string(),
+            }
+        }
     }
 }
 
@@ -745,7 +843,13 @@ fn heading(name: &str, theme: &Theme, width: usize) -> TextLine<'static> {
 /// that has not arrived is a dashed stub. Beside or under the list most facts
 /// would repeat the fields above them, so only the Go build information of an
 /// unknown file, the stub and the bars are drawn there.
-fn record_lines(item: &Item, theme: &Theme, width: usize, expanded: bool) -> Vec<TextLine<'static>> {
+fn record_lines(
+    item: &Item,
+    theme: &Theme,
+    width: usize,
+    expanded: bool,
+    home: Option<&str>,
+) -> Vec<TextLine<'static>> {
     let mut lines: Vec<TextLine<'static>> = Vec::new();
     // A name, then its value. The value's later lines stay under its first.
     let mut field = |name: &str, pieces: &[(String, Style)]| {
@@ -757,70 +861,99 @@ fn record_lines(item: &Item, theme: &Theme, width: usize, expanded: bool) -> Vec
         }
     };
     let (second, muted) = (theme.second(), theme.muted());
+    let short = |path: &str| short_path(path, home);
+    let word = item.status.word;
+    let held = item.is_held();
+    let reason = item.status.reason.clone();
 
-    let word_style = if item.is_held() { muted } else { theme.status(item.status.word) };
-    let mut status = vec![(item.status.word.as_str().to_string(), word_style)];
-    if !item.status.reason.is_empty() {
-        status.push((format!("  {}", item.status.reason), second));
+    // The two versions on one line, and the status only where that line
+    // does not say it already.
+    let versions = item.installed.state != InstalledState::None || item.latest.state != LatestState::None;
+    if versions {
+        let (installed, latest) = (table::installed_cell(item), table::latest_cell(item));
+        let installed_style = if installed == "-" { muted } else { second };
+        let from = match (&item.latest.channel, &item.latest.source) {
+            (Some(channel), Some(source)) => format!("  ({channel} · {source})"),
+            (None, Some(source)) => format!("  ({source})"),
+            (Some(channel), None) => format!("  ({channel})"),
+            (None, None) => String::new(),
+        };
+        // The channel is part of the source, so the latest version is shown bare.
+        let bare = item.latest.version.clone().unwrap_or(latest.clone());
+        let pieces = match word {
+            StatusWord::UpdateAvailable => vec![
+                (installed, installed_style),
+                (" →".to_string(), muted),
+                (format!(" {bare}"), if held { muted } else { theme.ask() }),
+                (from, muted),
+            ],
+            StatusWord::Current => vec![(installed, installed_style), ("  current".to_string(), muted), (from, muted)],
+            _ => {
+                let mut pieces = vec![(installed, installed_style)];
+                let shown = tui_status(item);
+                if !held && !shown.is_empty() {
+                    pieces.push((format!("  {shown}"), theme.status(word)));
+                }
+                if latest != "-" && latest != "?" {
+                    pieces.push((format!("  latest {bare}"), muted));
+                    pieces.push((from, muted));
+                }
+                if !reason.is_empty() {
+                    pieces.push((format!("  {}", tilde(&reason, home)), second));
+                }
+                pieces
+            }
+        };
+        field("Version", &pieces);
+    } else if !reason.is_empty() {
+        let shown = tui_status(item);
+        let mut pieces = Vec::new();
+        if !held && !shown.is_empty() {
+            pieces.push((format!("{shown}  "), theme.status(word)));
+        }
+        pieces.push((tilde(&reason, home), second));
+        field("Status", &pieces);
     }
-    field("Status", &status);
     if let Some(hold) = &item.held {
         field("Held", &[(holds::describe(hold), second), ("  (h to unhold)".to_string(), theme.strong())]);
     }
-    if item.installed.state != InstalledState::None || item.latest.state != LatestState::None {
-        let from = item.latest.source.as_deref().map(|source| format!(" from {source}")).unwrap_or_default();
-        let (installed, latest) = (table::installed_cell(item), table::latest_cell(item));
-        let installed_style = if installed == "-" { muted } else { second };
-        let latest_style = if latest == "-" {
-            muted
-        } else if item.status.word == StatusWord::UpdateAvailable && !item.is_held() {
-            theme.ask()
-        } else {
-            second
-        };
-        // Both versions on one line where it fits, and one under the other
-        // where it would wrap.
-        let compact = format!("{installed:<14}Latest  {latest}{from}");
-        if UnicodeWidthStr::width(compact.as_str()) <= width.saturating_sub(LABEL) {
-            field(
-                "Installed",
-                &[
-                    (format!("{installed:<14}"), installed_style),
-                    ("Latest".to_string(), muted),
-                    (format!("  {latest}"), latest_style),
-                    (from, muted),
-                ],
-            );
-        } else {
-            field("Installed", &[(installed, installed_style)]);
-            field("Latest", &[(latest, latest_style), (from, muted)]);
-        }
+    let mut managed = vec![(item.owner.label(), second)];
+    if item.install.kind != InstallKind::Unknown {
+        managed.push((format!(" · {}", item.install.kind.label()), muted));
     }
-    field("Managed by", &[(item.owner.label(), second), (format!("  ({})", item.install.kind.label()), muted)]);
-    field("Path", &[(item.paths.found.clone(), second)]);
+    field("Managed by", &managed);
+    // The size and the date of the file go with its path.
+    let mut path = vec![(short(&item.paths.found), second)];
+    if item.file.size > 0 {
+        let date =
+            item.file.modified.as_deref().map(|time| format!(" · {}", &time[..time.len().min(10)])).unwrap_or_default();
+        path.push((format!("  ({}{date})", table::human_size(item.file.size)), muted));
+    }
+    field("Path", &path);
     if item.paths.real != item.paths.found {
-        field("Real file", &[(item.paths.real.clone(), muted)]);
+        field("Real file", &[(short(&item.paths.real), muted)]);
     }
     for other in &item.paths.also {
-        field("Also", &[(other.clone(), second)]);
+        field("Also", &[(short(other), second)]);
     }
     if let Some(earlier) = &item.paths.shadowed_by {
-        field("Shadowed", &[(format!("{earlier} comes first on PATH"), second)]);
-    }
-    if item.file.size > 0 {
-        let changed = item
-            .file
-            .modified
-            .as_deref()
-            .map(|time| format!(", changed {}", &time[..time.len().min(10)]))
-            .unwrap_or_default();
-        field("File", &[(format!("{}{changed}", table::human_size(item.file.size)), second)]);
+        field("Shadowed", &[(format!("{} comes first on PATH", short(earlier)), second)]);
     }
     if !item.likely.is_empty() {
         field("Likely", &[(format!("{}, not confirmed. muster has not run it.", item.likely.join(" or ")), second)]);
     }
-    lines.push(TextLine::default());
-    lines.push(heading("ACTIONS", theme, width));
+    // A row with no action has no ACTIONS section. A runnable adoption is
+    // not shown under a hint that only says there is no update command.
+    let adoptable = item.actions.iter().any(|action| action.how == How::Adopt);
+    let shown: Vec<&Action> = item
+        .actions
+        .iter()
+        .filter(|action| !(adoptable && action.verb == Verb::Update && action.how == How::Hint))
+        .collect();
+    if !shown.is_empty() {
+        lines.push(TextLine::default());
+        lines.push(heading("ACTIONS", theme, width));
+    }
     // Each action starts at the column of the values above it. A key that
     // opens it comes first. A hint only says what to do by hand, and a held
     // row's update or adoption is paused, so both are quieter, with a dot
@@ -833,11 +966,11 @@ fn record_lines(item: &Item, theme: &Theme, width: usize, expanded: bool) -> Vec
         // adoption for each manager that could take it. The key opens the
         // first, or the chooser.
         let (mut named, mut keyed) = (false, false);
-        for action in item.actions.iter().filter(|action| action.verb == verb) {
-            let text = action_text(action);
+        for action in shown.iter().filter(|action| action.verb == verb) {
+            let text = action_text(item, action, home);
             let (lead, pieces) = if action.how == How::Hint {
                 (if named { blank() } else { quiet(name) }, vec![(text, muted)])
-            } else if item.is_held() && matches!(verb, Verb::Update | Verb::Adopt) {
+            } else if held && matches!(verb, Verb::Update | Verb::Adopt) {
                 (if named { blank() } else { quiet(name) }, vec![(text, muted), ("  (held)".to_string(), muted)])
             } else if !keyed {
                 keyed = true;
@@ -854,10 +987,6 @@ fn record_lines(item: &Item, theme: &Theme, width: usize, expanded: bool) -> Vec
             named = true;
             led(&mut lines, lead, blank(), &pieces, width.saturating_sub(LABEL));
         }
-    }
-    if item.actions.is_empty() {
-        let none = [("none — muster only reads this row".to_string(), muted)];
-        led(&mut lines, Vec::new(), Vec::new(), &none, width);
     }
 
     let facts: Vec<&Evidence> = if expanded {
@@ -880,21 +1009,22 @@ fn record_lines(item: &Item, theme: &Theme, width: usize, expanded: bool) -> Vec
     for fact in facts {
         let stage = matches!(fact.fact.as_str(), "installed version" | "latest version");
         let first = node(if stage { "■" } else { "□" }, line);
-        let whole = format!("{}: {}  ({})", fact.fact, fact.value, fact.source);
+        let (value, source) = (tilde(&fact.value, home), tilde(&fact.source, home));
+        let whole = format!("{}: {value}  ({source})", fact.fact);
         if UnicodeWidthStr::width(whole.as_str()) <= room {
             let mut all = first;
             all.push(Span::styled(format!("{}: ", fact.fact), muted));
-            all.push(Span::styled(fact.value.clone(), second));
-            all.push(Span::styled(format!("  ({})", fact.source), muted));
+            all.push(Span::styled(value, second));
+            all.push(Span::styled(format!("  ({source})"), muted));
             lines.push(TextLine::from(all));
         } else {
             // Too long for one line: the value wraps under itself, and where
             // it was read from has lines of its own, so no bracket is left
             // alone at the end of a line.
-            let pieces = [(format!("{}:", fact.fact), muted), (format!(" {}", fact.value), second)];
+            let pieces = [(format!("{}:", fact.fact), muted), (format!(" {value}"), second)];
             led(&mut lines, first, node("│", line), &pieces, room);
             let under = vec![Span::styled("│   ", line)];
-            led(&mut lines, under.clone(), under, &[(fact.source.clone(), muted)], room.saturating_sub(2));
+            led(&mut lines, under.clone(), under, &[(source, muted)], room.saturating_sub(2));
         }
     }
     if pending {
@@ -903,7 +1033,7 @@ fn record_lines(item: &Item, theme: &Theme, width: usize, expanded: bool) -> Vec
     }
     for (text, failed) in stopped {
         let mark = if failed { theme.deny() } else { theme.ask() };
-        led(&mut lines, node("━", mark), node(" ", mark), &[(text, theme.stopped(failed))], room);
+        led(&mut lines, node("━", mark), node(" ", mark), &[(tilde(&text, home), theme.stopped(failed))], room);
     }
     lines
 }
@@ -922,6 +1052,11 @@ fn led(
         all.extend(spans);
         lines.push(TextLine::from(all));
     }
+}
+
+/// Whether a record line is a section heading (`ACTIONS` or `EVIDENCE`).
+fn is_heading(line: &TextLine<'_>) -> bool {
+    line.spans.first().is_some_and(|span| matches!(span.content.as_ref(), "ACTIONS" | "EVIDENCE"))
 }
 
 /// The record of the selected row: its tab on a lime rule, then its facts.
@@ -958,21 +1093,36 @@ fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Scree
     let lines = if text.width == 0 || shown == 0 {
         Vec::new()
     } else {
-        record_lines(item, theme, usize::from(text.width), screen.expanded)
+        record_lines(item, theme, usize::from(text.width), screen.expanded, screen.home.as_deref())
     };
     // The last line of the record can be brought up to the last line of the window, and no further.
     screen.detail_top = screen.detail_top.min(lines.len().saturating_sub(shown));
     screen.detail_page = shown.saturating_sub(1).max(1);
+    // Avoid leaving a section heading (`ACTIONS`, `EVIDENCE`) orphaned on the
+    // last visible line of a clipped preview with none of its rows in sight.
+    let mut visible_end = (screen.detail_top + shown).min(lines.len());
+    if !screen.expanded && visible_end < lines.len() {
+        while visible_end > screen.detail_top {
+            let last = &lines[visible_end - 1];
+            if last.spans.is_empty() || is_heading(last) {
+                visible_end -= 1;
+            } else {
+                break;
+            }
+        }
+    }
     // When the record is longer than its room the tab line says how much
     // more there is, or which lines are in sight.
     let mut cues = Vec::new();
     if shown > 0 && lines.len() > shown {
-        let (start, end, all) = (screen.detail_top + 1, (screen.detail_top + shown).min(lines.len()), lines.len());
+        let (start, end, all) = (screen.detail_top + 1, visible_end, lines.len());
         if screen.expanded {
             cues.push(format!("{start}-{end} of {all}"));
         } else if screen.detail_top == 0 {
-            cues.push(format!("+{} more · enter", all - shown));
-            cues.push(format!("+{} · enter", all - shown));
+            let hidden =
+                lines[visible_end..].iter().filter(|line| !line.spans.is_empty() && !is_heading(line)).count().max(1);
+            cues.push(format!("+{hidden} more · enter"));
+            cues.push(format!("+{hidden} · enter"));
         } else {
             cues.push(format!("{start}-{end} of {all} · enter"));
             cues.push(format!("{start}-{end} of {all}"));
@@ -1005,8 +1155,8 @@ fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Scree
     if lines.is_empty() {
         return;
     }
-    let scroll = u16::try_from(screen.detail_top).unwrap_or(u16::MAX);
-    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)).style(ground), text);
+    let visible: Vec<TextLine<'static>> = lines[screen.detail_top..visible_end].to_vec();
+    frame.render_widget(Paragraph::new(visible).style(ground), text);
 }
 
 /// The state of the reading as a square and a word, then the counts. A
@@ -1127,30 +1277,27 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
     let keys: Vec<(&str, &str, u8, Look)> = if screen.expanded {
         vec![
             ("↑↓", "scroll", 2, Look::On),
-            ("enter", "back to the list", 0, Look::On),
+            ("enter", "list", 0, Look::On),
             ("u", "update", 1, Look::when(can_update)),
             ("x", "remove", 1, Look::when(can_remove)),
-            ("h", hold, 2, Look::when(can_hold)),
             ("a", "adopt", 2, Look::when(can_adopt)),
+            ("h", hold, 2, Look::when(can_hold)),
             ("?", "help", 0, Look::On),
             ("q", "quit", 0, Look::On),
         ]
     } else {
         let (attention, attention_look) =
             if screen.attention_only { ("all", Look::Ask) } else { ("attention", Look::On) };
+        // The keys of the row first, in places that do not move. The other
+        // keys (tab, r, m, n, ] and the digits) are in the help.
         vec![
-            ("↑↓", "move", 5, Look::On),
-            ("tab", "group", 5, Look::On),
+            ("u", "update", 1, Look::when(can_update)),
+            ("x", "remove", 1, Look::when(can_remove)),
+            ("a", "adopt", 3, Look::when(can_adopt)),
+            ("h", hold, 3, Look::when(can_hold)),
             ("/", "filter", 2, Look::On),
             ("!", attention, 2, attention_look),
             ("enter", "detail", 1, Look::On),
-            ("u", "update", 1, Look::when(can_update)),
-            ("x", "remove", 1, Look::when(can_remove)),
-            ("h", hold, 4, Look::when(can_hold)),
-            ("a", "adopt", 4, Look::when(can_adopt)),
-            ("r", "refresh", 3, Look::On),
-            ("m", "managed", 6, if screen.show_managed { Look::Active } else { Look::On }),
-            ("n", "notes", 6, Look::On),
             ("?", "help", 0, Look::On),
             ("q", "quit", 0, Look::On),
         ]
@@ -1172,7 +1319,6 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
         let (key_style, what_style) = match look {
             Look::On => (theme.strong(), theme.muted()),
             Look::Off => (theme.line_strong(), theme.line_strong()),
-            Look::Active => (theme.strong(), theme.second()),
             Look::Ask => (theme.ask().add_modifier(Modifier::BOLD), theme.second()),
         };
         x += put(buf, x, area.y, wide, key, key_style);
@@ -1186,8 +1332,6 @@ enum Look {
     On,
     /// The selected row does not allow it.
     Off,
-    /// A view it turns on is on.
-    Active,
     /// The view of what needs the user is on.
     Ask,
 }
@@ -1199,33 +1343,34 @@ impl Look {
 }
 
 /// The keys in the help, and what each does.
-const HELP_KEYS: [(&str, &str); 15] = [
-    ("up, down, k, j", "move (page up/down, home/g, end/G move further)"),
-    ("tab, shift+tab", "go to the next group, or the one before"),
-    ("1–6", "jump straight to a group"),
-    ("] / [", "jump to the next or previous row needing attention"),
-    ("!", "toggle needs-attention view (updates, broken, unread)"),
-    ("/", "filter by name, status, owner, system or path"),
-    ("enter", "open or close the detail of the row (J/K scrolls in place)"),
-    ("u", "update the row: shows the command and asks first"),
-    ("x", "remove the row: shows what will happen and asks first"),
-    ("h", "hold the row at its version, or release the hold"),
-    ("a", "adopt the row: hand a copy made by hand to winget or mise"),
+const HELP_KEYS: [(&str, &str); 16] = [
+    ("↑ ↓  j k", "move; pgup pgdn g G further"),
+    ("tab  shift+tab", "next or previous group"),
+    ("1–6", "jump to a group"),
+    ("]  [", "next or previous attention row"),
+    ("!", "only rows needing attention"),
+    ("/", "filter by any word"),
+    ("enter", "open or close the detail"),
+    ("J  K", "scroll the detail"),
+    ("u", "update, after a yes"),
+    ("x", "remove, after a yes"),
+    ("a", "adopt into winget or mise"),
+    ("h", "hold or unhold the version"),
     ("r", "read everything again"),
-    ("m", "list the programs that something else manages"),
+    ("m", "list managed programs"),
     ("n", "show the notes"),
     ("q", "quit"),
 ];
 
-/// The status words in the help: none is the word "held".
-const HELP_WORDS: [(Option<StatusWord>, &str); 7] = [
-    (Some(StatusWord::Current), "the installed version is the published one"),
-    (Some(StatusWord::UpdateAvailable), "the published version is a different one"),
-    (Some(StatusWord::NotChecked), "the latest version could not be asked for"),
-    (Some(StatusWord::CannotTell), "muster cannot compare the two versions"),
-    (Some(StatusWord::Broken), "the file does not start, or its link leads nowhere"),
-    (Some(StatusWord::NoVersion), "muster reads no version for this row"),
-    (None, "you hold the row at its version; it is not updated"),
+/// The status words in the help, as the list shows them: none is the word
+/// "held". A row with no version shows no word.
+const HELP_WORDS: [(Option<StatusWord>, &str, &str); 6] = [
+    (Some(StatusWord::UpdateAvailable), "update", "a newer version is published"),
+    (Some(StatusWord::Current), "current", "matches the published version"),
+    (Some(StatusWord::NotChecked), "not checked", "latest version not reached"),
+    (Some(StatusWord::CannotTell), "cannot tell", "versions cannot be compared"),
+    (Some(StatusWord::Broken), "broken", "does not start, or a broken link"),
+    (None, "held", "kept at its version by you"),
 ];
 
 /// The width of the first column of the help.
@@ -1255,74 +1400,154 @@ fn help_lines(inside: usize, theme: &Theme) -> Vec<TextLine<'static>> {
         row(&mut lines, vec![Span::raw("  "), Span::styled(key, theme.strong())], what);
     }
     lines.push(TextLine::default());
-    lines.push(TextLine::from(Span::styled("STATUS WORDS", theme.label())));
-    for (word, what) in HELP_WORDS {
+    lines.push(TextLine::from(Span::styled("STATUS", theme.label())));
+    for (word, shown, what) in HELP_WORDS {
         let lead = match word {
             // A loud word is a chip where the terminal can fill one, as in the list.
             Some(word) => match theme.chip(word) {
-                Some(chip) => vec![Span::raw(" "), Span::styled(format!(" {} ", word.as_str()), chip)],
-                None => vec![Span::raw("  "), Span::styled(word.as_str(), theme.status(word))],
+                Some(chip) => vec![Span::raw(" "), Span::styled(format!(" {shown} "), chip)],
+                None => vec![Span::raw("  "), Span::styled(shown, theme.status(word))],
             },
-            None => vec![Span::raw("  "), Span::styled("held", theme.muted())],
+            None => vec![Span::raw("  "), Span::styled(shown, theme.muted())],
         };
         row(&mut lines, lead, what);
     }
     lines.push(TextLine::default());
-    let last = "muster runs only programs it has identified, and asks before every action.";
+    let last = "Nothing changes without your yes.";
     lines.extend(wrap(last, inside).into_iter().map(|line| TextLine::from(Span::styled(line, theme.muted()))));
     lines
 }
 
-/// The field names of a description of an action, as `actions::describe`
-/// writes them.
-const FIELDS: [&str; 8] = [
-    "  Program:  ",
-    "  File:     ",
-    "  Changes:  ",
-    "  Backup:   ",
-    "  Note:     ",
-    "  Running:  ",
-    "  Blocked:  ",
-    "  Details:  ",
-];
+/// The width of the names in the confirmation.
+const CONFIRM_LABEL: usize = 10;
 
-/// The description of an action in the confirmation, its words as they are:
-/// the title and the command stand out, a warning is amber, the names of the
-/// fields are muted. A wrapped line keeps the style of its value.
-fn confirm_lines(text: &str, inside: usize, theme: &Theme) -> Vec<TextLine<'static>> {
+/// The title of the confirmation: what is done to what, and the versions.
+pub fn confirm_title(plan: &Plan) -> String {
+    let item = &plan.item;
+    let name = &item.name;
+    let installed = item.installed.version.as_deref();
+    if plan.action.how == How::Delete {
+        return format!("Delete {name} ({})", table::human_size(item.file.size));
+    }
+    let verb = match plan.verb {
+        Verb::Update => "Update",
+        Verb::Remove => "Remove",
+        Verb::Adopt => "Adopt",
+    };
+    let latest = item.latest.version.as_deref().filter(|latest| Some(*latest) != installed);
+    match (installed, latest, plan.verb) {
+        (Some(installed), Some(latest), Verb::Update) => format!("{verb} {name}  {installed} → {latest}"),
+        (Some(installed), _, _) => format!("{verb} {name}  {installed}"),
+        (None, _, _) => format!("{verb} {name}"),
+    }
+}
+
+/// The question at the foot of the confirmation.
+fn confirm_question(plan: &Plan) -> &'static str {
+    match (plan.action.how, plan.verb) {
+        (How::MoveAside, _) => "Move to restore?",
+        (How::Delete, _) => "Delete?",
+        (How::Adopt, _) => "Adopt?",
+        (_, Verb::Remove) => "Run remove?",
+        _ => "Run update?",
+    }
+}
+
+/// The package a planned adoption installs, read from its command:
+/// `gh` from `mise use --global gh@latest`, the id from `winget install --id`.
+fn adopted_package(plan: &Plan) -> Option<String> {
+    let command = &plan.action.command;
+    match AdopterKind::of(&plan.action)? {
+        AdopterKind::Mise => command.last()?.rsplit_once('@').map(|(package, _)| package.to_string()),
+        AdopterKind::Winget => {
+            command.iter().position(|part| part == "--id").and_then(|at| command.get(at + 1)).cloned()
+        }
+    }
+}
+
+/// The confirmation: a few lines, each a name and its value. The command
+/// stands out; a warning is amber. Paths in the home folder start with `~`.
+pub fn confirm_lines(plan: &Plan, home: Option<&str>, inside: usize, theme: &Theme) -> Vec<TextLine<'static>> {
     let mut lines: Vec<TextLine<'static>> = Vec::new();
-    let mut titled = false;
-    let mut blank = true;
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            // A run of empty lines is shown as one.
-            if !blank {
-                lines.push(TextLine::default());
+    let mut field = |name: &str, name_style: Style, value: String, value_style: Style| {
+        for (index, spans) in
+            flow(&[(value, value_style)], inside.saturating_sub(CONFIRM_LABEL)).into_iter().enumerate()
+        {
+            let lead = if index == 0 { format!("{name:<CONFIRM_LABEL$}") } else { " ".repeat(CONFIRM_LABEL) };
+            let mut all = vec![Span::styled(lead, name_style)];
+            all.extend(spans);
+            lines.push(TextLine::from(all));
+        }
+    };
+    let (muted, second) = (theme.muted(), theme.second());
+    let item = &plan.item;
+    let short = |path: &str| short_path(path, home);
+    let command = plan.action.short_command().unwrap_or_default();
+    match plan.action.how {
+        How::Run => {
+            field("Command", muted, command.clone(), theme.strong());
+            if let Some(program) = plan.action.command.first()
+                && command.split_whitespace().next() != Some(program.as_str())
+            {
+                field("Program", muted, short(program), second);
             }
-            blank = true;
-            continue;
+            if plan.is_winget() {
+                field("Note", muted, "Windows will prompt for admin (UAC).".to_string(), second);
+            } else if let Some(note) = &plan.action.text {
+                // What the catalog says about this program's update.
+                field("Note", muted, tilde(note, home), second);
+            }
+            if plan.is_own() {
+                field(
+                    "Checks",
+                    muted,
+                    "Verifies SHA256SUMS and tests the new file before replacing.".to_string(),
+                    second,
+                );
+            }
+            if let Some(next) = plan.follow_up() {
+                let then = Action { verb: Verb::Remove, how: How::Run, command: next, text: None };
+                field("Then", muted, then.short_command().unwrap_or_default(), second);
+            }
         }
-        blank = false;
-        let (name, name_style, value_style) = if !titled {
-            titled = true;
-            ("", theme.strong(), theme.strong())
-        } else if line.starts_with("  Command:  ") {
-            ("  Command:  ", theme.muted(), theme.strong())
-        } else if line.starts_with("  Warning:  ") {
-            ("  Warning:  ", theme.ask().add_modifier(Modifier::BOLD), theme.ask())
-        } else {
-            let name = FIELDS.iter().find(|name| line.starts_with(**name)).copied().unwrap_or("");
-            (name, theme.muted(), theme.second())
-        };
-        for (index, piece) in wrap(line.trim_end(), inside).into_iter().enumerate() {
-            let spans = match piece.strip_prefix(name) {
-                Some(value) if index == 0 && !name.is_empty() => {
-                    vec![Span::styled(name, name_style), Span::styled(value.to_string(), value_style)]
-                }
-                _ => vec![Span::styled(piece, value_style)],
-            };
-            lines.push(TextLine::from(spans));
+        How::Adopt => {
+            field("Command", muted, command, theme.strong());
+            if let Some(target) = &plan.path_setup {
+                field("PATH", muted, format!("Adds mise shims to {target}"), second);
+            }
+            field("Moves", muted, format!("{} → restore folder (after verify)", short(&item.paths.found)), second);
+            let kind = AdopterKind::of(&plan.action);
+            if kind == Some(AdopterKind::Winget) {
+                field("Note", muted, "Windows may prompt for admin (UAC).".to_string(), second);
+            }
+            if let (Some(kind), Some(package)) = (kind, adopted_package(plan)) {
+                let undo = kind.adopter().undo_command(&package);
+                field("Undo", muted, format!("muster restore, then {undo}"), muted);
+            }
         }
+        How::MoveAside => {
+            field("Moves", muted, format!("{} → restore folder", short(&item.paths.found)), second);
+            field("Undo", muted, "muster restore".to_string(), muted);
+            if !item.paths.also.is_empty() {
+                let also: Vec<String> = item.paths.also.iter().map(|path| short(path)).collect();
+                field("Also", muted, also.join(", "), second);
+            }
+        }
+        How::Delete => {
+            field("File", muted, short(&item.paths.found), second);
+            let effect = format!("Permanent delete ({} freed)", table::human_size(item.file.size));
+            field("Effect", muted, effect, theme.ask());
+        }
+        How::Hint => {}
+    }
+    // Settings a removal leaves in place.
+    let kept = plan.changes.iter().find_map(|change| change.strip_prefix("Settings are left in place: "));
+    if let Some(kept) = kept {
+        let kept: Vec<String> = kept.trim_end_matches('.').split(", ").map(short).collect();
+        field("Kept", muted, kept.join(", "), muted);
+    }
+    for warning in &plan.warnings {
+        field("Warning", theme.ask().add_modifier(Modifier::BOLD), tilde(warning, home), theme.ask());
     }
     lines
 }
@@ -1543,23 +1768,17 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
     match &screen.overlay {
         Overlay::None => {}
         Overlay::Confirm(plan) => {
-            let question = match plan.action.how {
-                How::MoveAside => " Move it? ",
-                How::Delete => " Delete it? ",
-                How::Adopt => " Adopt it? ",
-                _ => " Run this command? ",
-            };
             // The question starts one column in from the corner.
             let foot = TextLine::from(vec![
                 Span::styled("╌", theme.gate_line()),
-                Span::styled(question, theme.ask().add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {} ", confirm_question(plan)), theme.ask().add_modifier(Modifier::BOLD)),
                 Span::styled(" y", theme.strong()),
                 Span::styled(" yes  ", theme.muted()),
                 Span::styled("n", theme.strong()),
                 Span::styled(" no ", theme.muted()),
             ]);
-            let lines = confirm_lines(&actions::describe(plan), panel_inside(area), theme);
-            panel(frame, area, "Confirm", lines, Some(foot), true, theme);
+            let lines = confirm_lines(plan, screen.home.as_deref(), panel_inside(area), theme);
+            panel(frame, area, &confirm_title(plan), lines, Some(foot), true, theme);
         }
         Overlay::Choose { title, choices } => {
             let foot = TextLine::from(Span::styled(
@@ -1579,8 +1798,12 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
             lines.push(TextLine::default());
             lines.push(moving_bar(inside.min(48), *elapsed, theme));
             lines.push(TextLine::default());
-            let said = format!("Running for {}. {note}", clock(*elapsed));
-            lines.extend(wrap(&said, inside).into_iter().map(TextLine::from));
+            let pieces = [
+                (clock(*elapsed), theme.strong()),
+                (" · Running...".to_string(), theme.muted()),
+                (format!("  {note}"), theme.second()),
+            ];
+            lines.extend(flow(&pieces, inside).into_iter().map(TextLine::from));
             let foot = TextLine::from(Span::styled(" Wait for it to end. ", theme.muted()));
             panel(frame, area, title, lines, Some(foot), false, theme);
         }
@@ -1608,5 +1831,67 @@ mod tests {
         assert_eq!(joined.replace(' ', ""), line.replace(' ', ""), "nothing is lost");
         assert_eq!(fit("abcdef", 4), "abc…");
         assert_eq!(fit("abc", 4), "abc");
+    }
+
+    #[test]
+    fn the_home_folder_is_written_as_a_tilde_on_the_screen_only() {
+        let linux = Some("/home/sam");
+        assert_eq!(short_path("/home/sam/.local/bin/gh", linux), "~/.local/bin/gh");
+        assert_eq!(short_path("/home/sam", linux), "~");
+        assert_eq!(short_path("/home/samuel/bin/gh", linux), "/home/samuel/bin/gh", "only at a folder's edge");
+        assert_eq!(short_path("/usr/bin/gh", linux), "/usr/bin/gh");
+        assert_eq!(short_path("/home/sam/bin", None), "/home/sam/bin");
+        assert_eq!(short_path("/HOME/sam/bin", linux), "/HOME/sam/bin", "Linux names have case");
+        // Windows compares without case, and keeps its own separator.
+        let windows = Some(r"C:\Users\sam");
+        assert_eq!(short_path(r"c:\users\SAM\tools\helm.exe", windows), r"~\tools\helm.exe");
+        assert_eq!(short_path(r"C:\Users\sam2\x.exe", windows), r"C:\Users\sam2\x.exe");
+        assert_eq!(short_path(r"C:\Users\sam\", Some(r"C:\Users\sam\")), r"~\");
+        // In text, a path is shortened where it starts.
+        let text = "Moved /home/sam/.local/bin/gh to (/home/sam/x), not /tmp/home/sam/y or /home/samuel.";
+        assert_eq!(tilde(text, linux), "Moved ~/.local/bin/gh to (~/x), not /tmp/home/sam/y or /home/samuel.");
+        assert_eq!(tilde(r"You cannot write to C:\Users\sam\tools.", windows), r"You cannot write to ~\tools.");
+        assert_eq!(tilde("nothing here", None), "nothing here");
+    }
+
+    #[test]
+    fn the_screen_s_status_words_are_short_and_a_missing_version_says_nothing() {
+        use crate::model::{Hold, Owner, SystemRef};
+        use crate::platform::SystemKind;
+        let mut item = Item {
+            id: "linux:program:x:/x".to_string(),
+            kind: Kind::Program,
+            name: "x".to_string(),
+            catalog: None,
+            likely: Vec::new(),
+            system: SystemRef { kind: SystemKind::Linux, wsl: None },
+            paths: Default::default(),
+            file: Default::default(),
+            install: Default::default(),
+            owner: Owner::Nobody,
+            installed: Default::default(),
+            latest: Default::default(),
+            status: Default::default(),
+            evidence: Vec::new(),
+            actions: Vec::new(),
+            held: None,
+        };
+        for (word, shown) in [
+            (StatusWord::UpdateAvailable, "update"),
+            (StatusWord::Current, "current"),
+            (StatusWord::NotChecked, "not checked"),
+            (StatusWord::CannotTell, "cannot tell"),
+            (StatusWord::Broken, "broken"),
+            (StatusWord::NoVersion, ""),
+        ] {
+            item.status.word = word;
+            assert_eq!(tui_status(&item), shown);
+            assert!(shown.len() <= 11);
+        }
+        item.held = Some(Hold { reason: None, version: None, since: None });
+        assert_eq!(tui_status(&item), "held");
+        // The JSON and the table keep their words.
+        assert_eq!(StatusWord::UpdateAvailable.as_str(), "update available");
+        assert_eq!(StatusWord::NoVersion.as_str(), "no version");
     }
 }

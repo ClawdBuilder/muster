@@ -332,7 +332,13 @@ fn fly_gets_its_update_command_from_the_one_target_its_settings_name() {
     use muster::model::{How, Verb};
     let fly = "/home/sam/.local/bin/fly";
     let target = |name: &str| format!("  {name}:\n    api: https://ci.example.com\n    token:\n      type: bearer\n");
-    let update_of = |sys| {
+    let update_of = |mut sys: muster::system::fake::FakeSystem| {
+        // The one Concourse server of the targets names fly's latest version.
+        sys.add_web(muster::system::fake::FakeWeb {
+            url: "https://ci.example.com/api/v1/info".to_string(),
+            body: r#"{"version":"7.11.2"}"#.to_string(),
+            ..Default::default()
+        });
         let (_, report) = gather(sys);
         let item = row_at(&report, fly).clone();
         let update = item.action(Verb::Update).cloned().expect("an update is offered");

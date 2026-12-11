@@ -496,10 +496,7 @@ fn the_screen_names_the_manager_that_runs() {
     let Overlay::Running { title, what, note, .. } = &screen.overlay else { panic!("the running panel") };
     assert_eq!(title, "Remove jq");
     assert_eq!(what, "mise unuse --global --no-prune jq");
-    assert_eq!(
-        note,
-        "mise prints nothing until it ends. A download can take a few minutes. Then muster runs `mise uninstall --all jq`."
-    );
+    assert_eq!(note, "A download can take a few minutes. Then `mise uninstall --all jq`.");
     done.recv_timeout(Duration::from_secs(60)).expect("a result").expect("it ran");
 }
 
@@ -908,7 +905,7 @@ fn a_crate_is_built_again_to_update_it() {
     let mut screen = Screen::new(false, false);
     let done = session.start(&mut screen, &plan);
     let Overlay::Running { note, .. } = &screen.overlay else { panic!("the running panel") };
-    assert_eq!(note, "cargo prints nothing until it ends. Building a crate can take a few minutes.");
+    assert_eq!(note, "A build can take a few minutes.");
     let outcome = done.recv_timeout(Duration::from_secs(60)).expect("a result").expect("it ran");
     assert_eq!(outcome.message, "rg: 14.1.1 to 14.2.0. Now current.");
     sys.assert_clean();

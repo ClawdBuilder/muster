@@ -173,7 +173,9 @@ Other ways are on [mise's install page](https://mise.jdx.dev/getting-started.htm
 
 mise starts its programs through small launchers called shims, kept in one folder. That folder must be on your PATH, before the folders that hold your hand copies.
 
-Linux and WSL: add this line to `~/.bashrc` or `~/.zshrc`, then open a new terminal:
+`muster adopt` does this for you when the folder is not on PATH yet. The confirmation shows a `PATH` line first. After mise has installed the program and its shim has started, muster adds the line below to your shell's startup file (`~/.bashrc`, `~/.zshrc`, or `~/.config/fish/config.fish` for fish, chosen from `$SHELL`), or puts the folder at the front of your user `Path` on Windows. Only then is the hand copy moved aside. A startup file that already names mise's shims or `mise activate` is left as it is.
+
+To do it by hand instead, on Linux and WSL add this line to `~/.bashrc` or `~/.zshrc`, then open a new terminal:
 
 ```sh
 export PATH="$HOME/.local/share/mise/shims:$PATH"
@@ -185,7 +187,7 @@ Windows: open "Edit environment variables for your account", select `Path`, choo
 %LOCALAPPDATA%\mise\shims
 ```
 
-When mise has global tools and its shims folder is not on PATH, muster says so in its notes, with the line to add. `muster adopt` refuses to run until the folder is on PATH, because your program would otherwise stop being found.
+When mise has global tools and its shims folder is not on PATH, muster says so in its notes, with the line to add. When muster cannot write the startup file, `muster adopt` refuses to run until the folder is on PATH, because your program would otherwise stop being found.
 
 ### 3. Avoid GitHub's rate limit
 

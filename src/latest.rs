@@ -23,8 +23,72 @@ pub fn offline() -> Latest {
 
 /// The part of an address that names the server.
 fn host_of(url: &str) -> &str {
-    let rest = url.strip_prefix("https://").unwrap_or(url);
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
     rest.split('/').next().unwrap_or(rest)
+}
+
+/// The most of `~/.flyrc` that is read.
+const FLYRC_CAP: usize = 256 * 1024;
+
+/// The different `api:` addresses of the targets in a `~/.flyrc`, in the
+/// order they are written. An address that is not a plain http or https
+/// address is left out.
+fn flyrc_servers(text: &str) -> Vec<String> {
+    let mut servers: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let Some(value) = line.trim().strip_prefix("api:") else { continue };
+        let value = value.trim().trim_matches(['"', '\'']).trim_end_matches('/');
+        let plain = (value.starts_with("https://") || value.starts_with("http://"))
+            && !host_of(value).is_empty()
+            && !value.chars().any(|letter| letter.is_whitespace() || letter.is_control());
+        if plain && !servers.iter().any(|known| known == value) {
+            servers.push(value.to_string());
+        }
+    }
+    servers
+}
+
+/// The version the one Concourse server of `~/.flyrc` runs: `fly` must match
+/// it, so it is the latest version for `fly`. None when the file names no
+/// server or more than one: then the newest release is read instead.
+fn from_concourse(
+    sys: &dyn System,
+    dirs: &Dirs,
+    flyrc: &str,
+    evidence: &mut Vec<Evidence>,
+) -> Option<(Latest, String, String)> {
+    let text = dirs
+        .expand(flyrc)
+        .and_then(|path| sys.read(&path, FLYRC_CAP).ok())
+        .map(|content| String::from_utf8_lossy(&content).into_owned())?;
+    let servers = flyrc_servers(&text);
+    let api = match servers.as_slice() {
+        [] => return None,
+        [only] => only,
+        _ => {
+            evidence.push(Evidence::new("server", format!("multiple targets in {flyrc}"), "falling back to GitHub"));
+            return None;
+        }
+    };
+    let host = host_of(api).to_string();
+    evidence.push(Evidence::new("server", host.clone(), format!("read from {flyrc}")));
+    let url = format!("{api}/api/v1/info");
+    let answer = match sys.web_get(&url, LIMIT, true) {
+        Ok(answer) => answer,
+        Err(error) => return Some((not_reached(&url, error), url, host)),
+    };
+    if let Some(latest) = refused(&url, &answer) {
+        return Some((latest, url, host));
+    }
+    let named = serde_json::from_str::<serde_json::Value>(&answer.body)
+        .ok()
+        .and_then(|json| json.get("version")?.as_str().map(str::to_string));
+    let latest = match named.as_deref().map(tidy_version) {
+        Some(version) if looks_like_version(version) => Latest::read(version),
+        Some(_) => Latest::cannot_tell(format!("the version {host} names is not a version")),
+        None => Latest::cannot_tell(format!("the answer from {host} names no version")),
+    };
+    Some((latest, url, host))
 }
 
 /// The user's channel, from the settings file the catalog names.
@@ -159,10 +223,21 @@ fn from_github(sys: &dyn System, spec: &LatestSpec) -> (Latest, String) {
 }
 
 /// Reads the latest version for one catalog entry. Makes at most one web
-/// request, to the address the catalog names.
+/// request: to the address the catalog names, or for Concourse `fly` to the
+/// one server its `~/.flyrc` names.
 pub fn check(sys: &dyn System, dirs: &Dirs, spec: &LatestSpec) -> (Latest, Vec<Evidence>) {
     let mut evidence = Vec::new();
     let channel = channel_of(sys, dirs, spec);
+    if spec.source != Source::None
+        && let Some(flyrc) = &spec.concourse_flyrc
+        && let Some((mut latest, url, host)) = from_concourse(sys, dirs, flyrc, &mut evidence)
+    {
+        latest.source = Some(host);
+        if let Some(version) = &latest.version {
+            evidence.push(Evidence::new("latest version", version.clone(), format!("from {url}")));
+        }
+        return (latest, evidence);
+    }
     let (mut latest, url) = match spec.source {
         Source::None => return (Latest::no_source(), evidence),
         Source::Npm => from_npm(sys, spec),

@@ -168,6 +168,14 @@ A `text` address may contain `{channel}`. Then `channel_file` (a JSON file),
 `channel_key` (a key in it) and `channel_default` say which channel the user
 is on.
 
+`concourse_flyrc` (Concourse `fly` only) names the `~/.flyrc` that lists
+fly's targets. `fly` has to match the server it talks to, so when the
+`api:` addresses of its targets name exactly one server, the latest version
+is the one that server runs, read from `<api>/api/v1/info`. When that server
+does not answer, the row is "not checked"; muster does not fall back to the
+newest release then. With no target, or targets on two or more servers, the
+`github` source is read as usual.
+
 ## Managers and system folders
 
 `[[manager]]` entries name the folders that another installer owns. A file in

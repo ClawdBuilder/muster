@@ -183,6 +183,9 @@ pub struct Plan {
     pub warnings: Vec<String>,
     /// Why muster will not run it. The command is still shown.
     pub blocked: Option<String>,
+    /// Where an adoption by mise puts mise's shims folder on PATH, when it is
+    /// not there yet: `~/.bashrc`, or "your Windows user PATH".
+    pub path_setup: Option<String>,
 }
 
 impl Plan {
@@ -424,7 +427,15 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
     }
     let kind = sys.kind();
     let action = item.action(verb).cloned().ok_or_else(|| why_not(item, verb))?;
-    let mut plan = Plan { verb, item: item.clone(), action, changes: Vec::new(), warnings: Vec::new(), blocked: None };
+    let mut plan = Plan {
+        verb,
+        item: item.clone(),
+        action,
+        changes: Vec::new(),
+        warnings: Vec::new(),
+        blocked: None,
+        path_setup: None,
+    };
     let name = &item.name;
 
     if verb == Verb::Update && item.is_held() {

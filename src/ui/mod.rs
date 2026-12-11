@@ -47,7 +47,15 @@ pub fn needs_attention(item: &Item) -> bool {
 /// What the loading thread reports.
 pub enum Msg {
     /// The scan is done: the rows, with their slow readings still to come.
-    Scan { catalog: Arc<Catalog>, system: SystemRef, items: Vec<Item>, notes: Vec<Note>, readings: usize },
+    Scan {
+        catalog: Arc<Catalog>,
+        system: SystemRef,
+        items: Vec<Item>,
+        notes: Vec<Note>,
+        readings: usize,
+        /// The home folder, written as `~` on the screen.
+        home: Option<String>,
+    },
     /// One installed or latest version arrived.
     Reading(Event),
     /// The rows of the WSL system arrived.
@@ -125,6 +133,8 @@ pub enum Request {
 #[derive(Clone, Debug)]
 pub struct Screen {
     pub system: Option<SystemRef>,
+    /// The home folder of this system. Paths in it are shown from `~`.
+    pub home: Option<String>,
     pub items: Vec<Item>,
     pub notes: Vec<Note>,
     /// The scan has not reported yet.
@@ -162,6 +172,7 @@ impl Screen {
     pub fn new(offline: bool, with_wsl: bool) -> Screen {
         Screen {
             system: None,
+            home: None,
             items: Vec::new(),
             notes: Vec::new(),
             scanning: true,
@@ -384,8 +395,9 @@ impl Screen {
     /// Takes in a report from the loading thread.
     pub fn absorb(&mut self, msg: Msg) {
         match msg {
-            Msg::Scan { system, items, notes, readings, .. } => {
+            Msg::Scan { system, items, notes, readings, home, .. } => {
                 self.system = Some(system);
+                self.home = home;
                 self.items = items;
                 self.notes = notes;
                 self.readings = readings;
@@ -468,7 +480,7 @@ impl Screen {
                     KeyCode::Char(digit @ '1'..='9') if usize::from(digit as u8 - b'0') <= choices.len() => {
                         let chosen = choices.swap_remove(usize::from(digit as u8 - b'1'));
                         self.overlay = if chosen.blocked.is_some() {
-                            Overlay::Notice { title, text: actions::describe(&chosen) }
+                            Overlay::Notice { title, text: view::tilde(&blocked_text(&chosen), self.home.as_deref()) }
                         } else {
                             Overlay::Confirm(Box::new(chosen))
                         };
@@ -591,7 +603,8 @@ impl Session {
             let readings = probe.readings();
             let Probe { system, items, mut notes, .. } = probe;
             notes.extend(checks::catalog_notes(&catalog));
-            if sender.send(Msg::Scan { catalog, system, items, notes, readings }).is_err() {
+            let home = dirs.home.clone();
+            if sender.send(Msg::Scan { catalog, system, items, notes, readings, home }).is_err() {
                 return;
             }
             if with_wsl {
@@ -656,10 +669,13 @@ impl Session {
             };
             return;
         }
+        let home = dirs.home.as_deref();
         screen.overlay = match actions::plan(self.sys.as_ref(), &self.catalog, &dirs, &item, verb) {
-            Err(why) => Overlay::Notice { title, text: why },
+            Err(why) => Overlay::Notice { title, text: view::tilde(&why, home) },
+            // Only why it cannot run: the command and its changes would not
+            // happen.
             Ok(plan) if plan.blocked.is_some() || plan.action.how == How::Hint => {
-                Overlay::Notice { title, text: actions::describe(&plan) }
+                Overlay::Notice { title, text: view::tilde(&blocked_text(&plan), home) }
             }
             Ok(plan) => Overlay::Confirm(Box::new(plan)),
         };
@@ -670,26 +686,22 @@ impl Session {
     /// nothing. The result arrives on the channel; give it to `finish`.
     pub fn start(&self, screen: &mut Screen, plan: &Plan) -> Receiver<Result<Outcome, String>> {
         let name = &plan.item.name;
+        let found = view::short_path(&plan.item.paths.found, screen.home.as_deref());
         let (title, what, note) = match (plan.action.how, plan.verb) {
             (How::MoveAside, _) => (
                 format!("Remove {name}"),
-                format!("Moving {} to muster's restore folder", plan.item.paths.found),
-                "muster then reads the row again.".to_string(),
+                format!("Moving {found} to the restore folder"),
+                "Then the row is read again.".to_string(),
             ),
-            (How::Delete, _) => (
-                format!("Remove {name}"),
-                format!("Deleting {}", plan.item.paths.found),
-                "muster then reads the row again.".to_string(),
-            ),
+            (How::Delete, _) => {
+                (format!("Remove {name}"), format!("Deleting {found}"), "Then the row is read again.".to_string())
+            }
             (How::Adopt, _) => {
-                let manager = AdopterKind::of(&plan.action).map_or("The manager", AdopterKind::name);
+                let then = if plan.path_setup.is_some() { ", adds the shims to PATH" } else { "" };
                 (
                     format!("Adopt {name}"),
                     plan.action.short_command().unwrap_or_default(),
-                    format!(
-                        "{manager} prints nothing until it ends. A download can take a few minutes. muster then \
-                         starts {manager}'s copy to check it, and only then moves the hand copy aside."
-                    ),
+                    format!("Installs, checks the new copy{then}, then moves the hand copy."),
                 )
             }
             (_, verb) => (
@@ -768,6 +780,11 @@ impl Session {
     }
 }
 
+/// Why a plan cannot run, for a notice: its reason alone, or the hint.
+fn blocked_text(plan: &Plan) -> String {
+    plan.blocked.clone().or_else(|| plan.action.text.clone()).unwrap_or_else(|| actions::describe(plan))
+}
+
 /// The verb as the title of a panel.
 fn verb_title(verb: Verb) -> &'static str {
     match verb {
@@ -777,19 +794,18 @@ fn verb_title(verb: Verb) -> &'static str {
     }
 }
 
-/// What to expect while a command runs inside the screen.
+/// What to expect while a command runs inside the screen, in a few words.
 fn running_note(plan: &Plan) -> String {
     if plan.is_own() {
-        return "muster checks the new file before it replaces the old one.".to_string();
+        return "The new file is checked before it replaces the old one.".to_string();
     }
-    let manager = plan.item.install.kind.manager().unwrap_or("The command");
     let slow = match plan.item.install.kind {
-        InstallKind::Cargo if plan.verb == Verb::Update => "Building a crate can take a few minutes.",
+        InstallKind::Cargo if plan.verb == Verb::Update => "A build can take a few minutes.",
         InstallKind::Mise | InstallKind::UvTool => "A download can take a few minutes.",
         _ => "A large package can take a few minutes.",
     };
-    let then = plan.follow_up().map(|command| format!(" Then muster runs `mise {}`.", command[1..].join(" ")));
-    format!("{manager} prints nothing until it ends. {slow}{}", then.unwrap_or_default())
+    let then = plan.follow_up().map(|command| format!(" Then `mise {}`.", command[1..].join(" ")));
+    format!("{slow}{}", then.unwrap_or_default())
 }
 
 /// A length of time in words: "8 s", "1 min 12 s".
