@@ -139,11 +139,6 @@ pub fn check_latest(sys: &dyn System, program: &str, id: &str) -> (Latest, Vec<E
     (latest, evidence)
 }
 
-/// `winget upgrade --id <id> --exact`, as the user types it.
-pub fn upgrade_typed(id: &str) -> String {
-    format!("winget upgrade --id {id} --exact")
-}
-
 /// `winget uninstall --id <id> --exact`, as the user types it.
 pub fn uninstall_typed(id: &str) -> String {
     format!("winget uninstall --id {id} --exact")

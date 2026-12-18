@@ -125,12 +125,6 @@ impl InstallSpec {
     pub fn applies_to(&self, kind: SystemKind) -> bool {
         self.system.is_none_or(|system| system == kind)
     }
-
-    /// The pattern for reading a version from the program's output.
-    pub fn version_regex(&self) -> Option<Regex> {
-        let pattern = self.version_pattern.as_deref().unwrap_or(DEFAULT_VERSION_PATTERN);
-        Regex::new(&format!("(?m){pattern}")).ok()
-    }
 }
 
 /// The longest time an entry may give a program to print its version.

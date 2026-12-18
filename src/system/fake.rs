@@ -306,11 +306,6 @@ impl FakeSystem {
         self
     }
 
-    pub fn set_now(&mut self, now: i64) -> &mut Self {
-        self.now = now;
-        self
-    }
-
     pub fn add_file(&mut self, path: &str, content: &str) -> &mut Self {
         self.add_file_with(path, content, content.len() as u64, true)
     }

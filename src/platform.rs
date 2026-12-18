@@ -380,17 +380,6 @@ impl Dirs {
         self.home.as_ref().is_some_and(|home| self.kind.is_under(path, home))
     }
 
-    /// The path with the home folder written as `~`, for display.
-    pub fn shorten(&self, path: &str) -> String {
-        match &self.home {
-            Some(home) if self.kind.is_under(path, home) => match path.get(home.len()..) {
-                Some(rest) => format!("~{rest}"),
-                None => path.to_string(),
-            },
-            _ => path.to_string(),
-        }
-    }
-
     /// Where the user's own catalog files go.
     pub fn user_catalog(&self) -> Option<String> {
         self.settings.as_ref().map(|base| self.kind.join(base, "catalog"))
