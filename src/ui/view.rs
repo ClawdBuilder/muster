@@ -2,7 +2,7 @@
 //! the status bar and the confirmation.
 //!
 //! The look follows the Jig workbench (`docs/design-reference.md`). Normal
-//! states are quiet and only what needs the user is coloured. The lime tab
+//! states are quiet and only what needs the user is coloured. The mint tab
 //! marks the open row. A solid edge means present and a dashed one means
 //! waiting. Nothing has a shadow: depth is a line or a step in tone.
 
@@ -23,7 +23,7 @@ use super::{Line, MANAGED, Overlay, Screen, needs_attention};
 use crate::actions::Plan;
 use crate::holds;
 use crate::managers::AdopterKind;
-use crate::model::{Action, Evidence, How, InstallKind, InstalledState, Item, Kind, LatestState, StatusWord, Verb};
+use crate::model::{Action, How, InstallKind, InstalledState, Item, Kind, LatestState, StatusWord, Verb};
 use crate::output::table;
 
 /// The smallest window the screen is drawn in.
@@ -154,11 +154,12 @@ pub fn tilde(text: &str, home: Option<&str>) -> String {
 /// Draws everything.
 pub fn draw(frame: &mut Frame, screen: &mut Screen, theme: &Theme) {
     let area = frame.area();
+    screen.too_small = area.width < MIN_WIDTH || area.height < MIN_HEIGHT;
     if area.width == 0 || area.height == 0 {
         return;
     }
     frame.buffer_mut().set_style(area, theme.base());
-    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+    if screen.too_small {
         let text = format!(
             "muster needs a window of at least {MIN_WIDTH} by {MIN_HEIGHT}. This one is {} by {}.",
             area.width, area.height
@@ -213,7 +214,7 @@ pub fn draw(frame: &mut Frame, screen: &mut Screen, theme: &Theme) {
                 put(frame.buffer_mut(), beside.x, beside.y + 1, 1, "┼", theme.panel().patch(theme.line_strong()));
             }
         } else {
-            let pane = if main.height >= 16 { (main.height * 2 / 5).clamp(8, 14) } else { 0 };
+            let pane = if main.height >= 16 { 5 } else { 0 };
             let [rows, below] = Layout::vertical([Constraint::Min(1), Constraint::Length(pane)]).areas(main);
             let listed = list(frame.buffer_mut(), rows, screen, theme);
             (ruled, place) = (listed.ruled, listed.place);
@@ -430,7 +431,7 @@ fn columns(screen: &Screen, rows: &[usize], width: u16) -> Columns {
         _ => 16,
     };
     let mut columns = Columns {
-        name: widest(&|item| item.name.clone(), 12, most),
+        name: widest(&display_name, 12, most),
         // One system: it is named in the header and needs no column.
         system: if systems.len() > 1 { widest(&|item| item.system.label(), 6, 18) } else { 0 },
         installed: widest(&table::installed_cell, 9, 14),
@@ -438,43 +439,51 @@ fn columns(screen: &Screen, rows: &[usize], width: u16) -> Columns {
         // The longest word the screen gives a status: "not checked".
         status: 11,
     };
-    // In a narrow window the names give way, so that the status stays in sight.
-    let others: u16 = [columns.system, columns.installed, columns.latest, columns.status]
-        .iter()
-        .filter(|wide| **wide > 0)
-        .map(|wide| wide + 2)
-        .sum();
-    columns.name = columns.name.min(width.saturating_sub(others + 4).max(12));
+    // Reserve the marker, scrollbar and status before spending space on
+    // the distro name or long versions. Keep the system distinguishable.
+    let required = |c: &Columns| {
+        4 + [c.name, c.system, c.installed, c.latest, c.status]
+            .into_iter()
+            .filter(|width| *width != 0)
+            .map(|width| width + 2)
+            .sum::<u16>()
+            - 2
+    };
+    if required(&columns) > width {
+        columns.system = columns.system.min(6);
+        columns.latest = columns.latest.min(9);
+        columns.installed = columns.installed.min(9);
+    }
+    if required(&columns) > width {
+        columns.name = columns.name.saturating_sub(required(&columns) - width).max(12);
+    }
+    if required(&columns) > width {
+        columns.latest = 0;
+    }
     columns
 }
 
-/// What an unknown file says when nothing more is known of it.
-const NOT_KNOWN: &str = "muster does not know this program and has not run it";
-/// What one's own script says. The heading of its group says it already.
-const OWN_SCRIPT: &str = "your own script";
+fn display_name(item: &Item) -> String {
+    match (&item.kind, &item.owner) {
+        (Kind::Leftover, crate::model::Owner::Manager { name, .. }) => format!("{name} (old copy)"),
+        _ => item.name.clone(),
+    }
+}
 
-/// What the last column says: who manages the row, or what the row is. What
-/// a heading or every other row of the group says already is left out.
+/// Details, including paths and the reasons for failed checks, are in
+/// the full record. Keep the manager column about ownership.
 fn about(item: &Item) -> String {
-    if let Some(more) = table::detail_line(item) {
-        return more;
+    if item.paths.shadowed_by.is_some() {
+        return "Another copy comes first".into();
     }
-    if item.status.word != StatusWord::NoVersion {
-        return item.owner.label();
-    }
-    let size = table::human_size(item.file.size);
     match item.kind {
-        Kind::Script if item.status.reason == OWN_SCRIPT => String::new(),
-        Kind::Unknown => {
-            let module = item.evidence.iter().find(|fact| fact.fact == "go module").map(|fact| fact.value.as_str());
-            match module {
-                Some(module) => format!("{size}, Go ({module})"),
-                None if item.status.reason == NOT_KNOWN => size,
-                None => format!("{size}, {}", item.status.reason),
-            }
-        }
-        Kind::Leftover => format!("{size}, {}", item.status.reason),
-        _ => item.status.reason.clone(),
+        Kind::Unknown | Kind::Leftover => table::human_size(item.file.size),
+        Kind::Script => String::new(),
+        _ => match &item.owner {
+            crate::model::Owner::Manager { id, .. } if id == "system" => "System".into(),
+            crate::model::Owner::Nobody => "Manual".into(),
+            _ => item.owner.label(),
+        },
     }
 }
 
@@ -681,12 +690,27 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
                     buf,
                     here,
                     &[
-                        cell(item.name.clone(), widths.name, base),
-                        cell(item.system.label(), widths.system, base.patch(quiet)),
+                        cell(display_name(item), widths.name, base),
+                        cell(
+                            if widths.system == 6 {
+                                if item.system.wsl.is_some() {
+                                    "WSL"
+                                } else if item.system.kind == crate::platform::SystemKind::Windows {
+                                    "Win"
+                                } else {
+                                    "Linux"
+                                }
+                                .to_string()
+                            } else {
+                                item.system.label()
+                            },
+                            widths.system,
+                            base.patch(quiet),
+                        ),
                         cell(installed, widths.installed, installed_style),
                         cell(latest, widths.latest, latest_style),
                         Cell { text: tui_status(item).to_string(), width: widths.status, style: status_style, chip },
-                        cell(tilde(&about(item), screen.home.as_deref()), 1, base.patch(quiet)),
+                        cell(about(item), u16::from(about_fits), base.patch(quiet)),
                     ],
                 );
             }
@@ -819,11 +843,6 @@ fn flow(pieces: &[(String, Style)], width: usize) -> Vec<Vec<Span<'static>>> {
 /// longest name. The commands under `ACTIONS` start at the same column.
 const LABEL: usize = 12;
 
-/// Whether a fact comes from the Go build information of an unknown file.
-fn go_fact(fact: &str) -> bool {
-    fact.starts_with("go ") || matches!(fact, "embedded version" | "adopt hint")
-}
-
 /// A label that names a group, with a quiet rule after it to the right edge.
 fn heading(name: &str, theme: &Theme, width: usize) -> TextLine<'static> {
     let wide = UnicodeWidthStr::width(name);
@@ -834,22 +853,72 @@ fn heading(name: &str, theme: &Theme, width: usize) -> TextLine<'static> {
     TextLine::from(spans)
 }
 
-/// The record of one row: what muster knows of it, then what it offers.
-///
-/// Opened in full, the record ends with its evidence, drawn as a line with a
-/// node for each fact, in the order the facts were learned: a filled node for
-/// the two versions, which are what a row is read for, and an open one for
-/// what led to them. A reading that stopped is a bar across the line, and one
-/// that has not arrived is a dashed stub. Beside or under the list most facts
-/// would repeat the fields above them, so only the Go build information of an
-/// unknown file, the stub and the bars are drawn there.
-fn record_lines(
-    item: &Item,
-    theme: &Theme,
-    width: usize,
-    expanded: bool,
-    home: Option<&str>,
-) -> Vec<TextLine<'static>> {
+/// A short preview tells the user what to do next. Technical details
+/// and the sources for each reading are available with Enter.
+fn preview(item: &Item, theme: &Theme, width: usize, screen: &Screen) -> Vec<TextLine<'static>> {
+    let (installed, latest) = (table::installed_cell(item), table::latest_cell(item));
+    let word = item.status.word;
+    let (summary, style) = if let Some(hold) = &item.held {
+        (holds::describe(hold), theme.second())
+    } else if item.paths.shadowed_by.is_some() {
+        ("Another copy runs first".to_string(), theme.ask())
+    } else if item.installed.state == InstalledState::Pending || item.latest.state == LatestState::Pending {
+        ("Checking versions…".into(), theme.muted())
+    } else {
+        let summary = match word {
+            StatusWord::UpdateAvailable => format!("{installed} → {latest}"),
+            StatusWord::Current => format!("{installed} is current"),
+            StatusWord::Broken => "Cannot start this program".into(),
+            StatusWord::NotChecked => "Update check unfinished".into(),
+            StatusWord::CannotTell => "Version unknown".into(),
+            StatusWord::NoVersion => match item.kind {
+                Kind::Leftover => format!("Old copy · {}", table::human_size(item.file.size)),
+                Kind::Script => "Your script".into(),
+                Kind::Unknown => "Unidentified · never run".into(),
+                _ => "Version unavailable".into(),
+            },
+        };
+        (summary, theme.status(word))
+    };
+    let owner = match item.owner {
+        crate::model::Owner::Nobody => "Manual install".to_string(),
+        crate::model::Owner::Itself => "Self-managed".to_string(),
+        crate::model::Owner::Unknown => String::new(),
+        _ => format!("Managed by {}", item.owner.label()),
+    };
+    let mut line = vec![Span::styled(summary, style)];
+    if !owner.is_empty() {
+        line.push(Span::styled(format!("   {owner}"), theme.second()));
+    }
+    let mut result = vec![TextLine::from(line)];
+    let hint = if screen.system.as_ref().is_some_and(|system| system.kind != item.system.kind) {
+        "Read-only here · open muster in WSL to make changes"
+    } else if item.is_held() {
+        "Press h to release this hold"
+    } else if item.kind == Kind::Leftover && item.action(Verb::Remove).is_some() {
+        "Permanent deletion requires confirmation"
+    } else if screen.offline {
+        ""
+    } else if item.action(Verb::Adopt).is_some_and(|action| action.how == How::Adopt) {
+        if item.actions.iter().filter(|action| action.how == How::Adopt).count() > 1 {
+            "Press a to choose a manager"
+        } else {
+            "Press a to review adoption"
+        }
+    } else if item.action(Verb::Update).is_some_and(|action| action.how == How::Run)
+        && word == StatusWord::UpdateAvailable
+    {
+        "Press u to review the update"
+    } else {
+        ""
+    };
+    if !hint.is_empty() {
+        result.push(TextLine::from(Span::styled(fit(hint, width), theme.muted())));
+    }
+    result
+}
+
+fn record_lines(item: &Item, theme: &Theme, width: usize, home: Option<&str>) -> Vec<TextLine<'static>> {
     let mut lines: Vec<TextLine<'static>> = Vec::new();
     // A name, then its value. The value's later lines stay under its first.
     let mut field = |name: &str, pieces: &[(String, Style)]| {
@@ -1001,13 +1070,7 @@ fn record_lines(
         }
     }
 
-    let facts: Vec<&Evidence> = if expanded {
-        item.evidence.iter().collect()
-    } else if item.kind == Kind::Unknown {
-        item.evidence.iter().filter(|fact| go_fact(&fact.fact)).collect()
-    } else {
-        Vec::new()
-    };
+    let facts = &item.evidence;
     let pending = item.installed.state == InstalledState::Pending || item.latest.state == LatestState::Pending;
     let stopped = stops(item);
     if facts.is_empty() && !pending && stopped.is_empty() {
@@ -1071,7 +1134,7 @@ fn is_heading(line: &TextLine<'_>) -> bool {
     line.spans.first().is_some_and(|span| matches!(span.content.as_ref(), "ACTIONS" | "EVIDENCE"))
 }
 
-/// The record of the selected row: its tab on a lime rule, then its facts.
+/// The record of the selected row: its tab on a mint rule, then its facts.
 /// Beside the list it is a panel with an edge. Under the list it is not.
 fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Screen, theme: &Theme, beside: bool) {
     if area.width < 8 || area.height == 0 {
@@ -1086,7 +1149,7 @@ fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Scree
             put(buf, area.x, y, 1, "│", ground.patch(theme.line_strong()));
         }
         inner = Rect { x: area.x + 1, width: area.width - 1, ..area };
-    } else if !screen.expanded && area.height >= 8 {
+    } else if !screen.expanded && area.height >= 5 {
         // Under the list: a blank line keeps the tab off the last row.
         inner = Rect { y: area.y + 1, height: area.height - 1, ..area };
     }
@@ -1104,8 +1167,10 @@ fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Scree
     let shown = usize::from(text.height);
     let lines = if text.width == 0 || shown == 0 {
         Vec::new()
+    } else if screen.expanded {
+        record_lines(item, theme, usize::from(text.width), screen.home.as_deref())
     } else {
-        record_lines(item, theme, usize::from(text.width), screen.expanded, screen.home.as_deref())
+        preview(item, theme, usize::from(text.width), screen)
     };
     // The last line of the record can be brought up to the last line of the window, and no further.
     screen.detail_top = screen.detail_top.min(lines.len().saturating_sub(shown));
@@ -1139,14 +1204,14 @@ fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Scree
             cues.push(format!("{start}-{end} of {all} · enter"));
             cues.push(format!("{start}-{end} of {all}"));
         }
-    } else if shown > 0 && !screen.expanded && !item.evidence.is_empty() {
+    } else if shown > 0 && !screen.expanded {
         // The record fits, and its evidence is in the full record.
-        cues.push("enter for evidence".to_string());
-        cues.push("enter · evidence".to_string());
+        cues.push("enter for details".to_string());
     }
 
     // The tab is square: a terminal's fonts draw a slanted edge at half height.
-    let x = inner.x + put(buf, inner.x, inner.y, inner.width, &format!(" {} ", item.name), theme.tab());
+    let name = if screen.expanded { item.name.clone() } else { display_name(item) };
+    let x = inner.x + put(buf, inner.x, inner.y, inner.width, &format!(" {name} "), theme.tab());
     let kind = format!("{} on {}", item.kind.as_str(), item.system.label());
     let mut room = inner.right().saturating_sub(x + 3);
     let kind_wide = UnicodeWidthStr::width(kind.as_str()) as u16;
@@ -1180,70 +1245,44 @@ fn status_bar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme) {
         (None, true) => (theme.ask(), "Offline"),
         (None, false) => (theme.accent_line(), "Ready"),
     };
-    let notes = match screen.notes.len() {
-        0 => String::new(),
-        1 => "1 note  ".to_string(),
-        count => format!("{count} notes  "),
-    };
-    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
-    let text = match &loading {
-        Some(what) => format!("{} rows so far, {what}...", screen.items.len()),
-        None => screen.summary().line(),
-    };
-    // The counts come before the notes and the version: in a narrow window
-    // the right side gives way first.
-    let needed = 4 + word.len() + 2 + UnicodeWidthStr::width(text.as_str());
-    let right = [format!("{notes}{version}"), version, String::new()]
-        .into_iter()
-        .find(|right| right.is_empty() || needed + right.len() + 3 <= usize::from(area.width))
-        .unwrap_or_default();
-    let right_wide = right.len() as u16;
-    // The text on the left stops before the text on the right.
-    let end = area.right().saturating_sub(if right.is_empty() { 1 } else { right_wide + 3 });
-    let room = |x: u16| end.saturating_sub(x);
     let mut x = area.x + 1;
-    x += put(buf, x, area.y, room(x), "■", dot) + 1;
-    x += put(buf, x, area.y, room(x), word, theme.strong()) + 2;
-    match loading {
-        // While readings are still to come the counts would be claims, so
-        // the line says what is being read.
-        Some(_) => {
-            put(buf, x, area.y, room(x), &text, theme.muted());
-        }
-        None => {
-            match text.strip_suffix('.').and_then(|line| line.split_once(": ")) {
-                Some((rows, counts)) => {
-                    x += put(buf, x, area.y, room(x), &format!("{rows}: "), theme.second());
-                    let mut whole = true;
-                    for (index, part) in counts.split(", ").enumerate() {
-                        let lead = if index > 0 { ", " } else { "" };
-                        // A count is shown whole or not at all.
-                        if usize::from(room(x)) < lead.len() + part.len() + 1 {
-                            put(buf, x, area.y, room(x), "…", theme.muted());
-                            whole = false;
-                            break;
-                        }
-                        x += put(buf, x, area.y, room(x), lead, theme.muted());
-                        let (number, rest) = part.split_once(' ').unwrap_or((part, ""));
-                        let style = StatusWord::ALL
-                            .iter()
-                            .find(|word| word.as_str() == rest && NEEDS_YOU.contains(word))
-                            .map(|word| theme.status(*word));
-                        x += put(buf, x, area.y, room(x), number, style.unwrap_or(theme.strong()));
-                        x += put(buf, x, area.y, room(x), &format!(" {rest}"), style.unwrap_or(theme.muted()));
-                    }
-                    if whole {
-                        put(buf, x, area.y, room(x), ".", theme.muted());
-                    }
-                }
-                None => {
-                    put(buf, x, area.y, room(x), &text, theme.second());
-                }
-            }
-        }
+    let right = area.right().saturating_sub(1);
+    x += put(buf, x, area.y, right.saturating_sub(x), "■", dot) + 1;
+    x += put(buf, x, area.y, right.saturating_sub(x), word, theme.strong()) + 2;
+    if let Some(what) = loading {
+        let text = format!("{} rows so far, {what}...", screen.items.len());
+        put(buf, x, area.y, right.saturating_sub(x), &text, theme.muted());
+        return;
     }
-    if !right.is_empty() {
-        put(buf, area.right().saturating_sub(right_wide + 1), area.y, right_wide, &right, theme.muted());
+    let summary = screen.summary();
+    let mut count = |value: usize, label: &str, style: Style| {
+        let text = format!("{value} {label}");
+        if text.len() <= usize::from(right.saturating_sub(x)) {
+            x += put(buf, x, area.y, right - x, &text, style) + 3;
+        }
+    };
+    count(summary.items, if summary.items == 1 { "item" } else { "items" }, theme.second());
+    let active = |word| screen.items.iter().filter(|item| !item.is_held() && item.status.word == word).count();
+    let updates = active(StatusWord::UpdateAvailable);
+    if updates > 0 {
+        count(updates, if updates == 1 { "update" } else { "updates" }, theme.ask());
+    }
+    let broken = active(StatusWord::Broken);
+    if broken > 0 {
+        count(broken, "broken", theme.deny());
+    }
+    let unknown = active(StatusWord::NotChecked) + active(StatusWord::CannotTell);
+    if unknown > 0 {
+        count(unknown, "unchecked", theme.muted());
+    }
+    if summary.held > 0 {
+        count(summary.held, "held", theme.muted());
+    }
+    if !screen.notes.is_empty() {
+        let notes = format!("{} {}", screen.notes.len(), if screen.notes.len() == 1 { "note" } else { "notes" });
+        if notes.len() <= usize::from(right.saturating_sub(x)) {
+            put(buf, right - notes.len() as u16, area.y, notes.len() as u16, &notes, theme.muted());
+        }
     }
 }
 
@@ -1272,16 +1311,18 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
         put(buf, area.x + 1, area.y, area.width.saturating_sub(2), message, theme.strong());
         return;
     }
-    // What the selected row allows. A key it does not allow stays in its
-    // place, dimmed, so that no key moves when the selection does.
+    // Show only keys that make sense for the selected row.
     let item = screen.selected();
     let local = item.is_some_and(|item| screen.system.as_ref().is_some_and(|system| system.kind == item.system.kind));
     let held = item.is_some_and(Item::is_held);
     let usable =
         |verb: Verb| local && item.and_then(|item| item.action(verb)).is_some_and(|action| action.how != How::Hint);
-    let can_update = !held && usable(Verb::Update);
+    let can_update = !screen.offline
+        && !held
+        && usable(Verb::Update)
+        && item.is_some_and(|item| item.status.word != StatusWord::Current);
     let can_remove = usable(Verb::Remove);
-    let can_adopt = !held && usable(Verb::Adopt);
+    let can_adopt = !screen.offline && !held && usable(Verb::Adopt);
     let can_hold = local && item.is_some_and(|item| item.is_held() || item.installed.version.is_some());
     let hold = if held { "unhold" } else { "hold" };
     // Each key, how early it leaves a narrow window (the highest first), and
@@ -1314,6 +1355,7 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
             ("q", "quit", 0, Look::On),
         ]
     };
+    let keys: Vec<_> = keys.into_iter().filter(|entry| !matches!(entry.3, Look::Off)).collect();
     let wide = |entry: &(&str, &str, u8, Look)| UnicodeWidthStr::width(entry.0) + entry.1.len() + 3;
     let mut rank = 7;
     // The last key needs no gap after it.
@@ -1356,7 +1398,7 @@ impl Look {
 
 /// The keys in the help, and what each does.
 const HELP_KEYS: [(&str, &str); 16] = [
-    ("↑ ↓  j k", "move; pgup pgdn g G further"),
+    ("↑ ↓  j k", "move, pgup pgdn g G go further"),
     ("tab  shift+tab", "next or previous group"),
     ("1–6", "jump to a group"),
     ("]  [", "next or previous attention row"),
@@ -1519,6 +1561,11 @@ pub fn confirm_lines(plan: &Plan, home: Option<&str>, inside: usize, theme: &The
                     second,
                 );
             }
+            for change in &plan.changes {
+                if !change.starts_with("Settings are left in place: ") && plan.action.text.as_ref() != Some(change) {
+                    field("Change", muted, tilde(change, home), second);
+                }
+            }
             if let Some(next) = plan.follow_up() {
                 let then = Action { verb: Verb::Remove, how: How::Run, command: next, text: None, display: None };
                 field("Then", muted, then.short_command().unwrap_or_default(), second);
@@ -1526,10 +1573,20 @@ pub fn confirm_lines(plan: &Plan, home: Option<&str>, inside: usize, theme: &The
         }
         How::Adopt => {
             field("Command", muted, command, theme.strong());
+            if AdopterKind::of(&plan.action) == Some(AdopterKind::Mise)
+                && let Some(install) = plan.changes.first()
+            {
+                field("Change", muted, tilde(install, home), second);
+            }
             if let Some(target) = &plan.path_setup {
                 field("PATH", muted, format!("Adds mise shims to {target}"), second);
             }
             field("Moves", muted, format!("{} → restore folder (after verify)", short(&item.paths.found)), second);
+            for change in &plan.changes {
+                if change.contains("will stop working") || change.contains("is a link to") {
+                    field("Change", muted, tilde(change, home), second);
+                }
+            }
             let kind = AdopterKind::of(&plan.action);
             if kind == Some(AdopterKind::Winget) {
                 field("Note", muted, "Windows may prompt for admin (UAC).".to_string(), second);
@@ -1704,13 +1761,14 @@ fn panel_inside(area: Rect) -> usize {
 /// answer: amber, with a dashed edge.
 fn panel(
     frame: &mut Frame,
-    area: Rect,
+    scroll: &mut super::PanelScroll,
     title: &str,
     lines: Vec<TextLine<'static>>,
     foot: Option<TextLine<'static>>,
     gate: bool,
     theme: &Theme,
 ) {
+    let area = frame.area();
     let most = panel_most(area);
     if most < 12 || area.height < 5 {
         return;
@@ -1746,10 +1804,25 @@ fn panel(
             .style(theme.panel())
     };
     block = block.padding(padding);
-    if let Some(foot) = foot {
+    let page = usize::from(block.inner(rect).height);
+    scroll.page = page.saturating_sub(1).max(1);
+    scroll.last = lines.len().saturating_sub(page);
+    scroll.top = scroll.top.min(scroll.last);
+    if scroll.last > 0 {
+        let progress = format!(" ↑↓ scroll {}/{} ", scroll.top + page, lines.len());
+        let mut footer = vec![Span::styled(progress, theme.second())];
+        if gate {
+            let hint = if scroll.top < scroll.last { " more below · esc cancel " } else { " y yes  n no " };
+            footer.push(Span::styled(hint, theme.strong()));
+        } else if let Some(foot) = foot {
+            footer.extend(foot.spans);
+        }
+        block = block.title_bottom(TextLine::from(footer));
+    } else if let Some(foot) = foot {
         block = block.title_bottom(foot);
     }
-    frame.render_widget(Paragraph::new(lines).block(block), rect);
+    let visible: Vec<_> = lines.into_iter().skip(scroll.top).take(page).collect();
+    frame.render_widget(Paragraph::new(visible).block(block), rect);
 }
 
 /// A track with a lit run that moves from side to side: something is going
@@ -1778,9 +1851,21 @@ fn clock(elapsed: Duration) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn overlay(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
+fn overlay(frame: &mut Frame, area: Rect, screen: &mut Screen, theme: &Theme) {
     match &screen.overlay {
-        Overlay::None => {}
+        Overlay::None => screen.panel = super::PanelScroll::default(),
+        Overlay::Checking { title } => {
+            let foot = TextLine::from(" esc cancel  q quit ");
+            panel(
+                frame,
+                &mut screen.panel,
+                title,
+                vec![TextLine::from("Checking installation…")],
+                Some(foot),
+                false,
+                theme,
+            );
+        }
         Overlay::Confirm(plan) => {
             // The question starts one column in from the corner.
             let foot = TextLine::from(vec![
@@ -1792,18 +1877,26 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
                 Span::styled(" no ", theme.muted()),
             ]);
             let lines = confirm_lines(plan, screen.home.as_deref(), panel_inside(area), theme);
-            panel(frame, area, &confirm_title(plan), lines, Some(foot), true, theme);
+            panel(frame, &mut screen.panel, &confirm_title(plan), lines, Some(foot), true, theme);
         }
         Overlay::Choose { title, choices } => {
             let foot = TextLine::from(Span::styled(
                 format!(" Press 1–{} to choose, esc to cancel. ", choices.len()),
                 theme.muted(),
             ));
-            panel(frame, area, title, choice_lines(choices, panel_inside(area), theme), Some(foot), false, theme);
+            panel(
+                frame,
+                &mut screen.panel,
+                title,
+                choice_lines(choices, panel_inside(area), theme),
+                Some(foot),
+                false,
+                theme,
+            );
         }
         Overlay::Notice { title, text } => {
             let foot = TextLine::from(Span::styled(" Press any key. ", theme.muted()));
-            panel(frame, area, title, text_lines(text, panel_inside(area)), Some(foot), false, theme);
+            panel(frame, &mut screen.panel, title, text_lines(text, panel_inside(area)), Some(foot), false, theme);
         }
         Overlay::Running { title, what, note, elapsed } => {
             let inside = panel_inside(area);
@@ -1819,11 +1912,11 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
             ];
             lines.extend(flow(&pieces, inside).into_iter().map(TextLine::from));
             let foot = TextLine::from(Span::styled(" Wait for it to end. ", theme.muted()));
-            panel(frame, area, title, lines, Some(foot), false, theme);
+            panel(frame, &mut screen.panel, title, lines, Some(foot), false, theme);
         }
         Overlay::Help => {
             let foot = TextLine::from(Span::styled(" Press any key. ", theme.muted()));
-            panel(frame, area, "Help", help_lines(panel_inside(area), theme), Some(foot), false, theme);
+            panel(frame, &mut screen.panel, "Help", help_lines(panel_inside(area), theme), Some(foot), false, theme);
         }
     }
 }

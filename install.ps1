@@ -158,11 +158,10 @@
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $dir = (Resolve-Path -LiteralPath $dir).ProviderPath
         $target = Join-Path $dir 'muster.exe'
-        $old = "$target.old"
+        $old = "$target.old." + [Guid]::NewGuid().ToString('N')
         $had = Test-Path -LiteralPath $target
         try {
             # Windows lets a running program be renamed but not overwritten.
-            if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force }
             if ($had) { Move-Item -LiteralPath $target -Destination $old }
             Move-Item -LiteralPath $new -Destination $target
         } catch {
@@ -171,7 +170,7 @@
             }
             throw "Could not put muster at $target. Close any running muster and run this again. ($_)"
         }
-        Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+        if ($had) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }

@@ -78,6 +78,7 @@ pub struct ProcessInfo {
 
 pub trait System: Send + Sync {
     fn kind(&self) -> SystemKind;
+    fn current_exe(&self) -> io::Result<String>;
     fn env(&self, name: &str) -> Option<String>;
 
     /// The names in a folder.
@@ -88,10 +89,26 @@ pub trait System: Send + Sync {
     fn read(&self, path: &str, limit: usize) -> io::Result<Vec<u8>>;
     /// Part of a file. Shorter than `len` at the end of the file.
     fn read_range(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>>;
+    /// Fingerprint the entire file without holding a large executable in memory.
+    fn fingerprint(&self, path: &str) -> io::Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        let mut offset = 0;
+        loop {
+            let block = self.read_range(path, offset, 1024 * 1024)?;
+            if block.is_empty() {
+                return Ok(digest.finalize().into());
+            }
+            offset += block.len() as u64;
+            digest.update(block);
+        }
+    }
 
     /// Runs a program and keeps its output. The program gets no input and is
     /// stopped at the time limit.
     fn run(&self, request: &RunRequest) -> io::Result<RunOutput>;
+    /// For actions keep the last bytes of each stream, where failures are reported.
+    fn run_tail(&self, request: &RunRequest) -> io::Result<RunOutput>;
     /// Runs a program attached to the terminal, so the user sees its output
     /// and can answer its questions. Returns its exit code.
     fn run_attached(&self, program: &str, args: &[String]) -> io::Result<Option<i32>>;
@@ -107,6 +124,8 @@ pub trait System: Send + Sync {
     fn create_folder(&self, path: &str) -> io::Result<()>;
     fn move_file(&self, from: &str, to: &str) -> io::Result<()>;
     fn write(&self, path: &str, content: &[u8]) -> io::Result<()>;
+    /// Exclusively creates a new file. Even a dangling link counts as existing.
+    fn write_new(&self, path: &str, content: &[u8]) -> io::Result<()>;
     fn append(&self, path: &str, content: &[u8]) -> io::Result<()>;
     fn remove_file(&self, path: &str) -> io::Result<()>;
     fn remove_empty_folder(&self, path: &str) -> io::Result<()>;
@@ -148,26 +167,44 @@ pub struct BrokenLink {
 /// and details.
 pub fn resolve(sys: &dyn System, path: &str) -> Result<(String, FileInfo), BrokenLink> {
     let kind = sys.kind();
-    let mut current = kind.clean(path);
-    for _ in 0..16 {
+    let (mut parent, parts) = kind.components(path);
+    let mut pending: Vec<_> = parts.rev().map(str::to_owned).collect();
+    let mut followed = 0;
+    loop {
+        // Resolve the parent before appending the next component. In
+        // particular, link/.. is the parent of the target, not of the link.
+        let current = match pending.pop() {
+            Some(part) if parent.is_empty() => part,
+            Some(part) => kind.join(&parent, &part),
+            None => parent.clone(),
+        };
         let info = sys.info(&current).map_err(|error| BrokenLink {
-            at: current.clone(),
+            at: pending.iter().rev().fold(current.clone(), |path, part| kind.join(&path, part)),
             reason: if error.kind() == io::ErrorKind::NotFound {
                 "the link's target is missing".to_string()
             } else {
                 format!("could not be read: {error}")
             },
         })?;
-        if info.kind != FileKind::Link {
+        if info.kind == FileKind::Link {
+            followed += 1;
+            if followed > 16 {
+                return Err(BrokenLink { at: current, reason: "the links form a loop".to_string() });
+            }
+            let Some(target) = &info.link_target else {
+                return Err(BrokenLink { at: current, reason: "the link could not be read".to_string() });
+            };
+            let (root, components) = kind.components(target);
+            if !root.is_empty() {
+                parent = root;
+            }
+            pending.extend(components.rev().map(str::to_owned));
+        } else if pending.is_empty() {
             return Ok((current, info));
+        } else {
+            parent = current;
         }
-        let Some(target) = &info.link_target else {
-            return Err(BrokenLink { at: current, reason: "the link could not be read".to_string() });
-        };
-        let folder = kind.parent(&current).unwrap_or_else(|| current.clone());
-        current = kind.join(&folder, target);
     }
-    Err(BrokenLink { at: current, reason: "the links form a loop".to_string() })
 }
 
 /// True when something exists at `path`.

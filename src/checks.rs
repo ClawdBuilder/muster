@@ -97,11 +97,12 @@ fn check_latest(sys: &dyn System, catalog: &Catalog, job: &LatestJobKind) -> (La
             Some(entry) => latest::check(sys, &Dirs::read(sys), &entry.latest),
             None => (Latest::cannot_tell("its catalog entry is gone"), Vec::new()),
         },
-        LatestJobKind::Npm { package, registry } => {
+        LatestJobKind::Npm { package, registry, tag } => {
             let spec = LatestSpec {
                 source: Source::Npm,
                 package: Some(package.clone()),
                 registry: registry.clone(),
+                tag: tag.clone(),
                 ..LatestSpec::default()
             };
             latest::check(sys, &Dirs::read(sys), &spec)

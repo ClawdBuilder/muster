@@ -11,8 +11,8 @@ use sha2::{Digest, Sha256};
 
 use crate::latest;
 use crate::model::tidy_version;
-use crate::platform::SystemKind;
-use crate::system::{RunRequest, System, WebError, exists};
+use crate::platform::{Dirs, SystemKind};
+use crate::system::{FileKind, RunRequest, System, WebError};
 
 /// muster's id in the catalog.
 pub const ID: &str = "muster";
@@ -66,7 +66,11 @@ pub fn asset(kind: SystemKind) -> &'static str {
 
 /// The SHA-256 of some bytes, as SHA256SUMS writes it.
 pub fn sha256_hex(content: &[u8]) -> String {
-    Sha256::digest(content).iter().map(|byte| format!("{byte:02x}")).collect()
+    hex(&Sha256::digest(content))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// One line that shows how far a download is: a bar, the percentage and the
@@ -121,22 +125,43 @@ fn why(error: &WebError) -> String {
     }
 }
 
-/// Removes what earlier updates left beside the file on Windows:
-/// `muster.exe.old` and the like. One that a running muster still uses stays.
-fn clear_old(sys: &dyn System, kind: SystemKind, exe: &str) {
-    let Some(folder) = kind.parent(exe) else { return };
-    let prefix = format!("{}.old", kind.file_name(exe)).to_lowercase();
-    for name in sys.list(&folder).unwrap_or_default() {
-        if name.to_lowercase().starts_with(&prefix) {
-            let _ = sys.remove_file(&kind.join(&folder, &name));
-        }
+/// A receipt in muster's data folder points to a single, content-addressed
+/// backup. Never enumerate the install directory looking for files to delete.
+fn receipt(sys: &dyn System, exe: &str) -> Option<(String, String)> {
+    let data = Dirs::read(sys).data?;
+    let key = sha256_hex(sys.kind().key(exe).as_bytes());
+    let file = sys.kind().join(&data, &format!("replacement-{key}"));
+    Some((data, file))
+}
+
+pub fn clear_replaced(sys: &dyn System, exe: &str) {
+    if sys.kind() != SystemKind::Windows {
+        return;
     }
+    let Some((_, file)) = receipt(sys, exe) else { return };
+    if !super::is_plain_file(sys, &file) {
+        return;
+    }
+    let Ok(bytes) = sys.read(&file, 33) else { return };
+    let Ok(expected) = <[u8; 32]>::try_from(bytes) else { return };
+    let aside = backup_path(exe, &expected);
+    if sys.info(&aside).is_ok_and(|meta| meta.kind == FileKind::File)
+        && sys.fingerprint(&aside).is_ok_and(|actual| actual == expected)
+        && sys.remove_file(&aside).is_ok()
+    {
+        let _ = sys.remove_file(&file);
+    }
+}
+
+fn backup_path(exe: &str, hash: &[u8; 32]) -> String {
+    format!("{exe}.old.{}", hex(hash))
 }
 
 /// Replaces the muster at `exe`, which reports the version `current`, with
 /// the newest release. An error says what went wrong and whether anything
 /// was changed.
 pub fn update(sys: &dyn System, exe: &str, current: &str, watcher: &mut dyn Watcher) -> Result<Done, String> {
+    check_hold(sys, exe)?;
     let kind = sys.kind();
     let name = asset(kind);
 
@@ -191,6 +216,7 @@ pub fn update(sys: &dyn System, exe: &str, current: &str, watcher: &mut dyn Watc
         Some(version) => format!("Downloading muster {version} from {url}"),
         None => format!("Downloading {url}"),
     });
+    sys.write_new(&new, &[]).map_err(|error| format!("{new} could not be created: {error}. {NOTHING}"))?;
     let fetched = sys.download(&url, &new, DOWNLOAD_LIMIT, &mut |done, total| watcher.fetched(done, total));
 
     // From here to the swap, a failure removes the fetched file.
@@ -243,10 +269,15 @@ pub fn update(sys: &dyn System, exe: &str, current: &str, watcher: &mut dyn Watc
             // A running program cannot be replaced on Windows, but it can be
             // renamed. The old file is moved aside and the new one takes its
             // name.
-            clear_old(sys, kind, exe);
-            let mut aside = format!("{exe}.old");
-            if exists(sys, &aside) {
-                aside = format!("{aside}.{}", sys.now());
+            clear_replaced(sys, exe);
+            let hash = match sys.fingerprint(exe) {
+                Ok(hash) => hash,
+                Err(error) => return fail(format!("{exe} could not be read: {error}.")),
+            };
+            let aside = backup_path(exe, &hash);
+            // Reserve the destination before rename (which can overwrite).
+            if let Err(error) = sys.write_new(&aside, &[]) {
+                return fail(format!("{aside} could not be created: {error}."));
             }
             if let Err(error) = sys.move_file(exe, &aside) {
                 let _ = sys.remove_file(&aside);
@@ -263,8 +294,60 @@ pub fn update(sys: &dyn System, exe: &str, current: &str, watcher: &mut dyn Watc
             }
             // Gone at once when no muster runs from it. Otherwise it goes the
             // next time muster starts.
-            let _ = sys.remove_file(&aside);
+            if sys.remove_file(&aside).is_err()
+                && let Some((data, file)) = receipt(sys, exe)
+                && sys.create_folder(&data).is_ok()
+            {
+                let _ = sys.write_new(&file, &hash);
+            }
         }
     }
     Ok(Done::Updated { from: current.to_string(), to })
+}
+
+/// The public command can be called by absolute path or through a symlink.
+/// Check the held installation even when it is no longer on PATH.
+pub fn check_hold(sys: &dyn System, exe: &str) -> Result<(), String> {
+    for entry in crate::holds::read(sys, &Dirs::read(sys))? {
+        if let Some(path) = entry.path()
+            && (sys.kind().same(path, exe)
+                || crate::system::resolve(sys, path).is_ok_and(|(real, _)| sys.kind().same(&real, exe)))
+        {
+            return Err(format!("muster is held. Run `muster unhold {}` before updating.", entry.key()));
+        }
+    }
+    Ok(())
+}
+
+pub(super) struct Quiet;
+impl Watcher for Quiet {
+    fn say(&mut self, _: &str) {}
+    fn fetched(&mut self, _: u64, _: Option<u64>) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::fake::FakeSystem;
+
+    #[test]
+    fn cleanup_needs_both_a_receipt_and_the_original_contents() {
+        let exe = r"C:\bin\muster.exe";
+        let mut sys = FakeSystem::new(SystemKind::Windows);
+        sys.set_env("LOCALAPPDATA", r"C:\Users\sam\AppData\Local");
+        let (folder, file) = receipt(&sys, exe).unwrap();
+        sys.add_folder(&folder);
+        let hash: [u8; 32] = Sha256::digest(b"old").into();
+        let backup = backup_path(exe, &hash);
+        sys.add_file(&backup, "old");
+        clear_replaced(&sys, exe);
+        assert!(sys.info(&backup).is_ok());
+        sys.write_new(&file, &hash).unwrap();
+        sys.write(&backup, b"personal").unwrap();
+        clear_replaced(&sys, exe);
+        assert_eq!(sys.text_of(&backup).as_deref(), Some("personal"));
+        sys.write(&backup, b"old").unwrap();
+        clear_replaced(&sys, exe);
+        assert!(sys.info(&backup).is_err() && sys.info(&file).is_err());
+    }
 }

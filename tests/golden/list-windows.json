@@ -1230,7 +1230,7 @@
       "id": "windows:program:winget:C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe",
       "kind": "program",
       "name": "winget",
-      "catalog": null,
+      "catalog": "winget",
       "likely": [],
       "system": {
         "kind": "windows",
@@ -1247,7 +1247,7 @@
         "modified": "2026-09-21T14:13:20Z"
       },
       "install": {
-        "kind": "unknown",
+        "kind": "file",
         "package": null,
         "prefix": null
       },
@@ -1262,7 +1262,7 @@
         "reason": null
       },
       "latest": {
-        "state": "none",
+        "state": "no_source",
         "version": null,
         "channel": null,
         "source": null,
@@ -1277,6 +1277,16 @@
           "fact": "found",
           "value": "C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe",
           "source": "a folder on PATH"
+        },
+        {
+          "fact": "identified",
+          "value": "it sits where its installer puts it",
+          "source": "C:\\Users\\sam\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe"
+        },
+        {
+          "fact": "owner",
+          "value": "Windows app aliases",
+          "source": "inside a folder that Windows app aliases keeps"
         }
       ],
       "actions": []

@@ -309,6 +309,7 @@ pub fn plan_with(
         warnings: Vec::new(),
         blocked: None,
         path_setup: None,
+        fingerprint: None,
     };
     let name = &item.name;
 
@@ -491,6 +492,7 @@ pub fn carry_out(
     options: Options,
     output: Output,
 ) -> Result<Outcome, String> {
+    super::check_offline(options, Verb::Adopt)?;
     if let Some(blocked) = &plan.blocked {
         return Err(blocked.clone());
     }
@@ -619,6 +621,17 @@ pub fn carry_out(
         }
     }
 
+    // Check again after running the replacement. A launcher that now
+    // points back to the hand copy would break as soon as we moved it.
+    if chosen == AdopterKind::Winget
+        && !matches!(
+            crate::system::resolve(sys.as_ref(), &new_copy),
+            Ok((real, _)) if !kind.same(&real, &before.paths.real)
+        )
+    {
+        return fail(format!("Could not verify a separate winget installation. {untouched}"));
+    }
+
     // 4. The hand copy goes to the restore folder.
     let moved = match restore::move_aside(sys.as_ref(), &dirs, &before) {
         Ok(moved) => moved,
@@ -676,7 +689,7 @@ pub fn carry_out(
     if kind == SystemKind::Linux {
         lines.push("If your current shell still remembers the old path, run: hash -r".to_string());
     }
-    Ok(Outcome { exit: Some(0), before, after, message: lines.join("\n") })
+    Ok(Outcome { inventory: report, exit: Some(0), before, after, message: lines.join("\n") })
 }
 
 /// The whole of `muster adopt` through the first manager the row offers.
@@ -704,6 +717,7 @@ pub fn act_to(
     options: Options,
     prompter: &mut dyn Prompter,
 ) -> Result<(), String> {
+    super::check_offline(options, Verb::Adopt)?;
     act_with(sys, catalog, wanted, options, prompter, &|sys, catalog, dirs, item| {
         plan_with(sys, catalog, dirs, item, version, manager)
     })

@@ -8,7 +8,7 @@
 //!
 //! Two rules of that design decide where colour goes. Normal states are
 //! quiet: a row that is current is plain text, and only a row that needs the
-//! user (amber) or fails (coral) is coloured. The lime accent marks the open
+//! user (amber) or fails (coral) is coloured. The mint accent marks the open
 //! row and its line, and is never the colour of a state or of a key.
 
 use ratatui::style::{Color, Modifier, Style};
@@ -72,45 +72,45 @@ struct Palette {
 
 /// The dark theme of the Jig workbench.
 const DARK: Palette = Palette {
-    background: tone(0x131311, None),
-    surface: tone(0x161614, None),
-    raised: tone(0x1b1b18, None),
-    selected: tone(0x23241b, None),
-    line: tone(0x2c2d28, Some(Color::DarkGray)),
-    line_strong: tone(0x4a4a43, Some(Color::DarkGray)),
-    text: tone(0xf0efe9, None),
-    second: tone(0xd9d8d0, None),
-    muted: tone(0x9e9d95, Some(Color::DarkGray)),
-    accent_fill: tone(0xe6f438, Some(Color::LightGreen)),
-    on_accent: tone(0x131311, Some(Color::Black)),
-    accent_line: tone(0xe6f438, Some(Color::LightGreen)),
-    ask: tone(0xf2dc6d, Some(Color::Yellow)),
-    ask_bg: tone(0x322c14, None),
-    ask_line: tone(0x6b5e26, Some(Color::Yellow)),
-    deny: tone(0xf49c92, Some(Color::LightRed)),
-    deny_bg: tone(0x351c19, None),
+    background: tone(0x10171c, None),
+    surface: tone(0x152027, None),
+    raised: tone(0x1d2c34, None),
+    selected: tone(0x193c3e, None),
+    line: tone(0x293841, Some(Color::DarkGray)),
+    line_strong: tone(0x51656e, Some(Color::DarkGray)),
+    text: tone(0xeef5f6, None),
+    second: tone(0xcfdee2, None),
+    muted: tone(0xa0b4bd, Some(Color::DarkGray)),
+    accent_fill: tone(0x79dfca, Some(Color::LightCyan)),
+    on_accent: tone(0x10171c, Some(Color::Black)),
+    accent_line: tone(0x79dfca, Some(Color::LightCyan)),
+    ask: tone(0xffcf81, Some(Color::Yellow)),
+    ask_bg: tone(0x382c1c, None),
+    ask_line: tone(0x856032, Some(Color::Yellow)),
+    deny: tone(0xff9f99, Some(Color::LightRed)),
+    deny_bg: tone(0x41252b, None),
 };
 
-/// Its light theme. Lime on paper cannot be read, so there it is a fill only
-/// and its lines are olive.
+/// Its light theme. Mint on paper cannot be read, so there it is a fill only
+/// and its lines are teal.
 const LIGHT: Palette = Palette {
-    background: tone(0xefefe9, None),
-    surface: tone(0xe8e8e1, None),
-    raised: tone(0xf7f7f2, None),
-    selected: tone(0xe3e7c2, None),
-    line: tone(0xd3d2c8, Some(Color::Gray)),
-    line_strong: tone(0xa3a297, Some(Color::DarkGray)),
-    text: tone(0x131311, None),
-    second: tone(0x2a2a26, None),
-    muted: tone(0x56554f, Some(Color::DarkGray)),
-    accent_fill: tone(0xe6f438, Some(Color::LightGreen)),
-    on_accent: tone(0x131311, Some(Color::Black)),
-    accent_line: tone(0x6b7300, Some(Color::Green)),
-    ask: tone(0x6b5500, Some(Color::Magenta)),
-    ask_bg: tone(0xf6edbf, None),
-    ask_line: tone(0xc9b048, Some(Color::Magenta)),
-    deny: tone(0x9a2a1f, Some(Color::Red)),
-    deny_bg: tone(0xf8dcd6, None),
+    background: tone(0xf4f8f8, None),
+    surface: tone(0xeaf1f2, None),
+    raised: tone(0xffffff, None),
+    selected: tone(0xccebe5, None),
+    line: tone(0xcfdddf, Some(Color::Gray)),
+    line_strong: tone(0x9fb2b7, Some(Color::DarkGray)),
+    text: tone(0x10171c, None),
+    second: tone(0x263c43, None),
+    muted: tone(0x486069, Some(Color::DarkGray)),
+    accent_fill: tone(0x79dfca, Some(Color::LightCyan)),
+    on_accent: tone(0x10171c, Some(Color::Black)),
+    accent_line: tone(0x116c60, Some(Color::Cyan)),
+    ask: tone(0x804b08, Some(Color::Magenta)),
+    ask_bg: tone(0xfff2d8, None),
+    ask_line: tone(0xba8944, Some(Color::Magenta)),
+    deny: tone(0x982e37, Some(Color::Red)),
+    deny_bg: tone(0xffe4e6, None),
 };
 
 /// The nearest of the 256 terminal colours: the 6 by 6 by 6 cube or the
@@ -348,8 +348,8 @@ mod tests {
         assert_eq!(nearest_256((255, 255, 255)), 231);
         assert_eq!(nearest_256((255, 0, 0)), 196);
         // The near-black background is closer to the grey ramp than to the cube.
-        assert_eq!(nearest_256((0x13, 0x13, 0x11)), 233);
-        // The accent is a yellow-green of the cube.
-        assert_eq!(nearest_256((0xe6, 0xf4, 0x38)), 16 + 36 * 4 + 6 * 5 + 1);
+        assert_eq!(nearest_256((0x10, 0x17, 0x1c)), 233);
+        // The accent is a mint of the cube.
+        assert_eq!(nearest_256((0x79, 0xdf, 0xca)), 16 + 36 * 2 + 6 * 4 + 4);
     }
 }

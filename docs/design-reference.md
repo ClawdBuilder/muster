@@ -9,22 +9,25 @@ activity screens were read before muster's screen was reworked on 2026-12-05.
 | Rule of the workbench | In muster |
 | --- | --- |
 | **Normal states are quiet.** What is allowed, done or current is plain text. Only what asks for a decision or was refused has colour. | "current" is plain, and a row with no version shows no status word in the list ("no version" stays in the counts and CLI output). "update" (for "update available"), "not checked" and "cannot tell" are amber. "broken" is coral. No status is green. |
-| **Lime has a budget.** It marks the open item, its tab and line, and the live dot. It is never the colour of a button, a heading or a decision. | Lime is the mark of the selected row, the tab and rule of its record, the nodes of its evidence and the "Ready" square. Keys and the program's name are plain. |
-| **On a light background lime is a fill only.** Lines and text that would be lime are olive. | The tab keeps its lime fill under dark text. The mark, the rule and the nodes are olive. |
+| **Mint has a budget.** It marks the open item, its tab and line, and the live dot. It is never the colour of a button, a heading or a decision. | Mint is the mark of the selected row, the tab and rule of its record, the nodes of its evidence and the "Ready" square. Keys and the program's name are plain. |
+| **On a light background mint is a fill only.** Lines and text that would be mint are teal. | The tab keeps its mint fill under dark text. The mark, the rule and the nodes are teal. |
 | **A label names a group.** Small capitals in the muted colour, with a count. | `AGENTS  6`, `PROGRAMS  3`, `ACTIONS`, `EVIDENCE`, the column names, `GROUPS` in the sidebar. `ACTIONS` and `EVIDENCE` end in a quiet rule. |
 | **A rule, not a shadow.** Depth is a one-pixel line or a step in tone. Corners are square. | Single-line rules. The sidebar, the record beside the list and a notice are one tone above the background. |
 | **A solid edge means present. A dashed edge means waiting.** | The confirmation, an empty list and a reading still to come are dashed. A notice and the panel of a running action are solid. The chooser of a manager for an adoption is solid too: it is a choice, and the confirmation after it is the gate. The run that moves along that panel's track is amber, like the "Reading" square. |
-| **No filled main button.** The action is set apart by weight. | In the confirmation the keys `y` and `n` are bold. Nothing is filled with lime. |
+| **No filled main button.** The action is set apart by weight. | In the confirmation the keys `y` and `n` are bold. Nothing is filled with mint. |
 
 The workbench draws a ticket as a line of stages with a node for each, and a hold as a bar across that
 line. muster draws a row's evidence the same way: an open node for each fact that led to the versions, a
 filled node for the installed and the latest version, and a bar where a reading stopped.
 
-The whole evidence is in the record opened with `enter`. A fact that fits is one line, and where it was
-read from follows it in brackets. A fact that does not fit has where it was read from on lines of its own
-under it. Beside or under the list most facts would repeat the fields above them, so there the record
-shows only the bars, the stub of a reading still to come, and the Go build information of an unknown
-file. When the record fits, its tab says `enter for evidence`.
+The selection preview shows the version or problem, who manages the program and a relevant next action.
+Paths, commands and evidence belong in the full record, opened with `enter`. Each fact has its source
+in brackets or on the next line. Even at 60 columns, the list keeps the status and, for a combined
+inventory, the system. The manager column gives way first.
+
+Confirmations show the changes and warnings from the plan. Long panels show the scroll position.
+The user can scroll with the arrow keys, Page Up and Page Down, or jump to either end with Home and End.
+Confirmation becomes available when the last line is visible. Below 60 × 12 only quit is available.
 
 The record's fields share one column, with at least two spaces after the longest name. Under `ACTIONS`
 each action starts with its key and its verb, and its command starts in the same column as the values
@@ -42,16 +45,16 @@ only the labels in the list.
 
 | Role | Dark | Light |
 | --- | --- | --- |
-| Background | `#131311` | `#efefe9` |
-| Surface (sidebar, panels) | `#161614` | `#e8e8e1` |
-| Raised (count boxes) | `#1b1b18` | `#f7f7f2` |
-| Selected row | `#23241b` | `#e3e7c2` |
-| Line / strong line | `#2c2d28` / `#4a4a43` | `#d3d2c8` / `#a3a297` |
-| Text / second text / muted | `#f0efe9` / `#d9d8d0` / `#9e9d95` | `#131311` / `#2a2a26` / `#56554f` |
-| Accent fill (text on it) | `#e6f438` (`#131311`) | `#e6f438` (`#131311`) |
-| Accent line and mark | `#e6f438` | `#6b7300` |
-| Ask: text / fill / edge | `#f2dc6d` / `#322c14` / `#6b5e26` | `#6b5500` / `#f6edbf` / `#c9b048` |
-| Deny: text / fill | `#f49c92` / `#351c19` | `#9a2a1f` / `#f8dcd6` |
+| Background | `#10171c` | `#f4f8f8` |
+| Surface (sidebar, panels) | `#152027` | `#eaf1f2` |
+| Raised (count boxes) | `#1d2c34` | `#ffffff` |
+| Selected row | `#193c3e` | `#ccebe5` |
+| Line / strong line | `#293841` / `#51656e` | `#cfdddf` / `#9fb2b7` |
+| Text / second text / muted | `#eef5f6` / `#cfdee2` / `#a0b4bd` | `#10171c` / `#263c43` / `#486069` |
+| Accent fill (text on it) | `#79dfca` (`#10171c`) | `#79dfca` (`#10171c`) |
+| Accent line and mark | `#79dfca` | `#116c60` |
+| Ask: text / fill / edge | `#ffcf81` / `#382c1c` / `#856032` | `#804b08` / `#fff2d8` / `#ba8944` |
+| Deny: text / fill | `#ff9f99` / `#41252b` | `#982e37` / `#ffe4e6` |
 
 The workbench also has an "allow" green (`#8fe3a8` on `#1b2f21`). muster does not use it, because the
 workbench itself keeps allowed states plain.

@@ -39,6 +39,7 @@ pub struct Offer<'a> {
     pub real_in_home: bool,
     /// The npm that PATH leads to.
     pub npm: Option<&'a str>,
+    pub npm_policy: Option<&'a npm::RegistryPolicy>,
     /// The mise that PATH leads to, when the catalog identified it. A program
     /// copied by hand can be handed to it.
     pub mise: Option<&'a str>,
@@ -56,9 +57,9 @@ pub struct Offer<'a> {
 /// The actions muster offers for an identified item, each with its exact
 /// command. Nothing is checked or run here.
 pub fn offered(offer: &Offer) -> Vec<Action> {
-    if let (SpecKind::Npm, Some(package)) = (offer.spec.kind, &offer.spec.package) {
-        // An npm package gets npm's own commands and nothing else.
-        return npm::actions(offer.npm, package, offer.entry.latest.npm_tag(), true);
+    if offer.spec.kind == SpecKind::Npm {
+        let (Some(package), Some(policy)) = (&offer.spec.package, offer.npm_policy) else { return Vec::new() };
+        return npm::actions(offer.npm, package, offer.entry.latest.npm_tag(), policy);
     }
 
     if let Some(manager) = offer.managed_by {
@@ -190,6 +191,8 @@ pub struct Plan {
     /// Where an adoption by mise puts mise's shims folder on PATH, when it is
     /// not there yet: `~/.bashrc`, or "your Windows user PATH".
     pub path_setup: Option<String>,
+    /// Content shown for permanent deletion, checked again after confirmation.
+    pub fingerprint: Option<[u8; 32]>,
 }
 
 impl Plan {
@@ -299,7 +302,7 @@ fn run_command(
         Output::Terminal => sys.run_attached(program, args).map(|code| (code, false, Vec::new())),
         Output::Kept => {
             let request = RunRequest { program, args, time_limit: KEPT_RUN_LIMIT, output_cap: 64 * 1024 };
-            sys.run(&request).map(|ran| (ran.code, ran.timed_out, last_lines(&ran)))
+            sys.run_tail(&request).map(|ran| (ran.code, ran.timed_out, last_lines(&ran)))
         }
     }
 }
@@ -456,6 +459,7 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
         warnings: Vec::new(),
         blocked: None,
         path_setup: None,
+        fingerprint: None,
     };
     let name = &item.name;
 
@@ -540,6 +544,7 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
             kind.parent(&item.paths.found).unwrap_or_default()
         }
         (_, _, How::Delete) => {
+            plan.fingerprint = Some(leftover_snapshot(sys, dirs, item)?);
             plan.changes.push(format!(
                 "muster deletes this file ({}). It is not moved to the restore folder, so it cannot be put back.",
                 human_size(item.file.size)
@@ -781,9 +786,34 @@ fn capitalised(word: &str) -> String {
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
+fn leftover_snapshot(sys: &dyn System, dirs: &Dirs, item: &Item) -> Result<[u8; 32], String> {
+    let path = &item.paths.found;
+    let changed = || format!("{path} changed or cannot be verified. Nothing was deleted. Refresh and try again.");
+    let (real, info) = crate::system::resolve(sys, path).map_err(|_| changed())?;
+    if !is_plain_file(sys, path)
+        || !dirs.in_home(path)
+        || !dirs.in_home(&real)
+        || !sys.kind().same(&real, &item.paths.real)
+        || info.size != item.file.size
+        || info.modified.map(crate::platform::rfc3339) != item.file.modified
+    {
+        return Err(changed());
+    }
+    sys.fingerprint(path).map_err(|_| changed())
+}
+
+pub(crate) fn check_offline(options: Options, verb: Verb) -> Result<(), String> {
+    if options.offline && matches!(verb, Verb::Update | Verb::Adopt) {
+        return Err(format!("Cannot {} in offline mode. Run without --offline.", verb.as_str()));
+    }
+    Ok(())
+}
+
 /// What an action did, read back from the machine.
 #[derive(Clone, Debug)]
 pub struct Outcome {
+    /// A manager action can change many rows, including companion commands.
+    pub inventory: crate::model::Report,
     /// The command's exit code. None for a move, or when it ended without one.
     pub exit: Option<i32>,
     pub before: Item,
@@ -803,6 +833,7 @@ pub fn carry_out(
     options: Options,
     output: Output,
 ) -> Result<Outcome, String> {
+    check_offline(options, plan.verb)?;
     if let Some(blocked) = &plan.blocked {
         return Err(blocked.clone());
     }
@@ -814,6 +845,13 @@ pub fn carry_out(
     let mut lines = Vec::new();
     let command = plan.action.command.clone();
     match plan.action.how {
+        // The plan has already been confirmed. Calling the public CLI here
+        // would prompt twice and fail in the TUI's detached worker.
+        How::Run if plan.is_own() => {
+            let current = before.installed.version.as_deref().ok_or("Cannot verify the installed muster version.")?;
+            own::update(sys.as_ref(), &before.paths.real, current, &mut own::Quiet)?;
+            exit = Some(0);
+        }
         How::Run => {
             let (program, args) = command.split_first().ok_or("The action has no command.")?;
             match run_command(sys.as_ref(), program, args, output) {
@@ -862,6 +900,9 @@ pub fn carry_out(
                 Some(format!("{path} is not a leftover of an update, so muster does not delete it."))
             } else if !is_plain_file(sys.as_ref(), path) {
                 Some(format!("{path} is not a plain file, so muster does not delete it."))
+            } else if !matches!(leftover_snapshot(sys.as_ref(), &dirs, &before), Ok(hash) if Some(hash) == plan.fingerprint)
+            {
+                Some(format!("{path} changed or cannot be verified. Nothing was deleted. Refresh and try again."))
             } else {
                 sys.remove_file(path).err().map(|error| {
                     let in_use = sys.kind() == SystemKind::Windows && error.kind() == io::ErrorKind::PermissionDenied;
@@ -941,7 +982,7 @@ pub fn carry_out(
     if moved.is_some() {
         lines.push(format!("Shells that are open still use {was}: open a new terminal, or run `nvm use` in them."));
     }
-    Ok(Outcome { exit, before, after, message: lines.join("\n") })
+    Ok(Outcome { inventory: report, exit, before, after, message: lines.join("\n") })
 }
 
 /// The whole of `muster update` or `muster remove` for one row: find it,
@@ -954,6 +995,7 @@ pub fn act(
     options: Options,
     prompter: &mut dyn Prompter,
 ) -> Result<(), String> {
+    check_offline(options, verb)?;
     act_with(sys, catalog, wanted, options, prompter, &|sys, catalog, dirs, item| plan(sys, catalog, dirs, item, verb))
 }
 

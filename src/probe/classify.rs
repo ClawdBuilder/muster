@@ -22,13 +22,13 @@ use super::version::{RUN_LIMIT, VersionJob};
 use super::{LatestJob, LatestJobKind, Probe};
 use crate::actions::{Offer, offered, offered_for_leftover};
 use crate::catalog::{Catalog, DEFAULT_VERSION_PATTERN, Entry, EntryKind, InstallSpec, Source, SpecKind};
-use crate::managers::{LatestSource, ManagerClaim, ManagerInventory, mise, winget};
+use crate::managers::{LatestSource, ManagerClaim, ManagerInventory, mise, npm, winget};
 use crate::model::{
     Evidence, FileFacts, Install, InstallKind, Installed, InstalledState, Item, Kind, Latest, LatestState, Owner,
     Paths, Status, StatusWord, SystemRef,
 };
 use crate::platform::{Dirs, SystemKind, rfc3339};
-use crate::system::{FileKind, System};
+use crate::system::{FileKind, System, resolve};
 
 /// Where a file went before its row is made.
 enum Sorted<'a> {
@@ -108,7 +108,7 @@ fn is_script(sys: &dyn System, found: &Found) -> bool {
     }
 }
 
-fn manager_of(catalog: &Catalog, dirs: &Dirs, found: &Found) -> Option<Owner> {
+fn manager_of(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, found: &Found) -> Option<Owner> {
     let kind = dirs.kind;
     let matches = |patterns: &[String], path: &str| {
         patterns
@@ -116,11 +116,24 @@ fn manager_of(catalog: &Catalog, dirs: &Dirs, found: &Found) -> Option<Owner> {
             .filter_map(|pattern| dirs.expand(pattern))
             .any(|pattern| kind.match_path(&pattern, path).is_some())
     };
+    let mut folders = vec![found.folder.clone()];
+    if let Ok(real) = &found.real
+        && let Some(parent) = kind.parent(real)
+        && !folders.iter().any(|folder| kind.same(folder, &parent))
+    {
+        folders.push(parent);
+    }
+    if found.is_link
+        && let Ok((real, _)) = resolve(sys, &found.folder)
+        && !folders.iter().any(|folder| kind.same(folder, &real))
+    {
+        folders.push(real);
+    }
     catalog
         .managers
         .iter()
         .find(|manager| {
-            matches(manager.folders.of(kind), &found.folder)
+            folders.iter().any(|folder| matches(manager.folders.of(kind), folder))
                 || (found.is_link && found.real.as_ref().is_ok_and(|real| matches(manager.link_into.of(kind), real)))
         })
         .map(|manager| Owner::Manager { id: manager.id.clone(), name: manager.name.clone() })
@@ -132,19 +145,29 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
         kind,
         wsl: if kind == SystemKind::Linux { sys.env("WSL_DISTRO_NAME").filter(|name| !name.is_empty()) } else { None },
     };
-    // mise is run only when the catalog identifies its file. That file is
-    // identified here once, and its identity kept for its own row.
-    let mut early: Option<(usize, Identity)> = None;
-    let mise_program = mise::find_program(sys, scan).filter(|(index, path)| match index {
-        Some(index) => {
-            let identity = identify(sys, catalog, dirs, &scan.found[*index]);
-            let confirmed = matches!(&identity, Identity::Identified(identified) if identified.entry.id == mise::ID);
-            early = Some((*index, identity));
-            confirmed
-        }
-        None => catalog.entry(mise::ID).is_some_and(|entry| confirms(sys, dirs, entry, path)),
-    });
-    let managers = ManagerInventory::load(sys, dirs, scan, mise_program.map(|(_, path)| path));
+    // Both managers can run automatically during inventory. Verify the
+    // first PATH match once, retaining its identity for the row.
+    let mut early: Vec<(usize, Identity)> = Vec::new();
+    let mut verified = |id: &str, candidate: Option<(Option<usize>, String)>| {
+        let (index, path) = candidate?;
+        let confirmed = match index {
+            Some(index) => {
+                let identity = identify(sys, catalog, dirs, &scan.found[index]);
+                let confirmed = matches!(&identity, Identity::Identified(identified) if identified.entry.id == id);
+                early.push((index, identity));
+                confirmed
+            }
+            None => catalog.entry(id).is_some_and(|entry| confirms(sys, dirs, entry, &path)),
+        };
+        confirmed.then_some(path)
+    };
+    let managers = ManagerInventory::load(
+        sys,
+        dirs,
+        scan,
+        verified(mise::ID, mise::find_program(sys, scan)),
+        verified(winget::ID, winget::find_program(sys, scan)),
+    );
 
     let mut sorted: Vec<Sorted> = Vec::with_capacity(scan.found.len());
     for (index, found) in scan.found.iter().enumerate() {
@@ -152,17 +175,32 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
             sorted.push(Sorted::Claimed(Box::new(claim)));
             continue;
         }
-        let identity = match early.take_if(|(at, _)| *at == index) {
-            Some((_, identity)) => identity,
+        let identity = match early.iter().position(|(at, _)| *at == index) {
+            Some(position) => early.remove(position).1,
             None => identify(sys, catalog, dirs, found),
         };
-        let claim = match identity {
-            Identity::Identified(_) => None,
-            _ => managers.claim(sys, found),
+        let claim = match &identity {
+            // npm's catalog path already resolved the package through npm's
+            // records and keeps its catalog source (for example a channel).
+            Identity::Identified(identified) if identified.spec.kind == SpecKind::Npm => None,
+            _ => managers.claim(sys, catalog, found),
         };
-        sorted.push(match claim {
-            Some(claim) => Sorted::Claimed(Box::new(claim)),
-            None => Sorted::Identity(identity),
+        sorted.push(match (identity, claim) {
+            (Identity::Identified(identified), Some(mut claim)) => {
+                if claim.entry.is_none() {
+                    let entry = identified.entry;
+                    claim.entry = Some(entry);
+                    claim.evidence.extend(identified.evidence.iter().cloned());
+                    claim.evidence.push(Evidence::new(
+                        "catalog",
+                        entry.name.clone(),
+                        "the catalog entry with this command name",
+                    ));
+                }
+                Sorted::Claimed(Box::new(claim))
+            }
+            (_, Some(claim)) => Sorted::Claimed(Box::new(claim)),
+            (identity, None) => Sorted::Identity(identity),
         });
     }
     let companions: Vec<Companions> = scan
@@ -194,13 +232,16 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
             Sorted::Identity(identity) => identity,
         };
         if let Identity::Identified(identified) = identity {
-            let (item, job) = identified_item(sys, catalog, &system, dirs, found, identified, &managers);
+            let (item, job, npm_job) = identified_item(sys, catalog, &system, dirs, found, identified, &managers);
             if item.latest.state == LatestState::Pending {
                 // A row that winget updates is compared with what winget can
                 // install, not with the publisher's newest release.
-                let kind = match winget::upgrade_target(&item) {
-                    Some((program, id)) => LatestJobKind::Winget { program, id },
-                    None => LatestJobKind::Catalog { entry: identified.entry.id.clone() },
+                let kind = match npm_job {
+                    Some(kind) => kind,
+                    None => match winget::upgrade_target(&item) {
+                        Some((program, id)) => LatestJobKind::Winget { program, id },
+                        None => LatestJobKind::Catalog { entry: identified.entry.id.clone() },
+                    },
                 };
                 latest_jobs.push(LatestJob { id: item.id.clone(), kind });
             }
@@ -259,12 +300,13 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
             if info.kind != FileKind::File {
                 continue;
             }
+            let Ok((real, _)) = crate::system::resolve(sys, &path) else { continue };
             let found = Found {
                 name: name.clone(),
                 path,
                 folder: companion.folder.clone(),
                 also: Vec::new(),
-                real: Ok(kind.join(&companion.folder, &name)),
+                real: Ok(real),
                 info,
                 is_link: false,
                 shadowed_by: None,
@@ -392,7 +434,7 @@ fn identified_item(
     found: &Found,
     identified: &Identified,
     managers: &ManagerInventory,
-) -> (Item, Option<VersionJob>) {
+) -> (Item, Option<VersionJob>, Option<LatestJobKind>) {
     let (entry, spec) = (identified.entry, identified.spec);
     let item_kind = match entry.kind {
         EntryKind::Agent => Kind::Agent,
@@ -402,12 +444,12 @@ fn identified_item(
     item.catalog = Some(entry.id.clone());
     item.evidence.extend(identified.evidence.iter().cloned());
 
-    let in_home = dirs.in_home(&found.path);
+    let in_home = dirs.in_home(&found.path) && found.real.as_ref().is_ok_and(|real| dirs.in_home(real));
     // A single file with no updater of its own, in a folder that a manager
     // of `catalog/managers.toml` keeps (winget's links, scoop's shims), is
     // that manager's, not a hand copy and not a system-wide install.
     let managed =
-        (spec.kind == SpecKind::File && spec.update.is_none()).then(|| manager_of(catalog, dirs, found)).flatten();
+        (spec.kind == SpecKind::File && spec.update.is_none()).then(|| manager_of(sys, catalog, dirs, found)).flatten();
     item.install = Install {
         kind: match spec.kind {
             SpecKind::Npm => InstallKind::Npm,
@@ -460,10 +502,30 @@ fn identified_item(
             Installed::pending()
         }
         (Some(Err(reason)), None) => Installed::cannot_tell(reason.clone()),
+        (None, None) if managed.is_some() && entry.latest.source == Source::None => {
+            item.status = no_version(format!("managed by {}", item.owner.label()));
+            Installed::none()
+        }
         (None, None) => Installed::cannot_tell("the catalog gives no way to read its version"),
     };
-    item.latest = match entry.latest.source {
-        Source::None => Latest::no_source(),
+    let npm_policy = identified.npm_record.as_ref().map(|record| {
+        npm::policy(sys, identified.prefix.as_deref().unwrap_or_default(), record, entry.latest.registry.as_deref())
+    });
+    let mut npm_job = None;
+    item.latest = match (&npm_policy, entry.latest.source) {
+        (Some(npm::RegistryPolicy::Protected(why)), _) => {
+            item.evidence.push(Evidence::new("update check", "skipped", why.clone()));
+            Latest::no_source()
+        }
+        (_, Source::None) => Latest::no_source(),
+        (Some(npm::RegistryPolicy::Custom(registry)), Source::Npm) => {
+            npm_job = Some(LatestJobKind::Npm {
+                package: entry.latest.package.clone().or_else(|| spec.package.clone()).unwrap_or_default(),
+                registry: Some(registry.clone()),
+                tag: entry.latest.tag.clone(),
+            });
+            Latest::pending()
+        }
         _ => Latest::pending(),
     };
     let values = update_values(sys, dirs, spec);
@@ -480,13 +542,14 @@ fn identified_item(
         in_home,
         real_in_home: found.real.as_ref().is_ok_and(|real| dirs.in_home(real)),
         npm: managers.npm(),
+        npm_policy: npm_policy.as_ref(),
         mise: managers.mise_program(),
         winget: managers.winget(),
         managed_by: managed_by.as_deref(),
         values: &values,
     });
     item.refresh_status();
-    (item, job)
+    (item, job, npm_job)
 }
 
 fn leftover_item(system: &SystemRef, dirs: &Dirs, found: &Found, entry: &Entry) -> Item {
@@ -496,7 +559,11 @@ fn leftover_item(system: &SystemRef, dirs: &Dirs, found: &Found, entry: &Entry) 
     item.status = no_version(format!("left behind by an update of {}", entry.name));
     item.evidence.push(Evidence::new("owner", entry.name.clone(), "its name fits a leftover pattern of that item"));
     // Only a plain file in the user's own folders is offered for deletion.
-    if dirs.in_home(&found.path) && !found.is_link && found.info.kind == FileKind::File {
+    if dirs.in_home(&found.path)
+        && dirs.in_home(&item.paths.real)
+        && !found.is_link
+        && found.info.kind == FileKind::File
+    {
         item.actions.push(offered_for_leftover());
     }
     item
@@ -524,7 +591,7 @@ fn other_item(
         Some("it is outside your home folder".to_string())
     } else {
         match &found.real {
-            Ok(real) if found.is_link && !dirs.in_home(real) => Some(format!("it is a link to {real}")),
+            Ok(real) if !dirs.in_home(real) => Some(format!("it is a link to {real}")),
             _ => None,
         }
     };
@@ -534,7 +601,7 @@ fn other_item(
         item = new_item(system, Kind::Program, &found.name, &found.name, found);
         item.owner = Owner::Manager { id: companion.entry.id.clone(), name: companion.entry.name.clone() };
         item.status = no_version(format!("comes with {}", companion.entry.name));
-    } else if let Some(owner) = manager_of(catalog, dirs, found) {
+    } else if let Some(owner) = manager_of(sys, catalog, dirs, found) {
         item = new_item(system, Kind::Program, &found.name, &found.name, found);
         item.status = no_version(format!("managed by {}", owner.label()));
         item.owner = owner;

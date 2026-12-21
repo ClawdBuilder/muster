@@ -118,13 +118,16 @@ fn on_linux_the_checked_file_takes_the_place_of_the_old_one() {
 #[test]
 fn on_windows_the_running_file_is_moved_aside_first() {
     let (mut sys, exe) = machine(SystemKind::Windows);
-    // What earlier updates left.
+    // These filenames alone do not prove that muster created them.
     sys.add_file(&format!("{exe}.old"), "an older muster");
     sys.add_file(&format!("{exe}.old.1796000000"), "an even older muster");
+    sys.add_file(&format!("{exe}.old-backup"), "personal backup");
     let done = own::update(&sys, &exe, "0.1.3", &mut Seen::default()).expect("the update works");
     assert_eq!(done, Done::Updated { from: "0.1.3".to_string(), to: "0.2.0".to_string() });
     assert_eq!(sys.text_of(&exe).as_deref(), Some(NEW_FILE));
-    assert_eq!(sys.list(folder_of(SystemKind::Windows)).expect("the folder"), ["muster.exe"]);
+    assert_eq!(sys.text_of(&format!("{exe}.old")).as_deref(), Some("an older muster"));
+    assert_eq!(sys.text_of(&format!("{exe}.old.1796000000")).as_deref(), Some("an even older muster"));
+    assert_eq!(sys.text_of(&format!("{exe}.old-backup")).as_deref(), Some("personal backup"));
     assert!(sys.fetched().contains(&format!("{RELEASE}/muster-windows-x86_64.exe")));
     sys.assert_clean();
 }

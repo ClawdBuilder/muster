@@ -181,3 +181,13 @@ homepage = "https://www.npmjs.com/package/@deepseek-ai/dsh"
   [agent.latest]
   source = "npm"
   package = "@deepseek-ai/dsh"
+
+# Freehand, installed as a uv tool from its own package or repository.
+[[agent]]
+id = "freehand"
+name = "Freehand"
+commands = ["freehand"]
+uv_tool = "freehand-ai"
+
+  [agent.latest]
+  source = "none"

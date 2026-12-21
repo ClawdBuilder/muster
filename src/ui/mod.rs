@@ -90,6 +90,9 @@ pub struct Group {
 pub enum Overlay {
     #[default]
     None,
+    Checking {
+        title: String,
+    },
     /// The exact command, waiting for yes or no.
     Confirm(Box<Plan>),
     /// More than one manager can take a program copied by hand: one plan for
@@ -129,6 +132,13 @@ pub enum Request {
     Hold,
 }
 
+#[derive(Clone, Debug, Default)]
+struct PanelScroll {
+    top: usize,
+    page: usize,
+    last: usize,
+}
+
 /// Everything the screen shows.
 #[derive(Clone, Debug)]
 pub struct Screen {
@@ -153,6 +163,11 @@ pub struct Screen {
     /// Only the rows that need the user are listed.
     pub attention_only: bool,
     pub overlay: Overlay,
+    panel: PanelScroll,
+    too_small: bool,
+    wsl_notes: Vec<Note>,
+    // Results from a scan that began before an action are now stale.
+    refreshed: bool,
     /// One line for the user, shown until the next key.
     pub message: Option<String>,
     /// The id of the selected row, and its place when that row is gone.
@@ -185,6 +200,10 @@ impl Screen {
             expanded: false,
             attention_only: false,
             overlay: Overlay::None,
+            panel: PanelScroll::default(),
+            too_small: false,
+            wsl_notes: Vec::new(),
+            refreshed: false,
             message: None,
             selected: None,
             fallback: 0,
@@ -396,6 +415,8 @@ impl Screen {
     pub fn absorb(&mut self, msg: Msg) {
         match msg {
             Msg::Scan { system, items, notes, readings, home, .. } => {
+                self.refreshed = false;
+                self.wsl_notes.clear();
                 self.system = Some(system);
                 self.home = home;
                 self.items = items;
@@ -403,6 +424,7 @@ impl Screen {
                 self.readings = readings;
                 self.scanning = false;
             }
+            Msg::Reading(_) | Msg::Closed if self.refreshed => {}
             Msg::Reading(event) => {
                 checks::apply(&mut self.items, event);
                 self.readings = self.readings.saturating_sub(1);
@@ -413,23 +435,9 @@ impl Screen {
             }
             Msg::Wsl(rows) => {
                 self.items.extend(rows.items);
-                self.notes.extend(rows.notes);
+                self.wsl_notes = rows.notes;
+                self.notes.extend(self.wsl_notes.iter().cloned());
                 self.wsl_pending = false;
-            }
-        }
-    }
-
-    /// Puts the row as read after an action in place of the row before it,
-    /// or takes the row out when it is gone.
-    pub fn replace(&mut self, id: &str, after: Option<Item>) {
-        let Some(position) = self.items.iter().position(|item| item.id == id) else { return };
-        match after {
-            Some(item) => {
-                self.selected = Some(item.id.clone());
-                self.items[position] = item;
-            }
-            None => {
-                self.items.remove(position);
             }
         }
     }
@@ -460,8 +468,42 @@ impl Screen {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Some(Request::Quit);
         }
+        if self.too_small {
+            return (key.code == KeyCode::Char('q')).then_some(Request::Quit);
+        }
         self.message = None;
+        if !matches!(self.overlay, Overlay::None) && self.panel.last > 0 {
+            let scroll = &mut self.panel;
+            let next = match key.code {
+                KeyCode::Up | KeyCode::Char('k') => Some(scroll.top.saturating_sub(1)),
+                KeyCode::Down | KeyCode::Char('j') => Some(scroll.top + 1),
+                KeyCode::PageUp => Some(scroll.top.saturating_sub(scroll.page)),
+                KeyCode::PageDown | KeyCode::Char(' ') => Some(scroll.top + scroll.page),
+                KeyCode::Home | KeyCode::Char('g') => Some(0),
+                KeyCode::End | KeyCode::Char('G') => Some(scroll.last),
+                _ => None,
+            };
+            if let Some(top) = next {
+                scroll.top = top.min(scroll.last);
+                return None;
+            }
+            if matches!(self.overlay, Overlay::Confirm(_))
+                && matches!(key.code, KeyCode::Char('y' | 'Y'))
+                && scroll.top < scroll.last
+            {
+                return None;
+            }
+        }
         match std::mem::take(&mut self.overlay) {
+            Overlay::Checking { title } => match key.code {
+                KeyCode::Char('q') => return Some(Request::Quit),
+                KeyCode::Esc => return None,
+                KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k') => {}
+                _ => {
+                    self.overlay = Overlay::Checking { title };
+                    return None;
+                }
+            },
             Overlay::Confirm(plan) => {
                 return match key.code {
                     KeyCode::Char('y' | 'Y') => Some(Request::Run(plan)),
@@ -478,6 +520,7 @@ impl Screen {
             Overlay::Choose { title, mut choices } => {
                 match key.code {
                     KeyCode::Char(digit @ '1'..='9') if usize::from(digit as u8 - b'0') <= choices.len() => {
+                        self.panel = PanelScroll::default();
                         let chosen = choices.swap_remove(usize::from(digit as u8 - b'1'));
                         self.overlay = if chosen.blocked.is_some() {
                             Overlay::Notice { title, text: view::tilde(&blocked_text(&chosen), self.home.as_deref()) }
@@ -496,6 +539,7 @@ impl Screen {
             Overlay::Notice { .. } | Overlay::Help | Overlay::Running { .. } => return None,
             Overlay::None => {}
         }
+        self.panel = PanelScroll::default();
         if self.typing {
             match key.code {
                 KeyCode::Enter => self.typing = false,
@@ -525,7 +569,11 @@ impl Screen {
             KeyCode::PageDown if self.expanded => self.detail_top = self.detail_top.saturating_add(detail_page),
             KeyCode::Home | KeyCode::Char('g') if self.expanded => self.detail_top = 0,
             KeyCode::End | KeyCode::Char('G') if self.expanded => self.detail_top = usize::MAX,
-            // The detail beside or under the list scrolls and the list stays.
+            // The compact preview has no scrolling. Open the full record first.
+            KeyCode::Char('J' | 'K') if !self.expanded && self.selected().is_some() => {
+                self.expanded = true;
+                self.detail_top = 0;
+            }
             KeyCode::Char('J') => self.detail_top = self.detail_top.saturating_add(1),
             KeyCode::Char('K') => self.detail_top = self.detail_top.saturating_sub(1),
             KeyCode::Char('!') => {
@@ -577,6 +625,7 @@ impl Screen {
 }
 
 /// The work behind the keys: loading, planning an action and carrying it out.
+#[derive(Clone)]
 pub struct Session {
     pub sys: Arc<dyn System>,
     pub options: Options,
@@ -638,16 +687,48 @@ impl Session {
     /// with the exact command, or a notice that says why there is nothing to
     /// confirm. Nothing is changed here.
     pub fn open_plan(&self, screen: &mut Screen, verb: Verb) {
-        let Some(item) = screen.selected().cloned() else { return };
+        if let Some(item) = screen.selected() {
+            screen.overlay = self.prepare(item, verb);
+            screen.panel = PanelScroll::default();
+        }
+    }
+
+    /// Only the result channel can open a confirmation. Dropping it on
+    /// cancellation also discards a late result from a slow manager.
+    pub fn begin_plan(&self, screen: &mut Screen, verb: Verb) -> Option<Receiver<Overlay>> {
+        let item = screen.selected()?.clone();
+        let session = self.clone();
+        let (tx, rx) = mpsc::channel();
+        screen.panel = PanelScroll::default();
+        screen.overlay = Overlay::Checking { title: format!("{} {}", verb_title(verb), item.name) };
+        thread::spawn(move || {
+            let _ = tx.send(session.prepare(&item, verb));
+        });
+        Some(rx)
+    }
+
+    fn prepare(&self, item: &Item, verb: Verb) -> Overlay {
         let title = format!("{} {}", verb_title(verb), item.name);
+        if let Err(text) = actions::check_offline(self.options, verb) {
+            return Overlay::Notice { title, text };
+        }
+        if verb == Verb::Adopt
+            && (item.installed.state == model::InstalledState::Pending
+                || item.latest.state == model::LatestState::Pending)
+        {
+            return Overlay::Notice {
+                title,
+                text: "Still checking versions. Try again when the check finishes so you can review compatibility."
+                    .into(),
+            };
+        }
         if item.system.kind != self.sys.kind() {
             let text = format!(
                 "This row is in {}. From here it can only be read. Run muster inside that system to {} it.",
                 item.system.label(),
                 verb.as_str()
             );
-            screen.overlay = Overlay::Notice { title, text };
-            return;
+            return Overlay::Notice { title, text };
         }
         let dirs = Dirs::read(self.sys.as_ref());
         // Two managers or more can take a program copied by hand: the user
@@ -661,16 +742,15 @@ impl Session {
         if verb == Verb::Adopt && adopters.len() >= 2 {
             let plans: Result<Vec<Plan>, String> = adopters
                 .iter()
-                .map(|kind| adopt::plan_with(self.sys.as_ref(), &self.catalog, &dirs, &item, None, Some(kind.name())))
+                .map(|kind| adopt::plan_with(self.sys.as_ref(), &self.catalog, &dirs, item, None, Some(kind.name())))
                 .collect();
-            screen.overlay = match plans {
+            return match plans {
                 Ok(choices) => Overlay::Choose { title, choices },
                 Err(why) => Overlay::Notice { title, text: why },
             };
-            return;
         }
         let home = dirs.home.as_deref();
-        screen.overlay = match actions::plan(self.sys.as_ref(), &self.catalog, &dirs, &item, verb) {
+        match actions::plan(self.sys.as_ref(), &self.catalog, &dirs, item, verb) {
             Err(why) => Overlay::Notice { title, text: view::tilde(&why, home) },
             // Only why it cannot run: the command and its changes would not
             // happen.
@@ -678,7 +758,7 @@ impl Session {
                 Overlay::Notice { title, text: view::tilde(&blocked_text(&plan), home) }
             }
             Ok(plan) => Overlay::Confirm(Box::new(plan)),
-        };
+        }
     }
 
     /// Starts a plan the user said yes to on a thread of its own, and shows
@@ -765,12 +845,22 @@ impl Session {
         }
     }
 
-    /// Puts the row as read after an action into the list. Returns the
-    /// lines for the user.
+    /// Refresh every local row, preserving read-only WSL rows and notes.
     pub fn finish(&self, screen: &mut Screen, result: Result<Outcome, String>) -> String {
         let text = match result {
             Ok(outcome) => {
-                screen.replace(&outcome.before.id, outcome.after);
+                let mut report = outcome.inventory;
+                report.items.extend(screen.items.drain(..).filter(|item| item.system.kind != self.sys.kind()));
+                report.notes.extend(screen.wsl_notes.iter().cloned());
+                screen.items = report.items;
+                screen.notes = report.notes;
+                screen.refreshed = true;
+                screen.readings = 0;
+                screen.selected = outcome.after.map(|item| item.id);
+                screen.detail_top = 0;
+                if screen.selected.is_none() {
+                    screen.expanded = false;
+                }
                 outcome.message
             }
             Err(error) => error,
@@ -844,11 +934,27 @@ fn event_loop(
     let mut stale = true;
     // The action that is running inside the screen: when it started, and
     // where its result arrives.
+    let mut preparation: Option<Receiver<Overlay>> = None;
     let mut job: Option<(Instant, Receiver<Result<Outcome, String>>)> = None;
     loop {
         while let Ok(msg) = inbox.try_recv() {
             session.absorb(screen, msg);
             stale = true;
+        }
+        if let Some(rx) = preparation.take()
+            && matches!(screen.overlay, Overlay::Checking { .. })
+        {
+            match rx.try_recv() {
+                Ok(overlay) => {
+                    screen.overlay = overlay;
+                    stale = true;
+                }
+                Err(TryRecvError::Empty) => preparation = Some(rx),
+                Err(TryRecvError::Disconnected) => {
+                    screen.overlay = Overlay::Notice { title: "Check failed".into(), text: "Try again.".into() };
+                    stale = true;
+                }
+            }
         }
         if let Some((started, done)) = job.take() {
             match done.try_recv() {
@@ -896,7 +1002,7 @@ fn event_loop(
                 screen.wsl_pending = session.with_wsl;
                 inbox = session.load();
             }
-            Some(Request::Plan(verb)) => session.open_plan(screen, verb),
+            Some(Request::Plan(verb)) => preparation = session.begin_plan(screen, verb),
             Some(Request::Hold) => session.toggle_hold(screen),
             // A manager's command (npm, mise, uv, cargo), muster's own update,
             // an adoption, and a move or deletion muster does itself ask

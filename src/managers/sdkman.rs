@@ -290,14 +290,19 @@ impl<'a> JavaBuild<'a> {
             }
             _ => (id, None),
         };
-        if !body.starts_with(|c: char| c.is_ascii_digit()) {
+        let mut parts = body.split(['.', '+', '-']);
+        let first = parts.next()?;
+        if first.is_empty() || !first.chars().all(|c| c.is_ascii_digit()) {
             return None;
         }
-        let (mut numbers, mut labels) = (Vec::new(), Vec::new());
-        for part in body.split(['.', '+', '-']) {
+        let (mut numbers, mut labels) = (vec![first.parse().ok()?], Vec::new());
+        for part in parts {
+            if part.is_empty() {
+                return None;
+            }
             match part.parse::<u64>() {
                 Ok(number) => numbers.push(number),
-                Err(_) if !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric()) => labels.push(part),
+                Err(_) if part.chars().all(|c| c.is_ascii_alphanumeric()) => labels.push(part),
                 Err(_) => return None,
             }
         }
@@ -411,6 +416,7 @@ mod tests {
         assert_eq!(JavaBuild::parse("17.0.12").map(|build| build.vendor), Some(None));
         assert_eq!(JavaBuild::parse("tem-21"), None);
         assert_eq!(JavaBuild::parse("21..0-tem"), None);
+        assert_eq!(JavaBuild::parse("8u392-tem"), None);
         assert_eq!(java_line("21.0.11-tem").as_deref(), Some("21 (tem)"));
     }
 

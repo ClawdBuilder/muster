@@ -266,7 +266,7 @@ A held row is still read in full, so its latest version stays in sight. It is sh
 
 `<id>` is a row's id from `muster list --json`, its path, or its catalog id or name when that names one row (`muster update codex`).
 
-Two options work with every command: `--offline` makes no web requests, so every latest version is "not checked"; `--wsl` (on Windows) adds the rows of the WSL system.
+Use `--offline` to skip online version checks and block updates, self-updates and adoptions. On Windows, `--wsl` adds read-only rows from WSL.
 
 ### Keys in the screen
 
@@ -279,7 +279,7 @@ Two options work with every command: `--offline` makes no web requests, so every
 | `]`, `[` | Go to the next or the previous row that needs you |
 | `/` | Filter by name, status, owner, system or path. Esc clears the filter first, then the `!` view |
 | enter | Open or close the detail of the row |
-| `J`, `K` | Scroll the detail beside or under the list without leaving the row |
+| `J`, `K` | Open and scroll the selected row’s details |
 | `u` | Update the row: shows the command and asks first |
 | `x` | Remove the row: shows what will happen and asks first |
 | `a` | Hand the row to winget or mise: when both can take it, a chooser asks which (`1`, `2`); then shows the command and asks first |
@@ -292,13 +292,15 @@ Two options work with every command: `--offline` makes no web requests, so every
 
 A manager's command, muster's own update, an adoption by mise, and a move or deletion stay inside the screen, which shows a moving bar and the time so far. A program's own updater may ask questions, and winget may bring up the Windows administrator prompt (UAC), so these run in the terminal, and the screen comes back when they end.
 
+Press Esc to cancel while muster checks an installation. In a long confirmation, help panel or notice, use the arrow keys, Page Up, Page Down, Home or End to scroll. You can confirm once the end of the plan is visible. If the window is smaller than 60 × 12, resize it to resume.
+
 ### Colours and layout
 
 The screen uses the palette in `docs/design-reference.md` on a terminal with 24-bit colour, the nearest of 256 colours where that is all there is, and the terminal's own 16 colours otherwise. `NO_COLOR` turns colour off. `MUSTER_THEME=light` or `MUSTER_THEME=dark` sets the background when muster guesses it wrong.
 
-Colour means something needs you. A row that is current or held is plain text, a row with an update or an unfinished check is amber, and a broken row is coral. Lime marks the row you have open and nothing else. A box with a dashed edge is waiting: the confirmation before an action, or a list with nothing in it yet.
+Mint marks the selection. Amber highlights updates and unfinished checks. Coral marks broken programs. The text labels also work with colour turned off.
 
-In a window of 132 columns or more a sidebar lists the groups with their counts. In a window of 192 columns or more the record of the open row is beside the list. In a narrower window it is under the list.
+The selected row summarizes the version, manager and next action. Press Enter for paths, commands and the evidence behind each check. At 132 columns the sidebar shows group counts. At 192 columns the preview moves beside the list. Short windows give the list the full height.
 
 ## Where muster keeps its files
 

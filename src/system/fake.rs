@@ -168,6 +168,7 @@ struct State {
 }
 
 pub struct FakeSystem {
+    pub current_exe: Option<String>,
     kind: SystemKind,
     env: BTreeMap<String, String>,
     runs: Vec<FakeRun>,
@@ -185,6 +186,7 @@ fn not_found(path: &str) -> io::Error {
 impl FakeSystem {
     pub fn new(kind: SystemKind) -> FakeSystem {
         FakeSystem {
+            current_exe: None,
             kind,
             env: BTreeMap::new(),
             runs: Vec::new(),
@@ -514,6 +516,10 @@ impl FakeSystem {
 }
 
 impl System for FakeSystem {
+    fn current_exe(&self) -> io::Result<String> {
+        self.current_exe.clone().ok_or_else(|| not_found("muster"))
+    }
+
     fn kind(&self) -> SystemKind {
         self.kind
     }
@@ -605,6 +611,14 @@ impl System for FakeSystem {
         })
     }
 
+    fn run_tail(&self, request: &RunRequest) -> io::Result<RunOutput> {
+        let mut output = self.run(&RunRequest { output_cap: usize::MAX, ..request.clone() })?;
+        for bytes in [&mut output.stdout, &mut output.stderr] {
+            bytes.drain(..bytes.len().saturating_sub(request.output_cap));
+        }
+        Ok(output)
+    }
+
     fn run_attached(&self, program: &str, args: &[String]) -> io::Result<Option<i32>> {
         Ok(Some(self.find_run(program, args)?.exit))
     }
@@ -671,6 +685,13 @@ impl System for FakeSystem {
             What::File { content: content.to_vec(), size: content.len() as u64, modified: self.now, executable: false };
         state.nodes.insert(self.kind.key(&path), Node { path, what });
         Ok(())
+    }
+
+    fn write_new(&self, path: &str, content: &[u8]) -> io::Result<()> {
+        if self.info(path).is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        self.write(path, content)
     }
 
     fn append(&self, path: &str, content: &[u8]) -> io::Result<()> {

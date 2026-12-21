@@ -1,7 +1,7 @@
 //! Steps 1 to 5 of finding items: the folders on PATH, the system folders,
 //! the executables, the links, and which file shadows which.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::catalog::Catalog;
 use crate::model::Note;
@@ -100,7 +100,7 @@ pub fn scan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs) -> Scan {
     let system_patterns: Vec<String> =
         catalog.system_folders.of(kind).iter().filter_map(|pattern| dirs.expand(pattern)).collect();
 
-    let mut seen: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
     let mut missing = Vec::new();
     let mut repeated = Vec::new();
     let mut system_folders = 0usize;
@@ -113,13 +113,12 @@ pub fn scan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs) -> Scan {
         let folder = kind.clean(entry);
         let key = kind.key(&folder);
         let is_foreign = is_windows_folder(sys, &folder);
-        if seen.contains(&key) {
+        if !seen.insert(key) {
             if !is_foreign && !repeated.contains(&folder) {
                 repeated.push(folder);
             }
             continue;
         }
-        seen.push(key);
 
         if is_foreign {
             // Not looked into now. A command name is looked up here only when
@@ -130,9 +129,9 @@ pub fn scan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs) -> Scan {
             }
             continue;
         }
-        let is_folder = resolve(sys, &folder).is_ok_and(|(_, info)| info.kind == FileKind::Folder);
-        let names = if is_folder { sys.list(&folder).ok() } else { None };
-        let Some(mut names) = names else {
+        let directory = resolve(sys, &folder).ok().filter(|(_, info)| info.kind == FileKind::Folder);
+        let Some((real_folder, mut names)) = directory.and_then(|(path, _)| Some((path, sys.list(&folder).ok()?)))
+        else {
             missing.push(folder);
             continue;
         };
@@ -140,20 +139,24 @@ pub fn scan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs) -> Scan {
 
         // The commands in this folder, each with its files.
         let mut commands: Vec<(String, Vec<(usize, String)>)> = Vec::new();
+        let mut by_name = HashMap::<String, usize>::new();
+        let mut filenames = HashMap::new();
         for name in &names {
-            let Some((command, rank)) = kind.command_of(name) else { continue };
-            let key = kind.name_key(&command);
-            match commands.iter_mut().find(|(known, _)| kind.name_key(known) == key) {
-                Some((_, files)) => files.push((rank, name.clone())),
-                None => commands.push((command, vec![(rank, name.clone())])),
+            if kind == SystemKind::Windows {
+                filenames.entry(kind.name_key(name)).or_insert(name);
             }
+            let Some((command, rank)) = kind.command_of(name) else { continue };
+            let index = by_name.entry(kind.name_key(&command)).or_insert_with(|| {
+                commands.push((command, Vec::new()));
+                commands.len() - 1
+            });
+            commands[*index].1.push((rank, name.clone()));
         }
         if kind == SystemKind::Windows {
-            // npm puts a file with no extension beside each launcher, for
-            // other shells. It belongs to the same command.
             for (command, files) in &mut commands {
-                if let Some(bare) = names.iter().find(|name| kind.name_key(name) == kind.name_key(command)) {
-                    files.push((usize::MAX, bare.clone()));
+                // npm's extensionless launcher belongs with its .cmd file.
+                if let Some(bare) = filenames.get(&kind.name_key(command)) {
+                    files.push((usize::MAX, (*bare).clone()));
                 }
                 files.sort();
             }
@@ -174,9 +177,13 @@ pub fn scan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs) -> Scan {
             let path = kind.join(&folder, &files[0].1);
             let Ok(own) = sys.info(&path) else { continue };
             let is_link = own.kind == FileKind::Link;
-            let (real, info) = match resolve(sys, &path) {
-                Ok((real, info)) => (Ok(real), info),
-                Err(broken) => (Err(broken), own),
+            let (real, info) = if is_link {
+                match resolve(sys, &path) {
+                    Ok((real, info)) => (Ok(real), info),
+                    Err(broken) => (Err(broken), own),
+                }
+            } else {
+                (Ok(kind.join(&real_folder, &files[0].1)), own)
             };
             if real.is_ok() && (info.kind != FileKind::File || !info.executable) {
                 continue;
@@ -195,11 +202,11 @@ pub fn scan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs) -> Scan {
     let shims = crate::managers::shim_folders(sys, catalog, dirs);
     let is_shim = |item: &Found| shims.iter().any(|pattern| kind.match_path(pattern, &item.folder).is_some());
     let mut merged: Vec<Found> = Vec::new();
+    let mut by_target = HashMap::<String, usize>::new();
     for item in found {
         let same = item.real.as_ref().ok().filter(|_| !is_shim(&item)).and_then(|real| {
-            merged
-                .iter()
-                .position(|known| !is_shim(known) && known.real.as_ref().is_ok_and(|other| kind.same(other, real)))
+            let index = *by_target.entry(kind.key(real)).or_insert(merged.len());
+            (index < merged.len()).then_some(index)
         });
         match same {
             // The real file is the row; a link beside it is another name for it.

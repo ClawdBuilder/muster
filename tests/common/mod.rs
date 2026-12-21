@@ -23,6 +23,7 @@ pub const MUSTER: &str = r"C:\Users\sam\.local\bin\muster.exe";
 /// Its update leaves a file that answers with the new version.
 pub fn windows_with_muster() -> FakeSystem {
     let mut sys = fixture("windows");
+    sys.current_exe = Some(MUSTER.to_string());
     sys.add_file(MUSTER, "\u{0}muster-json-begin\u{0}");
     sys.add_simple_run(MUSTER, &["--version"], "muster 0.1.3\n");
     sys.add_web(FakeWeb {
@@ -30,9 +31,15 @@ pub fn windows_with_muster() -> FakeSystem {
         location: Some("https://github.com/ClawdBuilder/muster/releases/tag/v0.2.0".to_string()),
         ..FakeWeb::default()
     });
+    let base = "https://github.com/ClawdBuilder/muster/releases/download/v0.2.0";
+    let asset = "muster-windows-x86_64.exe";
+    let binary = "\u{0}muster-json-begin\u{0}updated";
+    let hash = muster::actions::own::sha256_hex(binary.as_bytes());
+    sys.add_web(FakeWeb { url: format!("{base}/SHA256SUMS"), body: format!("{hash}  {asset}"), ..FakeWeb::default() });
+    sys.add_web(FakeWeb { url: format!("{base}/{asset}"), body: binary.to_string(), ..FakeWeb::default() });
     sys.add_run(FakeRun {
-        program: MUSTER.to_string(),
-        args: vec!["self-update".to_string()],
+        program: format!("{MUSTER}.new"),
+        args: vec!["--version".to_string()],
         stdout: "muster 0.2.0 is installed\n".to_string(),
         then: vec![FakeRun {
             program: MUSTER.to_string(),

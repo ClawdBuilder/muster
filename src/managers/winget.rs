@@ -25,8 +25,9 @@ use crate::catalog::Entry;
 use crate::model::{Action, Evidence, How, Item, Latest, Verb, tidy_version};
 use crate::platform::{Dirs, SystemKind};
 use crate::probe::identify::confirms;
+use crate::probe::path_scan::Scan;
 use crate::probe::version::looks_like_version;
-use crate::system::{FileKind, RunRequest, System};
+use crate::system::{FileKind, RunRequest, System, resolve};
 
 /// The id of winget in `catalog/managers.toml`.
 pub const ID: &str = "winget";
@@ -67,6 +68,27 @@ pub fn id_of(entry: &Entry) -> Option<&str> {
 pub fn is_program(program: &str) -> bool {
     let name = SystemKind::Windows.file_name(program).to_lowercase();
     name == "winget" || name == "winget.exe"
+}
+
+/// The winget program PATH leads to, when it is one of the scan's rows, and
+/// its path. The catalog still has to identify it.
+pub fn find_program(sys: &dyn System, scan: &Scan) -> Option<(Option<usize>, String)> {
+    if sys.kind() != SystemKind::Windows {
+        return None;
+    }
+    let kind = sys.kind();
+    let path = super::on_path(sys, scan, "winget")?;
+    // A different program linked from the expected location cannot be
+    // verified by its path. Windows App Execution Aliases are regular files.
+    let (real, info) = resolve(sys, &path).ok()?;
+    if info.kind != FileKind::File || !kind.same(&path, &real) {
+        return None;
+    }
+    let index = scan
+        .found
+        .iter()
+        .position(|found| kind.same(&found.path, &path) || found.also.iter().any(|also| kind.same(also, &path)));
+    Some((index, path))
 }
 
 /// The winget program and the package id of a row whose update is a
@@ -213,10 +235,29 @@ pub fn find_new_copy(
     if kind != SystemKind::Windows {
         return None;
     }
-    let other = |path: &String| !kind.same(path, hand_copy);
-    let confirmed = |path: &String| other(path) && confirms(sys, dirs, entry, path);
+    let original = kind.clean(hand_copy);
+    let (original_real, _) = resolve(sys, &original).ok()?;
+    // Resolve both sides before comparing: a link in winget's Links folder
+    // can point back at the hand copy, directly or through a parent link.
+    let other = |path: &String| -> Option<String> {
+        let (real, info) = resolve(sys, path).ok()?;
+        if info.kind != FileKind::File {
+            return None;
+        }
+        let hand = kind.same(path, &original)
+            || kind.same(path, &original_real)
+            || kind.same(&real, &original)
+            || kind.same(&real, &original_real);
+        (!hand).then(|| path.clone())
+    };
+    let confirmed = |path: &String| -> Option<String> {
+        let found = other(path)?;
+        confirms(sys, dirs, entry, &found).then_some(found)
+    };
 
-    if let Some(found) = links_folder(dirs).and_then(|links| program_in(sys, &links, command)).filter(other) {
+    if let Some(found) =
+        links_folder(dirs).and_then(|links| program_in(sys, &links, command)).and_then(|path| other(&path))
+    {
         return Some(found);
     }
     let id_key = id.to_lowercase();
@@ -224,14 +265,16 @@ pub fn find_new_copy(
         let found = folders_in(sys, &packages)
             .into_iter()
             .filter(|folder| kind.file_name(folder).to_lowercase().contains(&id_key))
-            .find_map(|folder| program_below(sys, &folder, command, PACKAGE_DEPTH).filter(other));
+            .find_map(|folder| program_below(sys, &folder, command, PACKAGE_DEPTH).and_then(|path| other(&path)));
         if found.is_some() {
             return found;
         }
     }
     let path = sys.env("PATH").unwrap_or_default();
-    if let Some(found) =
-        kind.split_list(&path).iter().find_map(|folder| program_in(sys, folder, command).filter(confirmed))
+    if let Some(found) = kind
+        .split_list(&path)
+        .iter()
+        .find_map(|folder| program_in(sys, folder, command).and_then(|path| confirmed(&path)))
     {
         return Some(found);
     }
@@ -241,8 +284,8 @@ pub fn find_new_copy(
         .flat_map(|base| folders_in(sys, &base))
         .find_map(|folder| {
             program_in(sys, &folder, command)
-                .filter(confirmed)
-                .or_else(|| program_in(sys, &kind.join(&folder, "bin"), command).filter(confirmed))
+                .and_then(|path| confirmed(&path))
+                .or_else(|| program_in(sys, &kind.join(&folder, "bin"), command).and_then(|path| confirmed(&path)))
         })
 }
 

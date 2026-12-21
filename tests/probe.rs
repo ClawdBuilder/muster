@@ -240,6 +240,33 @@ fn each_group_has_its_case_on_windows() {
 }
 
 #[test]
+fn parent_steps_in_link_targets_use_the_resolved_directory() {
+    let mut sys = fixture("linux-wsl");
+    sys.add_link("/home/sam/tools", "/opt/shared/bin");
+    sys.add_folder("/opt/shared/bin");
+    sys.add_file("/opt/shared/helm", "shared");
+    sys.add_file("/home/sam/helm", "personal");
+    sys.add_link("/home/sam/link", "tools/../helm");
+    let (resolved, _) = muster::system::resolve(&sys, "/home/sam/link").unwrap();
+    assert_eq!(resolved, "/opt/shared/helm");
+}
+
+#[test]
+fn shared_tools_behind_a_home_folder_link_are_not_personal() {
+    let mut sys = fixture("linux-wsl");
+    sys.set_env("PATH", "/home/sam/bin");
+    sys.add_link("/home/sam/bin", "/opt/shared/bin");
+    sys.add_file("/opt/shared/bin/helm", "\u{0}ELF helm.sh/helm/v3\u{0}");
+    sys.add_simple_run("/home/sam/bin/helm", &["version", "--short"], "v3.14.0\n");
+    let (_, report) = common::gather_with(sys, muster::checks::Options { offline: true });
+    let helm = row_at(&report, "/home/sam/bin/helm");
+    assert_eq!(helm.paths.real, "/opt/shared/bin/helm");
+    assert_ne!(helm.owner, Owner::Nobody);
+    assert!(helm.action(Verb::Remove).is_none());
+    assert!(helm.action(Verb::Adopt).is_none());
+}
+
+#[test]
 fn an_identified_program_outside_the_home_folder_gets_a_version_and_no_removal() {
     let (_, report) = gather(fixture("windows"));
     let gh = row(&report, "GitHub CLI");

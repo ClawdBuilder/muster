@@ -18,6 +18,35 @@ fn golden(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("golden").join(name)
 }
 
+#[test]
+fn direct_self_update_checks_confirmation_and_holds_before_downloading() {
+    let cli = Cli::try_parse_from(["muster", "self-update"]).unwrap();
+    let sys = Arc::new(common::windows_with_muster());
+    let mut no = Scripted::new(false);
+    cli::run(&cli, sys.clone(), &mut Vec::new(), &mut no, false).unwrap();
+    assert_eq!(no.asked.len(), 1);
+    assert!(no.text().contains(common::MUSTER));
+    assert!(sys.fetched().is_empty());
+    let dirs = muster::platform::Dirs::read(sys.as_ref());
+    let (_, report) = gather(common::windows_with_muster());
+    muster::holds::add(sys.as_ref(), &dirs, common::row(&report, "muster"), None).unwrap();
+    let mut yes = Scripted::new(true);
+    let error = cli::run(&cli, sys.clone(), &mut Vec::new(), &mut yes, false).unwrap_err();
+    assert!(error.contains("held") && sys.fetched().is_empty() && yes.asked.is_empty());
+}
+
+#[test]
+fn offline_blocks_network_actions_even_with_a_yes() {
+    for command in [vec!["self-update"], vec!["update", "codex"], vec!["adopt", "helm"]] {
+        let sys = Arc::new(common::windows_with_muster());
+        let cli = Cli::try_parse_from(["muster", "--offline"].into_iter().chain(command)).unwrap();
+        let mut yes = Scripted::new(true);
+        let error = cli::run(&cli, sys.clone(), &mut Vec::new(), &mut yes, false).unwrap_err();
+        assert!(error.contains("offline"), "{error}");
+        assert!(yes.asked.is_empty() && sys.fetched().is_empty() && sys.ran().is_empty());
+    }
+}
+
 /// Compares a report with its stored JSON. Run the tests with MUSTER_BLESS=1
 /// to write the stored files again after a change that is meant.
 fn check_golden(report: &Report, name: &str) {

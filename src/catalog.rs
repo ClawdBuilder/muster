@@ -215,6 +215,9 @@ pub struct Entry {
     /// of this tool is shown with the entry's name.
     #[serde(default)]
     pub mise: Option<String>,
+    /// The distribution named by a uv tool receipt for this command.
+    #[serde(default)]
+    pub uv_tool: Option<String>,
     #[serde(default, rename = "install")]
     pub installs: Vec<InstallSpec>,
     pub latest: LatestSpec,
@@ -512,7 +515,12 @@ fn check_entry(entry: &Entry, problems: &mut Vec<String>) {
     {
         problem(format!("the mise tool {tool:?} must be a plain tool name, such as gh or aqua:cli/cli"));
     }
-    if entry.installs.is_empty() {
+    if let Some(package) = &entry.uv_tool
+        && !is_plain(package, "._-")
+    {
+        problem(format!("the uv tool package {package:?} must be a plain package name"));
+    }
+    if entry.installs.is_empty() && entry.uv_tool.is_none() {
         problem("it has no `install`, so nothing could identify it".to_string());
     }
     for (index, install) in entry.installs.iter().enumerate() {

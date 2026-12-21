@@ -107,10 +107,15 @@ pub struct ManagerInventory {
 impl ManagerInventory {
     /// Reads each manager's records. `mise` is the mise program PATH leads
     /// to, when the catalog identified it; only then is mise run.
-    pub fn load(sys: &dyn System, dirs: &Dirs, scan: &Scan, mise: Option<String>) -> ManagerInventory {
+    pub fn load(
+        sys: &dyn System,
+        dirs: &Dirs,
+        scan: &Scan,
+        mise: Option<String>,
+        winget: Option<String>,
+    ) -> ManagerInventory {
         let mut notes = Vec::new();
         let mise = mise::Inventory::load(sys, dirs, mise, &mut notes);
-        let winget = (sys.kind() == SystemKind::Windows).then(|| on_path(sys, scan, "winget")).flatten();
         ManagerInventory {
             mise,
             uv: uv_tool::Inventory::load(sys, dirs, on_path(sys, scan, "uv")),
@@ -144,15 +149,15 @@ impl ManagerInventory {
         self.mise.as_ref()?.claim(sys, catalog, found)
     }
 
-    /// A claim for a file the catalog did not identify. cargo comes before
+    /// Installation records determine ownership even for a catalog match. cargo comes before
     /// rustup, so that a crate `cargo install` put in cargo's folder stays
     /// cargo's, and nvm before npm, so that Node.js's own commands are not
     /// read as npm packages.
-    pub fn claim<'a>(&self, sys: &dyn System, found: &Found) -> Option<ManagerClaim<'a>> {
+    pub fn claim<'a>(&self, sys: &dyn System, catalog: &'a Catalog, found: &Found) -> Option<ManagerClaim<'a>> {
         let cargo = self.cargo.as_ref().and_then(|cargo| cargo.claim(sys, found));
         cargo
             .or_else(|| self.rustup.as_ref().and_then(|rustup| rustup.claim(sys, found)))
-            .or_else(|| self.uv.as_ref().and_then(|uv| uv.claim(sys, found)))
+            .or_else(|| self.uv.as_ref().and_then(|uv| uv.claim(sys, catalog, found)))
             .or_else(|| self.sdkman.as_ref().and_then(|sdkman| sdkman.claim(sys, found)))
             .or_else(|| self.nvm.as_ref().and_then(|nvm| nvm.claim(sys, found)))
             .or_else(|| npm::claim(sys, self.npm.as_deref(), found))

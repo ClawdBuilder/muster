@@ -315,16 +315,11 @@ fn h_holds_the_row_on_the_screen_and_h_again_releases_it() {
     let (seen, _) = text(&mut screen, &PLAIN, 130, 46);
     let line = seen.lines().find(|line| line.contains("GitHub CLI") && line.contains("2.106.0")).expect("the row");
     let cells: Vec<&str> = line.split("  ").map(str::trim).filter(|cell| !cell.is_empty()).collect();
-    assert_eq!(
-        cells[..5],
-        [
-            "> GitHub CLI",
-            "2.92.0",
-            "2.106.0",
-            "held",
-            "held at 2.92.0 since 2026-12-03; update available: 2.92.0 to 2.106.0"
-        ]
-    );
+    assert_eq!(cells[..5], ["> GitHub CLI", "2.92.0", "2.106.0", "held", "Manual"]);
+    assert!(seen.contains("Press h to release this hold"), "{seen}");
+    press(&mut screen, KeyCode::Enter);
+    let (seen, _) = text(&mut screen, &PLAIN, 130, 46);
+    press(&mut screen, KeyCode::Enter);
     assert!(seen.contains("Held        held at 2.92.0 since 2026-12-03  (h to unhold)"), "{seen}");
     // A held row's update keeps its place under ACTIONS, quiet, with a dot for its key.
     let update = seen.lines().find(|line| line.contains("·  Update   ")).expect("the held update");

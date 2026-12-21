@@ -29,6 +29,41 @@ pub fn home_folder(sys: &dyn System, dirs: &Dirs) -> Option<String> {
     }
 }
 
+/// The root cargo installed into: `CARGO_INSTALL_ROOT`, else `install.root`
+/// in cargo's own config, else cargo's home folder.
+pub fn install_root(sys: &dyn System, dirs: &Dirs) -> Option<String> {
+    let kind = sys.kind();
+    let home = home_folder(sys, dirs)?;
+    let normalize = |raw: &str| -> Option<String> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let cleaned = dirs.expand(raw).unwrap_or_else(|| kind.clean(raw));
+        if kind.is_absolute(&cleaned) {
+            Some(cleaned)
+        } else {
+            let base = kind.parent(&home).unwrap_or_else(|| home.clone());
+            Some(kind.join(&base, &cleaned))
+        }
+    };
+    if let Some(root) = sys.env("CARGO_INSTALL_ROOT").filter(|value| !value.trim().is_empty()) {
+        return Some(normalize(&root).unwrap_or(home));
+    }
+    for name in ["config", "config.toml"] {
+        let path = kind.join(&home, name);
+        let Ok(content) = sys.read(&path, 64 * 1024) else { continue };
+        let Ok(table) = toml::from_str::<toml::Table>(&String::from_utf8_lossy(&content)) else { continue };
+        if let Some(root) = table.get("install").and_then(|value| value.get("root")).and_then(toml::Value::as_str)
+            && let Some(root) = normalize(root)
+        {
+            return Some(root);
+        }
+        break;
+    }
+    Some(home)
+}
+
 /// True for a crate name that is safe to pass as one argument and to put in
 /// an address.
 fn is_crate(name: &str) -> bool {
@@ -62,6 +97,7 @@ fn parse_key(key: &str) -> Option<(String, String, String)> {
 
 /// What muster read about `cargo install`.
 pub struct Inventory {
+    root: String,
     record: String,
     bin: String,
     crates: Vec<Crate>,
@@ -70,11 +106,12 @@ pub struct Inventory {
 }
 
 impl Inventory {
-    /// Reads `.crates2.json` in cargo's home folder.
+    /// Reads `.crates2.json` in cargo's install root.
     pub fn load(sys: &dyn System, dirs: &Dirs, cargo: Option<String>) -> Option<Inventory> {
         let kind = sys.kind();
-        let home = home_folder(sys, dirs)?;
-        let record = kind.join(&home, ".crates2.json");
+        let root = install_root(sys, dirs)?;
+        let bin = kind.join(&root, "bin");
+        let record = kind.join(&root, ".crates2.json");
         let content = sys.read(&record, FILE_CAP).ok()?;
         let json: serde_json::Value = serde_json::from_slice(&content).ok()?;
         let crates = json
@@ -95,7 +132,7 @@ impl Inventory {
                 Some(Crate { name, version, source, bins })
             })
             .collect();
-        Some(Inventory { record, bin: kind.join(&home, "bin"), crates, cargo })
+        Some(Inventory { root, record, bin, crates, cargo })
     }
 
     /// Claims a command in cargo's `bin` folder that `.crates2.json` lists.
@@ -120,9 +157,12 @@ impl Inventory {
         };
         let safe = is_crate(name);
         let from_crates_io = safe && krate.is_from_crates_io();
-        let update: Option<&[&str]> = if from_crates_io { Some(&["install", name]) } else { None };
+        let root = self.root.as_str();
+        let name_text = name.as_str();
+        let update_args = ["install", "--root", root, name_text];
+        let remove_args = ["uninstall", "--root", root, name_text];
         let actions = if safe {
-            manager_actions(self.cargo.as_deref(), "cargo", update, &["uninstall", name])
+            manager_actions(self.cargo.as_deref(), "cargo", from_crates_io.then_some(&update_args[..]), &remove_args)
         } else {
             Vec::new()
         };
@@ -138,7 +178,12 @@ impl Inventory {
             display_name: None,
             entry: None,
             owner: Owner::Manager { id: "cargo".to_string(), name: "cargo".to_string() },
-            install: Install { kind: InstallKind::Cargo, package: Some(name.clone()), prefix: None, requested: None },
+            install: Install {
+                kind: InstallKind::Cargo,
+                package: Some(name.clone()),
+                prefix: Some(self.root.clone()),
+                requested: None,
+            },
             installed,
             evidence,
             latest,

@@ -10,6 +10,8 @@
 //! Windows. The package's own `package.json` gives its name and version;
 //! nothing is run.
 
+use std::collections::BTreeMap;
+
 use super::{LatestSource, ManagerClaim, manager_actions};
 use crate::catalog::is_package;
 use crate::model::{Action, Evidence, Install, InstallKind, Installed, Owner};
@@ -34,8 +36,22 @@ pub struct Record {
     /// True when `package.json` marks the package as private (not published
     /// to the public npm registry).
     pub private: bool,
-    /// The registry it is published to, when it is not the public one.
+    /// The registry it is published to, when it is a plain https address.
     pub registry: Option<String>,
+    /// True when `publishConfig.registry` was present but not a plain https address.
+    pub registry_bad: bool,
+}
+
+/// Where a package's updates and latest version may be looked up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistryPolicy {
+    /// The public npm registry is safe to ask.
+    Public,
+    /// A definite custom https registry, to which updates are pinned.
+    Custom(String),
+    /// Never fall back to the public registry; the package is private, or
+    /// its registry configuration is unsafe or uncertain.
+    Protected(String),
 }
 
 /// An npm global package that a command on PATH leads to.
@@ -94,23 +110,156 @@ fn package_of_launcher(sys: &dyn System, found: &Found, wanted: Option<&str>) ->
     package_in(SystemKind::Windows, &rest)
 }
 
+/// A plain https registry address, without a trailing slash.
+pub fn clean_registry(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    // Do not put credentials, interpolated secrets, queries or shell
+    // metacharacters in either the action or the evidence.
+    if !value.starts_with("https://") || !value.bytes().all(|c| c.is_ascii_alphanumeric() || b"/:.-_~[]".contains(&c)) {
+        return None;
+    }
+    let uri = value.parse::<ureq::http::Uri>().ok()?;
+    let host = uri.host()?.trim_end_matches('.');
+    if host.is_empty() {
+        return None;
+    }
+    if host.eq_ignore_ascii_case("registry.npmjs.org") {
+        return (uri.path().trim_matches('/').is_empty() && uri.port_u16().is_none_or(|p| p == 443))
+            .then(|| "https://registry.npmjs.org".to_string());
+    }
+    Some(value.trim_end_matches('/').to_string())
+}
+
+fn is_public_registry(value: &str) -> bool {
+    value.eq_ignore_ascii_case("https://registry.npmjs.org")
+}
+
 /// Reads a `package.json`. It must hold a name and a version.
 fn read_record(sys: &dyn System, path: &str) -> Option<Record> {
     let content = sys.read(path, 1024 * 1024).ok()?;
     let json: serde_json::Value = serde_json::from_slice(&content).ok()?;
-    let private = json.get("private").and_then(serde_json::Value::as_bool).unwrap_or(false);
-    let registry = json
-        .get("publishConfig")
-        .and_then(|config| config.get("registry"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|url| url.starts_with("https://") && url.len() > "https://".len() && !url.contains(char::is_whitespace))
-        .map(str::to_string);
+    let private = json.get("private").is_some_and(|flag| flag.as_bool() != Some(false));
+    let publish = json.get("publishConfig").and_then(|config| config.get("registry"));
+    let registry = publish.and_then(serde_json::Value::as_str).and_then(clean_registry);
+    let registry_bad = publish.is_some() && registry.is_none();
     Some(Record {
         name: json.get("name")?.as_str()?.to_string(),
         version: json.get("version")?.as_str()?.to_string(),
         private,
         registry,
+        registry_bad,
     })
+}
+
+#[derive(Default)]
+struct Npmrc {
+    registry: Option<String>,
+    scoped: BTreeMap<String, String>,
+    problem: Option<String>,
+}
+
+fn env_setting(sys: &dyn System, key: &str) -> Option<String> {
+    let lower = sys.env(&format!("npm_config_{key}"));
+    let upper = sys.env(&format!("NPM_CONFIG_{key}"));
+    match (lower, upper) {
+        (Some(a), Some(b)) if a != b => Some(String::new()),
+        (a, b) => a.or(b),
+    }
+}
+
+fn read_npmrc(sys: &dyn System, path: &str) -> Npmrc {
+    const CAP: usize = 1024 * 1024;
+    let content = match sys.read(path, CAP + 1) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Npmrc::default(),
+        Err(error) => {
+            return Npmrc { problem: Some(format!("{path} could not be read: {error}")), ..Npmrc::default() };
+        }
+    };
+    if content.len() > CAP {
+        return Npmrc { problem: Some(format!("{path} is larger than 1 MB")), ..Npmrc::default() };
+    }
+    let Ok(text) = std::str::from_utf8(&content) else {
+        return Npmrc { problem: Some("unreadable npm configuration".into()), ..Npmrc::default() };
+    };
+    let mut npmrc = Npmrc::default();
+    for raw in text.lines() {
+        let line = raw.trim_start_matches('\u{feff}').trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            if line.to_ascii_lowercase().contains("registry") {
+                npmrc.problem = Some(format!("{path} has a registry line without ="));
+            }
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let mut value = value.trim();
+        if value.len() >= 2
+            && ((value.starts_with('"') && value.ends_with('"')) || (value.starts_with('\'') && value.ends_with('\'')))
+        {
+            value = &value[1..value.len() - 1];
+        }
+        if key == "registry" {
+            npmrc.registry = Some(value.to_string());
+        } else if key.starts_with('@') && key.ends_with(":registry") {
+            npmrc.scoped.insert(key, value.to_string());
+        } else if key.contains("registry") && !key.starts_with("//") {
+            npmrc.problem = Some("unrecognized npm registry setting".into());
+        }
+    }
+    npmrc
+}
+
+/// The registry policy for a package, considering the package record,
+/// npm configuration (.npmrc and environment) and an optional registry named
+/// by a catalog entry. It never turns unsafe or uncertain configuration into
+/// the public registry.
+pub fn policy(sys: &dyn System, prefix: &str, record: &Record, catalog_registry: Option<&str>) -> RegistryPolicy {
+    use RegistryPolicy::{Custom, Protected, Public};
+    let kind = sys.kind();
+    let home = crate::platform::Dirs::read(sys).home;
+    // Global installs ignore project .npmrc. Scope settings beat the
+    // unscoped registry, even when the latter came from the environment.
+    let config = |setting: &str, default: Option<String>| -> Npmrc {
+        let Some(path) = env_setting(sys, setting).or(default) else { return Npmrc::default() };
+        let path = match (path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")), &home) {
+            (Some(relative), Some(home)) => kind.join(home, relative),
+            _ if kind.is_absolute(&path) => path,
+            _ => return Npmrc { problem: Some("uncertain npm configuration path".into()), ..Npmrc::default() },
+        };
+        read_npmrc(sys, &path)
+    };
+    let prefix = env_setting(sys, "prefix").unwrap_or_else(|| prefix.to_string());
+    let global = config("globalconfig", Some(kind.join(&prefix, "etc/npmrc")));
+    let user = config("userconfig", home.as_ref().map(|h| kind.join(h, ".npmrc")));
+    if let Some(reason) = user.problem.or(global.problem) {
+        return Protected(reason);
+    }
+    let scoped = record.name.split_once('/').and_then(|(scope, _)| {
+        let key = format!("{}:registry", scope.to_ascii_lowercase());
+        env_setting(sys, &key).or_else(|| user.scoped.get(&key).or_else(|| global.scoped.get(&key)).cloned())
+    });
+    let effective = scoped.or_else(|| env_setting(sys, "registry")).or(user.registry).or(global.registry);
+    if record.registry_bad {
+        return Protected("unsafe publish registry".into());
+    }
+    let mut chosen = record.registry.clone();
+    for raw in [effective.as_deref(), catalog_registry].into_iter().flatten() {
+        let Some(registry) = clean_registry(raw) else {
+            return Protected("unsafe npm registry".into());
+        };
+        if chosen.as_ref().is_some_and(|known| known != &registry) {
+            return Protected("registry settings disagree".into());
+        }
+        chosen = Some(registry);
+    }
+    match chosen {
+        Some(registry) if !is_public_registry(&registry) => Custom(registry),
+        _ if record.private => Protected("private package".into()),
+        _ => Public,
+    }
 }
 
 /// The npm global package a command on PATH leads to, confirmed by the
@@ -148,14 +297,15 @@ pub fn locate(sys: &dyn System, found: &Found, wanted: Option<&str>) -> Option<L
     Some(Located { package, root, prefix, file, record })
 }
 
-/// npm's update and remove for a global package: `npm install -g
-/// <package>@<tag>` and `npm uninstall -g <package>`. Without npm on PATH,
-/// a hint with the command. `allow_update` is false for a package that is
-/// not published anywhere npm can update it from.
-pub fn actions(npm: Option<&str>, package: &str, tag: &str, allow_update: bool) -> Vec<Action> {
+/// Use the same registry decision for the lookup and the update.
+pub fn actions(npm: Option<&str>, package: &str, tag: &str, policy: &RegistryPolicy) -> Vec<Action> {
     let target = format!("{package}@{tag}");
-    let update = ["install", "-g", target.as_str()];
-    manager_actions(npm, "npm", allow_update.then_some(update.as_slice()), &["uninstall", "-g", package])
+    let mut update = vec!["install", "-g", target.as_str()];
+    if let RegistryPolicy::Custom(registry) = policy {
+        update.extend(["--registry", registry]);
+    }
+    let allowed = !matches!(policy, RegistryPolicy::Protected(_));
+    manager_actions(npm, "npm", allowed.then_some(update.as_slice()), &["uninstall", "-g", package])
 }
 
 /// Claims a command that leads into an npm global package. `npm` is the
@@ -183,17 +333,30 @@ pub fn claim<'a>(sys: &dyn System, npm: Option<&str>, found: &Found) -> Option<M
     if let Some(registry) = &record.registry {
         evidence.push(Evidence::new("registry", registry.clone(), format!("`publishConfig` in {file}")));
     }
-    // A private package is never asked about on the public registry.
-    let unpublished = record.private && record.registry.is_none();
-    if unpublished {
+    let policy = policy(sys, &prefix, &record, None);
+    let unpublished = matches!(policy, RegistryPolicy::Protected(_));
+    if record.private && unpublished {
         evidence.push(Evidence::new("private", "true", format!("`private` in {file}")));
     }
-    let actions = actions(npm, &package, "latest", !unpublished);
+    let custom = match &policy {
+        RegistryPolicy::Custom(registry) => Some(registry.as_str()),
+        _ => None,
+    };
+    if let Some(registry) = custom
+        && record.registry.as_deref() != Some(registry)
+    {
+        evidence.push(Evidence::new("registry", registry.to_string(), "npm's registry configuration"));
+    }
+    let actions = actions(npm, &package, "latest", &policy);
     let main = package.rsplit('/').next().unwrap_or(&package).to_string();
-    let latest = if unpublished {
-        LatestSource::None
-    } else {
-        LatestSource::Job(LatestJobKind::Npm { package: package.clone(), registry: record.registry })
+    let latest = match policy {
+        RegistryPolicy::Public => {
+            LatestSource::Job(LatestJobKind::Npm { package: package.clone(), registry: None, tag: None })
+        }
+        RegistryPolicy::Custom(registry) => {
+            LatestSource::Job(LatestJobKind::Npm { package: package.clone(), registry: Some(registry), tag: None })
+        }
+        RegistryPolicy::Protected(_) => LatestSource::None,
     };
     Some(ManagerClaim {
         group: format!("npm:{}:{package}", kind.key(&prefix)),
@@ -276,7 +439,7 @@ mod tests {
 
     #[test]
     fn builds_npm_commands_or_a_hint() {
-        let run = actions(Some("/usr/bin/npm"), "@openai/codex", "latest", true);
+        let run = actions(Some("/usr/bin/npm"), "@openai/codex", "latest", &RegistryPolicy::Public);
         let commands: Vec<_> = run.iter().map(|action| (action.verb, action.command.join(" "))).collect();
         assert_eq!(
             commands,
@@ -286,11 +449,11 @@ mod tests {
             ]
         );
 
-        let private = actions(Some("/usr/bin/npm"), "tool", "latest", false);
+        let private = actions(Some("/usr/bin/npm"), "tool", "latest", &RegistryPolicy::Protected("private".into()));
         assert_eq!(private.len(), 1);
         assert_eq!(private[0].verb, Verb::Remove);
 
-        let hint = actions(None, "droid", "next", true);
+        let hint = actions(None, "droid", "next", &RegistryPolicy::Public);
         assert_eq!(hint.len(), 1);
         assert_eq!((hint[0].verb, hint[0].how), (Verb::Update, How::Hint));
         assert_eq!(

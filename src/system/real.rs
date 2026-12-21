@@ -47,6 +47,39 @@ impl RealSystem {
         command
     }
 
+    fn capture(&self, request: &RunRequest, tail: bool) -> io::Result<RunOutput> {
+        let mut child = self
+            .command(request.program)
+            .args(request.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let (stdout, stdout_done) = collect(child.stdout.take().expect("stdout is piped"), request.output_cap, tail);
+        let (stderr, stderr_done) = collect(child.stderr.take().expect("stderr is piped"), request.output_cap, tail);
+
+        let deadline = Instant::now() + request.time_limit;
+        let mut timed_out = false;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                timed_out = true;
+                let _ = child.kill();
+                break child.wait()?;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        // A program started by the one we ran can keep the streams open after
+        // it ends. Do not wait for that.
+        let grace = Duration::from_millis(if timed_out { 50 } else { 500 });
+        let _ = stdout_done.recv_timeout(grace);
+        let _ = stderr_done.recv_timeout(grace);
+        let take = |kept: &Arc<Mutex<Vec<u8>>>| kept.lock().map(|kept| kept.clone()).unwrap_or_default();
+        Ok(RunOutput { code: status.code(), stdout: take(&stdout), stderr: take(&stderr), timed_out })
+    }
+
     fn agent(&self) -> &ureq::Agent {
         self.agent.get_or_init(|| {
             let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
@@ -61,9 +94,13 @@ impl RealSystem {
     }
 }
 
-/// Reads a stream to its end, keeping the first `cap` bytes, and reports when
+/// Reads a stream to its end, keeping at most `cap` bytes, and reports when
 /// it is done.
-fn collect<R: Read + Send + 'static>(mut stream: R, cap: usize) -> (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>) {
+fn collect<R: Read + Send + 'static>(
+    mut stream: R,
+    cap: usize,
+    tail: bool,
+) -> (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>) {
     let kept = Arc::new(Mutex::new(Vec::new()));
     let (done, finished) = mpsc::channel();
     let writer = Arc::clone(&kept);
@@ -74,8 +111,15 @@ fn collect<R: Read + Send + 'static>(mut stream: R, cap: usize) -> (Arc<Mutex<Ve
                 Ok(0) | Err(_) => break,
                 Ok(count) => {
                     let mut kept = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let room = cap.saturating_sub(kept.len());
-                    kept.extend_from_slice(&block[..count.min(room)]);
+                    if tail {
+                        let take = count.min(cap);
+                        let discard = (kept.len() + take).saturating_sub(cap);
+                        kept.drain(..discard);
+                        kept.extend_from_slice(&block[count - take..count]);
+                    } else {
+                        let room = cap.saturating_sub(kept.len());
+                        kept.extend_from_slice(&block[..count.min(room)]);
+                    }
                 }
             }
         }
@@ -85,6 +129,10 @@ fn collect<R: Read + Send + 'static>(mut stream: R, cap: usize) -> (Arc<Mutex<Ve
 }
 
 impl System for RealSystem {
+    fn current_exe(&self) -> io::Result<String> {
+        Ok(std::env::current_exe()?.to_string_lossy().into_owned())
+    }
+
     fn kind(&self) -> SystemKind {
         SystemKind::host()
     }
@@ -118,7 +166,16 @@ impl System for RealSystem {
     fn info(&self, path: &str) -> io::Result<FileInfo> {
         let meta = fs::symlink_metadata(path)?;
         let file_type = meta.file_type();
-        let kind = if file_type.is_symlink() {
+        // Directory junctions are reparse points too. Unreadable targets
+        // must not be treated as ordinary personal directories.
+        #[cfg(windows)]
+        let junction = {
+            use std::os::windows::fs::MetadataExt;
+            file_type.is_dir() && meta.file_attributes() & 0x400 != 0
+        };
+        #[cfg(not(windows))]
+        let junction = false;
+        let kind = if file_type.is_symlink() || junction {
             FileKind::Link
         } else if file_type.is_dir() {
             FileKind::Folder
@@ -161,36 +218,25 @@ impl System for RealSystem {
     }
 
     fn run(&self, request: &RunRequest) -> io::Result<RunOutput> {
-        let mut child = self
-            .command(request.program)
-            .args(request.args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let (stdout, stdout_done) = collect(child.stdout.take().expect("stdout is piped"), request.output_cap);
-        let (stderr, stderr_done) = collect(child.stderr.take().expect("stderr is piped"), request.output_cap);
+        self.capture(request, false)
+    }
 
-        let deadline = Instant::now() + request.time_limit;
-        let mut timed_out = false;
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
+    fn fingerprint(&self, path: &str) -> io::Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let mut file = fs::File::open(path)?;
+        let mut digest = Sha256::new();
+        let mut buffer = vec![0; 256 * 1024];
+        loop {
+            let count = file.read(&mut buffer)?;
+            if count == 0 {
+                return Ok(digest.finalize().into());
             }
-            if Instant::now() >= deadline {
-                timed_out = true;
-                let _ = child.kill();
-                break child.wait()?;
-            }
-            thread::sleep(Duration::from_millis(5));
-        };
-        // A program started by the one we ran can keep the streams open after
-        // it ends. Do not wait for that.
-        let grace = Duration::from_millis(if timed_out { 50 } else { 500 });
-        let _ = stdout_done.recv_timeout(grace);
-        let _ = stderr_done.recv_timeout(grace);
-        let take = |kept: &Arc<Mutex<Vec<u8>>>| kept.lock().map(|kept| kept.clone()).unwrap_or_default();
-        Ok(RunOutput { code: status.code(), stdout: take(&stdout), stderr: take(&stderr), timed_out })
+            digest.update(&buffer[..count]);
+        }
+    }
+
+    fn run_tail(&self, request: &RunRequest) -> io::Result<RunOutput> {
+        self.capture(request, true)
     }
 
     fn run_attached(&self, program: &str, args: &[String]) -> io::Result<Option<i32>> {
@@ -262,6 +308,10 @@ impl System for RealSystem {
 
     fn write(&self, path: &str, content: &[u8]) -> io::Result<()> {
         fs::write(path, content)
+    }
+
+    fn write_new(&self, path: &str, content: &[u8]) -> io::Result<()> {
+        fs::File::create_new(path)?.write_all(content)
     }
 
     fn append(&self, path: &str, content: &[u8]) -> io::Result<()> {
@@ -366,14 +416,17 @@ impl System for RealSystem {
         // %NAMES% and written back with its own kind, then a change of a
         // variable of muster's own tells Windows to read the environment
         // again.
-        let script = "$f = $env:MUSTER_ADD_TO_PATH; \
+        let script = "$ErrorActionPreference = 'Stop'; $f = $env:MUSTER_ADD_TO_PATH; \
             $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true); \
             $p = [string]$k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); \
             $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString; \
             if ($p -ne '') { $kind = $k.GetValueKind('Path') }; \
             $parts = @($p -split ';' | Where-Object { $_.Trim() -ne '' }); \
             if (@($parts | Where-Object { $_.Trim().TrimEnd('\\') -ieq $f.TrimEnd('\\') }).Count -gt 0) { 'present'; exit 0 }; \
-            $k.SetValue('Path', ((@($f) + $parts) -join ';'), $kind); \
+            $expected = (@($f) + $parts) -join ';'; \
+            $k.SetValue('Path', $expected, $kind); \
+            $actual = $k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); \
+            if ($actual -cne $expected) { throw 'The user Path was not saved' }; \
             [Environment]::SetEnvironmentVariable('MUSTER_PATH_CHANGED', '1', 'User'); \
             [Environment]::SetEnvironmentVariable('MUSTER_PATH_CHANGED', $null, 'User'); \
             'added'";
@@ -391,6 +444,19 @@ impl System for RealSystem {
                 let error = error.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("no reason was given");
                 Err(io::Error::other(format!("PowerShell could not change the user Path: {error}")))
             }
+        }
+    }
+}
+
+#[test]
+fn probes_keep_the_prefix_and_actions_keep_the_tail() {
+    for tail in [false, true] {
+        for cap in [0, 21, 65536] {
+            let data = [vec![b'a'; 100_000], b"final error".to_vec()].concat();
+            let (bytes, done) = collect(io::Cursor::new(data.clone()), cap, tail);
+            done.recv().unwrap();
+            let expected = if tail { &data[data.len() - cap..] } else { &data[..cap] };
+            assert_eq!(bytes.lock().unwrap().as_slice(), expected);
         }
     }
 }

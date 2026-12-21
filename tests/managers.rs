@@ -11,7 +11,7 @@ use muster::actions::{self, Output, Plan, plan};
 use muster::catalog::Catalog;
 use muster::checks::Options;
 use muster::managers::cargo::index_path;
-use muster::managers::nvm;
+use muster::managers::{mise, nvm, winget};
 use muster::model::{How, InstallKind, Item, Kind, LatestState, Owner, Report, StatusWord, Verb};
 use muster::output::table::{self, is_managed};
 use muster::platform::{Dirs, SystemKind};
@@ -566,6 +566,12 @@ fn a_package_published_to_its_own_registry_is_checked_there() {
     let (sys, report) = gather(sys);
     let lint = row(&report, "corp-lint");
     assert_eq!((lint.status.word, lint.latest.source.as_deref()), (StatusWord::Current, Some("npm.corp.example")));
+    let update = lint.action(Verb::Update).expect("an update");
+    assert!(
+        update.command.windows(2).any(|pair| pair[0] == "--registry" && pair[1] == "https://npm.corp.example"),
+        "{:?}",
+        update.command
+    );
     assert!(!sys.fetched().iter().any(|url| url.contains("registry.npmjs.org/-/package/@corp")), "{:?}", sys.fetched());
 }
 
@@ -850,11 +856,11 @@ fn a_crate_from_cargo_install_is_read_from_cargo_s_record() {
     assert_eq!(rg.latest.source.as_deref(), Some("crates.io"));
     assert_eq!(
         rg.action(Verb::Update).map(|action| action.command.clone()),
-        Some(vec![cargo.clone(), "install".into(), "ripgrep".into()])
+        Some(vec![cargo.clone(), "install".into(), "--root".into(), "/home/sam/.cargo".into(), "ripgrep".into()])
     );
     assert_eq!(
         rg.action(Verb::Remove).map(|action| action.command.clone()),
-        Some(vec![cargo.clone(), "uninstall".into(), "ripgrep".into()])
+        Some(vec![cargo.clone(), "uninstall".into(), "--root".into(), "/home/sam/.cargo".into(), "ripgrep".into()])
     );
     assert_eq!(row(&report, "bat").status.word, StatusWord::Current);
 
@@ -868,7 +874,7 @@ fn a_crate_from_cargo_install_is_read_from_cargo_s_record() {
     assert!(tool.action(Verb::Update).is_none());
     assert_eq!(
         tool.action(Verb::Remove).map(|action| action.command.clone()),
-        Some(vec![cargo, "uninstall".into(), "my-tool".into()])
+        Some(vec![cargo, "uninstall".into(), "--root".into(), "/home/sam/.cargo".into(), "my-tool".into()])
     );
 
     // rustup's commands are not in cargo's record and stay with rustup.
@@ -890,7 +896,7 @@ fn a_crate_is_built_again_to_update_it() {
             path: "/home/sam/.cargo/.crates2.json".to_string(),
             text: CRATES2.replace("ripgrep 14.1.1", "ripgrep 14.2.0"),
         }],
-        ..run(&format!("{CARGO_BIN}/cargo"), &["install", "ripgrep"])
+        ..run(&format!("{CARGO_BIN}/cargo"), &["install", "--root", "/home/sam/.cargo", "ripgrep"])
     });
     let (sys, report) = gather(sys);
     let plan = plan_of(&sys, row(&report, "rg"), Verb::Update);
@@ -927,7 +933,16 @@ fn a_crate_on_windows_is_named_without_exe() {
     let rg = row_at(&report, &format!(r"{bin}\rg.exe"));
     assert_eq!((rg.install.kind, installed(rg)), (InstallKind::Cargo, "14.1.1"));
     let update = rg.action(Verb::Update).expect("cargo updates it");
-    assert_eq!(update.command, [format!(r"{bin}\cargo.exe"), "install".to_string(), "ripgrep".to_string()]);
+    assert_eq!(
+        update.command,
+        [
+            format!(r"{bin}\cargo.exe"),
+            "install".to_string(),
+            "--root".to_string(),
+            r"C:\Users\sam\.cargo".to_string(),
+            "ripgrep".to_string()
+        ]
+    );
     assert!(row_at(&report, &format!(r"{bin}\cargo.exe")).actions.is_empty());
 }
 
@@ -1413,4 +1428,404 @@ fn rustup_on_windows_collapses_its_exe_copies() {
     }
     let blocked = plan_of(&sys, rust, Verb::Update).blocked.expect("current");
     assert!(blocked.contains("is current (1.100.1)"), "{blocked}");
+}
+
+// Review fixes: winget verification and copying
+
+#[test]
+fn a_shadowed_winget_is_not_used() {
+    let mut sys = fixture("windows");
+    let fake = r"C:\Users\sam\first\winget.exe";
+    sys.add_file(fake, "MZ this is not winget");
+    let path = sys.env("PATH").unwrap_or_default();
+    sys.set_env("Path", &format!(r"C:\Users\sam\first;{path}"));
+    let (sys, report) = gather(sys);
+    let gh = row(&report, "GitHub CLI");
+    let update = gh.action(Verb::Update).expect("a hint");
+    assert_eq!(update.how, How::Hint, "{:?}", update);
+    assert!(
+        update.text.as_deref().is_some_and(|text| text.contains("winget was not found on PATH")),
+        "{:?}",
+        update.text
+    );
+    let helm = row(&report, "Helm");
+    assert!(helm.action(Verb::Adopt).is_some_and(|action| action.how == How::Hint), "{:?}", helm.actions);
+    assert!(!sys.ran().iter().any(|line| line.contains("winget")), "{:?}", sys.ran());
+    assert!(!sys.fetched().iter().any(|url| url.contains("winget")), "{:?}", sys.fetched());
+}
+
+#[test]
+fn find_new_copy_refuses_a_link_back_to_the_hand_copy() {
+    let hand = r"C:\Users\sam\tools\helm.exe";
+    let link = r"C:\Users\sam\AppData\Local\Microsoft\WinGet\Links\helm.exe";
+    let package = r"C:\Users\sam\AppData\Local\Microsoft\WinGet\Packages\Helm.Helm_x\helm.exe";
+    let mut sys = fixture("windows");
+    sys.add_link(link, hand);
+    let catalog = catalog();
+    let entry = catalog.entry("helm").expect("helm");
+    let dirs = Dirs::read(&sys);
+    assert_eq!(winget::find_new_copy(&sys, &dirs, entry, "Helm.Helm", "helm", hand), None);
+
+    sys.add_file(package, "\u{0}helm.sh/helm/v4\u{0}");
+    sys.add_link(link, package);
+    assert_eq!(winget::find_new_copy(&sys, &dirs, entry, "Helm.Helm", "helm", hand), Some(link.to_string()));
+}
+
+// Review fixes: mise
+
+#[test]
+fn mise_does_not_overwrite_a_startup_file_it_cannot_read() {
+    let mut sys = linux("/home/sam/.local/bin");
+    sys.set_env("SHELL", "/bin/bash");
+    sys.add_folder("/home/sam/.bashrc");
+    let dirs = Dirs::read(&sys);
+    let error = mise::ensure_shims_on_path(&sys, &dirs, SHIMS).expect_err("it cannot read the file");
+    assert!(error.contains("could not be read"), "{error}");
+    assert_eq!(sys.info("/home/sam/.bashrc").unwrap().kind, muster::system::FileKind::Folder);
+}
+
+#[test]
+fn a_listed_mise_tool_without_a_latest_version_is_not_current() {
+    let mut sys = with_mise(MISE_PATH);
+    let outdated = r#"{"gh": {"latest": "2.106.0"}, "jq": {"latest": null}, "helm": {"name": "helm"}}"#;
+    sys.add_run(answer(MISE, &["outdated", "--global", "--json"], outdated));
+    let (_, report) = gather(sys);
+    assert_eq!(row(&report, "GitHub CLI").status.word, StatusWord::UpdateAvailable);
+    for name in ["jq", "Helm"] {
+        let item = row(&report, name);
+        assert_eq!(item.status.word, StatusWord::NotChecked, "{name}: {:?}", item.status);
+        assert!(item.status.reason.contains("without a latest version"), "{name}: {}", item.status.reason);
+    }
+    assert_eq!(row(&report, "uv").status.word, StatusWord::Current, "absent from outdated is current");
+}
+
+#[test]
+fn an_npm_global_inside_mise_node_is_not_a_node_companion() {
+    let node_install = format!("{INSTALLS}/node/22.0.0");
+    let mut sys = linux(&format!("{node_install}/bin:/home/sam/.local/bin"));
+    sys.add_file(MISE, "\u{0}ELF see https://mise.jdx.dev for help\u{0}");
+    sys.add_simple_run(MISE, &["--version"], "2026.12.6 linux-x64 (2026-12-01)\n");
+    sys.add_web(FakeWeb {
+        url: "https://github.com/jdx/mise/releases/latest".to_string(),
+        location: Some("https://github.com/jdx/mise/releases/tag/v2026.12.6".to_string()),
+        ..FakeWeb::default()
+    });
+    sys.add_file(&format!("{node_install}/bin/node"), "\u{0}ELF");
+    sys.add_file(&format!("{node_install}/bin/npm"), "#!/bin/sh\n");
+    sys.add_file(
+        &format!("{node_install}/lib/node_modules/prettier/package.json"),
+        r#"{"name": "prettier", "version": "3.6.2"}"#,
+    );
+    sys.add_file(&format!("{node_install}/lib/node_modules/prettier/bin/prettier.cjs"), "#!/usr/bin/env node\n");
+    sys.add_link(&format!("{node_install}/bin/prettier"), "../lib/node_modules/prettier/bin/prettier.cjs");
+    sys.add_simple_run(MISE, &["ls", "--global", "--json"], &listed(&[("node", "22.0.0", "latest")]));
+    sys.add_simple_run(MISE, &["outdated", "--global", "--json"], "{}");
+    sys.add_web(web("https://registry.npmjs.org/-/package/prettier/dist-tags", r#"{"latest": "3.6.2"}"#));
+    let (_, report) = gather(sys);
+    let prettier = row(&report, "prettier");
+    assert_eq!(
+        (&prettier.owner, prettier.install.kind, prettier.install.package.as_deref()),
+        (&Owner::Npm, InstallKind::Npm, Some("prettier"))
+    );
+    assert_eq!(prettier.status.word, StatusWord::Current);
+    assert_eq!(row(&report, "node").install.kind, InstallKind::Mise);
+}
+
+// Review fixes: cargo roots and uv/cargo ownership
+
+#[test]
+fn cargo_actions_bind_the_selected_install_root() {
+    let root = "/opt/cargo-root";
+    let mut sys = fixture("linux-wsl");
+    sys.set_env("CARGO_INSTALL_ROOT", root);
+    let path = sys.env("PATH").unwrap_or_default();
+    sys.set_env("PATH", &format!("{root}/bin:{path}"));
+    sys.add_file(&format!("{root}/.crates2.json"), CRATES2);
+    for name in ["rg", "bat", "my-tool"] {
+        sys.add_file(&format!("{root}/bin/{name}"), "\u{0}ELF");
+    }
+    sys.add_web(web("https://index.crates.io/ri/pg/ripgrep", RIPGREP_INDEX));
+    sys.add_web(web("https://index.crates.io/3/b/bat", r#"{"name":"bat","vers":"0.26.0","yanked":false}"#));
+    let (_, report) = gather(sys);
+    let cargo = format!("{CARGO_BIN}/cargo");
+    let rg = row(&report, "rg");
+    assert_eq!(rg.install.prefix.as_deref(), Some(root));
+    assert_eq!(
+        rg.action(Verb::Update).map(|action| action.command.clone()),
+        Some(vec![cargo.clone(), "install".into(), "--root".into(), root.into(), "ripgrep".into()])
+    );
+    assert_eq!(
+        row(&report, "my-tool").action(Verb::Remove).map(|action| action.command.clone()),
+        Some(vec![cargo, "uninstall".into(), "--root".into(), root.into(), "my-tool".into()])
+    );
+
+    let config_root = "/home/sam/custom-cargo";
+    let mut sys = fixture("linux-wsl");
+    sys.add_file("/home/sam/.cargo/config.toml", &format!("[install]\nroot = \"{config_root}\"\n"));
+    let path = sys.env("PATH").unwrap_or_default();
+    sys.set_env("PATH", &format!("{config_root}/bin:{path}"));
+    sys.add_file(&format!("{config_root}/.crates2.json"), CRATES2);
+    for name in ["rg", "bat", "my-tool"] {
+        sys.add_file(&format!("{config_root}/bin/{name}"), "\u{0}ELF");
+    }
+    sys.add_web(web("https://index.crates.io/ri/pg/ripgrep", RIPGREP_INDEX));
+    sys.add_web(web("https://index.crates.io/3/b/bat", r#"{"name":"bat","vers":"0.26.0","yanked":false}"#));
+    let (_, report) = gather(sys);
+    assert_eq!(
+        row(&report, "rg").action(Verb::Update).map(|action| action.command.clone()),
+        Some(vec![
+            format!("{CARGO_BIN}/cargo"),
+            "install".into(),
+            "--root".into(),
+            config_root.into(),
+            "ripgrep".into()
+        ])
+    );
+}
+
+#[test]
+fn cargo_installed_uv_keeps_cargo_actions_and_catalog_identity() {
+    let mut sys = fixture("linux-wsl");
+    sys.delete("/home/sam/.local/bin/uv");
+    let cargo_bin = "/home/sam/.cargo/bin";
+    let path = sys.env("PATH").unwrap_or_default();
+    sys.set_env("PATH", &format!("{cargo_bin}:{path}"));
+    sys.add_file(
+        "/home/sam/.cargo/.crates2.json",
+        r#"{"installs": {"uv 0.13.5 (registry+https://github.com/rust-lang/crates.io-index)": {"bins": ["uv"]}}}"#,
+    );
+    sys.add_file(&format!("{cargo_bin}/uv"), "\u{0}ELF astral-sh/uv\u{0}");
+    sys.add_web(web("https://index.crates.io/2/uv", r#"{"name":"uv","vers":"0.14.0","yanked":false}"#));
+    let (sys, report) = gather(sys);
+    let uv = row_at(&report, &format!("{cargo_bin}/uv"));
+    assert_eq!(uv.name, "uv");
+    assert_eq!(uv.catalog.as_deref(), Some("uv"));
+    assert_eq!(uv.owner, Owner::Manager { id: "cargo".into(), name: "cargo".into() });
+    assert_eq!((uv.install.kind, uv.install.package.as_deref()), (InstallKind::Cargo, Some("uv")));
+    assert_eq!(installed(uv), "0.13.5");
+    assert_eq!(
+        uv.action(Verb::Update).map(|action| action.command.clone()),
+        Some(vec![
+            format!("{CARGO_BIN}/cargo"),
+            "install".into(),
+            "--root".into(),
+            "/home/sam/.cargo".into(),
+            "uv".into()
+        ])
+    );
+    assert!(sys.fetched().iter().any(|url| url.contains("index.crates.io/2/uv")), "{:?}", sys.fetched());
+    assert!(!sys.fetched().iter().any(|url| url.contains("astral-sh/uv")), "{:?}", sys.fetched());
+}
+
+#[test]
+fn freehand_is_a_uv_agent_only_with_its_receipt_and_link() {
+    let bin = "/home/sam/.local/bin";
+    let mut sys = fixture("linux-wsl");
+    let receipt = r#"[tool]
+requirements = [{ name = "freehand-ai", git = "https://example.org/repo.git" }]
+entrypoints = [
+  { name = "freehand", install-path = "/home/sam/.local/bin/freehand", from = "freehand-ai" },
+]
+"#;
+    sys.add_file(&format!("{UV_TOOLS}/freehand-ai/uv-receipt.toml"), receipt);
+    sys.add_file(&format!("{UV_TOOLS}/freehand-ai/bin/freehand"), "\u{0}ELF");
+    sys.add_file(
+        &format!("{UV_TOOLS}/freehand-ai/lib/python3.12/site-packages/freehand_ai-0.4.0.dist-info/METADATA"),
+        &metadata("freehand-ai", "0.4.0"),
+    );
+    sys.add_link(&format!("{bin}/freehand"), &format!("{UV_TOOLS}/freehand-ai/bin/freehand"));
+    let (sys, report) = gather(sys);
+    let freehand = row(&report, "Freehand");
+    assert_eq!(freehand.kind, Kind::Agent);
+    assert_eq!(freehand.catalog.as_deref(), Some("freehand"));
+    assert_eq!(freehand.owner, Owner::Manager { id: "uv-tools".into(), name: "uv tool".into() });
+    assert_eq!(
+        (freehand.install.kind, freehand.install.package.as_deref()),
+        (InstallKind::UvTool, Some("freehand-ai"))
+    );
+    assert_eq!(installed(freehand), "0.4.0");
+    assert_eq!(freehand.latest.state, LatestState::NoSource);
+    assert!(
+        !sys.fetched().iter().any(|url| url.contains("pypi.org") && url.contains("freehand")),
+        "{:?}",
+        sys.fetched()
+    );
+
+    let mut plain = fixture("linux-wsl");
+    plain.add_file(&format!("{bin}/freehand"), "\u{0}ELF not verified\u{0}");
+    let (_, report) = gather(plain);
+    let plain_row = row_at(&report, &format!("{bin}/freehand"));
+    assert_eq!(plain_row.catalog, None);
+    assert_eq!(plain_row.likely, ["freehand"]);
+    assert_ne!(plain_row.owner, Owner::Manager { id: "uv-tools".into(), name: "uv tool".into() });
+}
+
+#[test]
+fn freehand_is_recognized_from_a_windows_uv_receipt_in_a_custom_tools_directory() {
+    let mut sys = fixture("windows");
+    sys.set_env("UV_TOOL_DIR", r"C:\Tools");
+    sys.add_file(r"C:\Users\sam\tools\freehand.exe", "MZ");
+    sys.add_file(
+        r"C:\Tools\freehand-ai\uv-receipt.toml",
+        r#"[tool]
+requirements = [{name="freehand-ai", git="https://example.org/repo.git"}]
+entrypoints = [{name="freehand", from="freehand-ai", install-path='C:\Users\sam\tools\freehand.exe'}]
+"#,
+    );
+    sys.add_file(
+        r"C:\Tools\freehand-ai\Lib\site-packages\freehand_ai-0.1.6.dist-info\METADATA",
+        &metadata("freehand-ai", "0.1.6"),
+    );
+    let (sys, report) = gather(sys);
+    let item = row(&report, "Freehand");
+    assert_eq!((item.kind, item.install.kind), (Kind::Agent, InstallKind::UvTool));
+    assert_eq!(installed(item), "0.1.6");
+    assert!(!sys.fetched().iter().any(|url| url.contains("freehand")));
+}
+
+#[test]
+fn uv_private_indexes_in_tool_options_disable_pypi() {
+    let mut sys = with_uv_tools();
+    let plain = receipt("ruff", &["/home/sam/.local/bin/ruff"]);
+    let receipt = format!("{plain}\n[tool.options]\nindex-url='https://internal.example/simple'\n");
+    sys.add_file(&format!("{UV_TOOLS}/ruff/uv-receipt.toml"), &receipt);
+    let (sys, report) = gather(sys);
+    assert_eq!(row(&report, "ruff").latest.state, LatestState::NoSource);
+    assert!(!sys.fetched().iter().any(|url| url.contains("pypi.org/pypi/ruff")));
+}
+
+#[test]
+fn a_local_uv_tool_is_not_looked_up_on_pypi() {
+    let bin = "/home/sam/.local/bin";
+    let mut sys = fixture("linux-wsl");
+    let receipt = r#"[tool]
+requirements = [{ name = "localtool", path = "/home/sam/src/localtool" }]
+entrypoints = [
+  { name = "localtool", install-path = "/home/sam/.local/bin/localtool", from = "localtool" },
+]
+"#;
+    sys.add_file(&format!("{UV_TOOLS}/localtool/uv-receipt.toml"), receipt);
+    sys.add_file(&format!("{UV_TOOLS}/localtool/bin/localtool"), "\u{0}ELF");
+    sys.add_file(
+        &format!("{UV_TOOLS}/localtool/lib/python3.12/site-packages/localtool-1.0.0.dist-info/METADATA"),
+        &metadata("localtool", "1.0.0"),
+    );
+    sys.add_link(&format!("{bin}/localtool"), &format!("{UV_TOOLS}/localtool/bin/localtool"));
+    let (sys, report) = gather(sys);
+    let tool = row(&report, "localtool");
+    assert_eq!(tool.install.kind, InstallKind::UvTool);
+    assert_eq!(tool.latest.state, LatestState::NoSource);
+    assert!(!sys.fetched().iter().any(|url| url.contains("pypi.org/pypi/localtool")), "{:?}", sys.fetched());
+}
+
+// Review fixes: npm privacy and custom registries
+
+#[test]
+fn catalog_codex_keeps_a_private_package_off_the_public_registry() {
+    let mut sys = fixture("windows");
+    let package = r"C:\Users\sam\AppData\Roaming\npm\node_modules\@openai\codex\package.json";
+    sys.add_file(package, r#"{"name": "@openai/codex", "version": "0.166.0", "private": true}"#);
+    let (sys, report) = gather(sys);
+    let codex = row(&report, "Codex CLI");
+    assert_eq!(codex.owner, Owner::Npm);
+    assert_eq!(codex.latest.state, LatestState::NoSource);
+    assert!(codex.action(Verb::Update).is_none());
+    assert!(codex.action(Verb::Remove).is_some());
+    assert!(!sys.fetched().iter().any(|url| url.contains("@openai%2fcodex")), "{:?}", sys.fetched());
+}
+
+#[test]
+fn a_scoped_npmrc_registry_pins_codex_updates_without_public_lookup() {
+    let mut sys = fixture("windows");
+    sys.add_file(r"C:\Users\sam\.npmrc", "@openai:registry=https://npm.corp.example/\r\n");
+    sys.add_web(web("https://npm.corp.example/-/package/@openai%2fcodex/dist-tags", r#"{"latest": "0.167.0"}"#));
+    let (sys, report) = gather(sys);
+    let codex = row(&report, "Codex CLI");
+    assert_eq!(
+        (codex.latest.version.as_deref(), codex.latest.source.as_deref()),
+        (Some("0.167.0"), Some("npm.corp.example"))
+    );
+    let update = codex.action(Verb::Update).expect("an update");
+    assert!(
+        update.command.windows(2).any(|pair| pair[0] == "--registry" && pair[1] == "https://npm.corp.example"),
+        "{:?}",
+        update.command
+    );
+    assert!(
+        !sys.fetched().iter().any(|url| url.contains("registry.npmjs.org/-/package/@openai%2fcodex")),
+        "{:?}",
+        sys.fetched()
+    );
+}
+
+#[test]
+fn an_env_scoped_registry_overrides_npmrc_for_codex() {
+    let mut sys = fixture("windows");
+    sys.add_file(r"C:\Users\sam\.npmrc", "@openai:registry=https://file.corp.example/\r\n");
+    sys.set_env("npm_config_@openai:registry", "https://env.corp.example/");
+    sys.add_web(web("https://env.corp.example/-/package/@openai%2fcodex/dist-tags", r#"{"latest": "0.168.0"}"#));
+    let (sys, report) = gather(sys);
+    let codex = row(&report, "Codex CLI");
+    assert_eq!(codex.latest.version.as_deref(), Some("0.168.0"));
+    assert_eq!(codex.latest.source.as_deref(), Some("env.corp.example"));
+    assert!(
+        !sys.fetched().iter().any(
+            |url| url.contains("file.corp.example") || url.contains("registry.npmjs.org/-/package/@openai%2fcodex")
+        ),
+        "{:?}",
+        sys.fetched()
+    );
+}
+
+#[test]
+fn npm_global_scope_beats_default_and_a_registry_with_credentials_is_never_used() {
+    let mut sys = fixture("windows");
+    sys.set_env("NPM_CONFIG_GLOBALCONFIG", r"C:\npm\config");
+    sys.add_file(r"C:\npm\config", "@openai:registry=https://user:password@private.example/");
+    sys.add_file(r"C:\Users\sam\.npmrc", "registry=https://registry.npmjs.org/");
+    let (sys, report) = gather(sys);
+    let codex = row(&report, "Codex CLI");
+    assert_eq!(codex.latest.state, LatestState::NoSource);
+    assert!(codex.action(Verb::Update).is_none());
+    assert!(!format!("{codex:?}").contains("password"));
+    assert!(!sys.fetched().iter().any(|url| url.contains("codex")));
+}
+
+#[test]
+fn a_non_https_npm_registry_never_falls_back_to_public() {
+    let mut sys = fixture("windows");
+    sys.add_file(r"C:\Users\sam\.npmrc", "@openai:registry=http://insecure.example/\r\n");
+    let (sys, report) = gather(sys);
+    let codex = row(&report, "Codex CLI");
+    assert_eq!(codex.latest.state, LatestState::NoSource);
+    assert!(codex.action(Verb::Update).is_none());
+    assert!(codex.action(Verb::Remove).is_some());
+    assert!(
+        !sys.fetched().iter().any(|url| url.contains("@openai%2fcodex") || url.contains("insecure.example")),
+        "{:?}",
+        sys.fetched()
+    );
+}
+
+#[test]
+fn disagreeing_custom_npm_registries_refuse_codex_lookup_and_update() {
+    let mut sys = fixture("windows");
+    let package = r"C:\Users\sam\AppData\Roaming\npm\node_modules\@openai\codex\package.json";
+    sys.add_file(
+        package,
+        r#"{"name": "@openai/codex", "version": "0.166.0", "publishConfig": {"registry": "https://pkg.corp.example"}}"#,
+    );
+    sys.add_file(r"C:\Users\sam\.npmrc", "@openai:registry=https://file.corp.example/\r\n");
+    let (sys, report) = gather(sys);
+    let codex = row(&report, "Codex CLI");
+    assert_eq!(codex.latest.state, LatestState::NoSource);
+    assert!(codex.action(Verb::Update).is_none());
+    assert!(codex.action(Verb::Remove).is_some());
+    assert!(
+        !sys.fetched().iter().any(|url| {
+            url.contains("@openai%2fcodex") || url.contains("pkg.corp.example") || url.contains("file.corp.example")
+        }),
+        "{:?}",
+        sys.fetched()
+    );
 }

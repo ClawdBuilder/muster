@@ -6,6 +6,7 @@
 //! is run.
 
 use super::{LatestSource, ManagerClaim, manager_actions};
+use crate::catalog::Catalog;
 use crate::latest::{self, LIMIT};
 use crate::model::{Evidence, Install, InstallKind, Installed, Latest, Owner};
 use crate::platform::{Dirs, SystemKind};
@@ -52,9 +53,53 @@ struct Tool {
     package: String,
     /// The commands uv put on PATH, as written in the receipt.
     entrypoints: Vec<String>,
+    /// A package name in the receipt, independently of the folder name.
+    verified: bool,
+    /// True only when the receipt clearly names a package from the public
+    /// PyPI index alone.
+    public_pypi: bool,
     /// The installed version and the file it was read from, or why it could
     /// not be read.
     version: Result<(String, String), String>,
+}
+
+fn is_public_index(value: &str) -> bool {
+    matches!(value.trim().trim_end_matches('/'), "https://pypi.org/simple" | "https://pypi.org")
+}
+
+fn requirement_is_public(req: &toml::Table) -> bool {
+    for (key, value) in req {
+        match key.as_str() {
+            "name" | "extras" | "marker" | "features" => {}
+            "specifier" if value.as_str().is_some_and(|s| !s.contains([':', '/', '@'])) => {}
+            "editable" => {
+                if value.as_bool() != Some(false) {
+                    return false;
+                }
+            }
+            "index" | "registry" => {
+                let Some(url) = value.as_str() else { return false };
+                if !is_public_index(url) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn public_options(table: &toml::Table) -> bool {
+    table.iter().all(|(key, value)| match key.as_str() {
+        "index" | "default-index" | "index-url" | "registry" => value.as_str().is_some_and(is_public_index),
+        "options" => value.as_table().is_some_and(public_options),
+        "requirements" | "entrypoints" => true,
+        "no-index" => value.as_bool() == Some(false),
+        _ => {
+            !key.contains("index")
+                && !matches!(key.as_str(), "find-links" | "sources" | "source" | "path" | "git" | "url")
+        }
+    })
 }
 
 /// What muster read about `uv tool`.
@@ -69,38 +114,70 @@ impl Inventory {
     pub fn load(sys: &dyn System, dirs: &Dirs, uv: Option<String>) -> Option<Inventory> {
         let kind = sys.kind();
         let root = tools_folder(sys, dirs)?;
+        let private_index_env = [
+            "UV_DEFAULT_INDEX",
+            "UV_INDEX_URL",
+            "UV_INDEX",
+            "UV_EXTRA_INDEX_URL",
+            "UV_FIND_LINKS",
+            "UV_NO_INDEX",
+            "PIP_INDEX_URL",
+            "PIP_EXTRA_INDEX_URL",
+        ]
+        .into_iter()
+        .filter_map(|key| sys.env(key))
+        .any(|value| !value.trim().is_empty() && !is_public_index(&value));
         let mut tools = Vec::new();
         for name in sys.list(&root).ok()? {
             let folder = kind.join(&root, &name);
             let receipt = kind.join(&folder, "uv-receipt.toml");
-            let Ok(content) = sys.read(&receipt, FILE_CAP) else { continue };
-            let table: toml::Table = String::from_utf8_lossy(&content).parse().unwrap_or_default();
+            let Ok(content) = sys.read(&receipt, FILE_CAP + 1) else { continue };
+            if content.len() > FILE_CAP {
+                continue;
+            }
+            let Some(table) = std::str::from_utf8(&content).ok().and_then(|text| text.parse::<toml::Table>().ok())
+            else {
+                continue;
+            };
             let tool = table.get("tool");
-            let package = tool
-                .and_then(|tool| tool.get("requirements"))
-                .and_then(toml::Value::as_array)
+            let requirements = tool.and_then(|tool| tool.get("requirements")).and_then(toml::Value::as_array);
+            let requirement = requirements
+                .filter(|requirements| requirements.len() == 1)
                 .and_then(|requirements| requirements.first())
+                .and_then(toml::Value::as_table);
+            let requirement_name = requirement
                 .and_then(|first| first.get("name"))
                 .and_then(toml::Value::as_str)
-                .unwrap_or(&name)
-                .to_string();
-            let entrypoints = tool
-                .and_then(|tool| tool.get("entrypoints"))
-                .and_then(toml::Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|entry| entry.get("install-path").and_then(toml::Value::as_str))
-                .map(|path| kind.clean(path))
-                .collect();
+                .filter(|package| is_python_package(package));
+            let package = requirement_name.unwrap_or(&name).to_string();
+            let entrypoint_values =
+                tool.and_then(|tool| tool.get("entrypoints")).and_then(toml::Value::as_array).into_iter().flatten();
+            let mut entrypoints = Vec::new();
+            let mut entrypoints_agree = true;
+            for entry in entrypoint_values {
+                if let Some(path) = entry.get("install-path").and_then(toml::Value::as_str) {
+                    entrypoints.push(kind.clean(path));
+                }
+                if let Some(from) = entry.get("from").and_then(toml::Value::as_str)
+                    && normalised(from) != normalised(&package)
+                {
+                    entrypoints_agree = false;
+                }
+            }
+            let verified = requirement_name.is_some() && entrypoints_agree;
+            let public_pypi = verified
+                && requirement.is_some_and(requirement_is_public)
+                && tool.and_then(toml::Value::as_table).is_some_and(public_options)
+                && !private_index_env;
             let version = read_version(sys, &folder, &package);
-            tools.push(Tool { folder, package, entrypoints, version });
+            tools.push(Tool { folder, package, entrypoints, verified, public_pypi, version });
         }
         Some(Inventory { tools, uv })
     }
 
     /// Claims a command that uv put on PATH: a link into a tool's folder, or
     /// a file a receipt names.
-    pub fn claim<'a>(&self, sys: &dyn System, found: &Found) -> Option<ManagerClaim<'a>> {
+    pub fn claim<'a>(&self, sys: &dyn System, catalog: &'a Catalog, found: &Found) -> Option<ManagerClaim<'a>> {
         let kind = sys.kind();
         let paths = || std::iter::once(&found.path).chain(&found.also);
         let tool = self.tools.iter().find(|tool| {
@@ -131,13 +208,18 @@ impl Inventory {
         } else {
             Vec::new()
         };
-        let latest =
-            if safe { LatestSource::Job(LatestJobKind::PyPi { package: package.clone() }) } else { LatestSource::None };
+        let latest = if safe && tool.public_pypi {
+            LatestSource::Job(LatestJobKind::PyPi { package: package.clone() })
+        } else {
+            LatestSource::None
+        };
         Some(ManagerClaim {
             group: format!("uv:{}", kind.key(&tool.folder)),
             main: kind.file_name(&tool.folder),
             display_name: None,
-            entry: None,
+            entry: catalog.entries_named(kind, &found.name).into_iter().find(|entry| {
+                tool.verified && entry.uv_tool.as_ref().is_some_and(|name| normalised(name) == normalised(package))
+            }),
             owner: Owner::Manager { id: "uv-tools".to_string(), name: "uv tool".to_string() },
             install: Install {
                 kind: InstallKind::UvTool,
@@ -175,8 +257,10 @@ fn read_version(sys: &dyn System, folder: &str, package: &str) -> Result<(String
     for site in &sites {
         for name in sys.list(site).unwrap_or_default() {
             let Some(stem) = name.strip_suffix(".dist-info") else { continue };
-            let Some((dist, _)) = stem.split_once('-') else { continue };
-            if normalised(dist) != wanted {
+            if !stem
+                .match_indices('-')
+                .any(|(at, _)| at > 0 && at + 1 < stem.len() && normalised(&stem[..at]) == wanted)
+            {
                 continue;
             }
             let file = kind.join(&kind.join(site, &name), "METADATA");

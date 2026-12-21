@@ -112,13 +112,6 @@ struct Listed {
     active: bool,
 }
 
-/// One entry of `mise outdated --global --json`.
-#[derive(Deserialize)]
-struct Outdated {
-    #[serde(default)]
-    latest: Option<String>,
-}
-
 /// What muster read about mise.
 pub struct Inventory {
     /// The mise program, when the catalog identified it.
@@ -200,6 +193,16 @@ impl Inventory {
         let Some(tool) = tool else {
             return in_shims.then(|| ManagerClaim::passive(owner, found, "managed by mise".to_string()));
         };
+        // An npm global installed inside mise's Node keeps npm's ownership
+        // instead of becoming a passive companion of Node.
+        let is_node = short_name(&tool.name).eq_ignore_ascii_case("node");
+        if is_node
+            && !in_shims
+            && !matches!(found.name.to_ascii_lowercase().as_str(), "node" | "npm" | "npx" | "corepack")
+            && super::npm::locate(sys, found, None).is_some()
+        {
+            return None;
+        }
 
         let entry = catalog_entry(kind, catalog, tool, &found.name);
         let place = if in_shims {
@@ -376,7 +379,7 @@ fn channel_of(requested: &Option<String>) -> Option<String> {
 pub fn check_latest(sys: &dyn System, batch: &LatestBatch) -> Vec<(String, Latest, Vec<Evidence>)> {
     let command = "`mise outdated --global --json`";
     let answer = ask(sys, &batch.program, &["outdated", "--global", "--json"], OUTDATED_LIMIT).and_then(|answer| {
-        serde_json::from_slice::<BTreeMap<String, Outdated>>(&answer)
+        serde_json::from_slice::<BTreeMap<String, serde_json::Value>>(&answer)
             .map_err(|_| format!("the answer of {command} is not the JSON muster expects"))
     });
     batch
@@ -387,13 +390,18 @@ pub fn check_latest(sys: &dyn System, batch: &LatestBatch) -> Vec<(String, Lates
                 Ok(outdated) => outdated,
                 Err(reason) => return (tool.id.clone(), Latest::not_checked(reason.clone()), Vec::new()),
             };
-            let newer = outdated.get(&tool.tool).and_then(|entry| entry.latest.clone());
-            let (version, source) = match newer {
-                Some(version) => (version, format!("{command} names it")),
+            let (version, source) = match outdated.get(&tool.tool) {
                 None => (
                     tool.version.clone(),
                     format!("{command} does not list the tool, so it is the newest its config allows"),
                 ),
+                Some(entry) => match entry.get("latest").and_then(serde_json::Value::as_str) {
+                    Some(version) => (version.to_string(), format!("{command} names it")),
+                    None => {
+                        let reason = format!("{command} lists {} without a latest version", tool.tool);
+                        return (tool.id.clone(), Latest::not_checked(reason), Vec::new());
+                    }
+                },
             };
             if !looks_like_version(&version) {
                 let reason = format!("mise names the latest version {version:?}, which is not a version");
@@ -544,8 +552,11 @@ pub fn ensure_shims_on_path(sys: &dyn System, dirs: &Dirs, shims: &str) -> Resul
     let target = profile_target(sys, dirs, shims)
         .ok_or_else(|| "muster does not know which shell startup file to change".to_string())?;
     let shown = &target.display;
-    let content =
-        sys.read(&target.path, 1024 * 1024).ok().map(|content| String::from_utf8_lossy(&content).into_owned());
+    let content = match sys.read(&target.path, 1024 * 1024) {
+        Ok(content) => Some(String::from_utf8_lossy(&content).into_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("{shown} could not be read: {error}")),
+    };
     let present = content
         .as_deref()
         .is_some_and(|text| text.contains(shims) || text.contains("mise/shims") || text.contains("mise activate"));
@@ -564,7 +575,7 @@ pub fn ensure_shims_on_path(sys: &dyn System, dirs: &Dirs, shims: &str) -> Resul
             if let Some(folder) = sys.kind().parent(&target.path) {
                 sys.create_folder(&folder).map_err(failed)?;
             }
-            sys.write(&target.path, block.as_bytes()).map_err(failed)?;
+            sys.write_new(&target.path, block.as_bytes()).map_err(failed)?;
         }
     }
     sys.prepend_path(shims);

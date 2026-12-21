@@ -59,7 +59,13 @@ fn movable(sys: &dyn System, dirs: &Dirs, path: &str) -> Result<Option<String>, 
     let refused = || format!("{path} is not a plain file, so muster does not move it.");
     let info = sys.info(path).map_err(|_| refused())?;
     match info.kind {
-        FileKind::File => Ok(None),
+        FileKind::File => {
+            let (real, _) = resolve(sys, path).map_err(|_| refused())?;
+            if !dirs.in_home(path) || !dirs.in_home(&real) {
+                return Err(format!("{path} is outside your home folder, so muster does not move it."));
+            }
+            Ok(None)
+        }
         FileKind::Link => {
             let (real, real_info) = resolve(sys, path).map_err(|broken| {
                 format!("{path} is a broken link ({}: {}), so muster does not move it.", broken.reason, broken.at)

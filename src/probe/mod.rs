@@ -34,7 +34,7 @@ pub enum LatestJobKind {
     /// The place the catalog entry's `latest` names.
     Catalog { entry: String },
     /// The `latest` tag of an npm package that no catalog entry names.
-    Npm { package: String, registry: Option<String> },
+    Npm { package: String, registry: Option<String>, tag: Option<String> },
     /// The newest release of a package on PyPI.
     PyPi { package: String },
     /// The newest release of a crate on crates.io.

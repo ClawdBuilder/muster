@@ -102,7 +102,8 @@ fn muster_updates_itself_with_its_own_command() {
         "{}",
         outcome.message
     );
-    assert!(sys.ran().contains(&format!("{MUSTER} self-update")));
+    assert!(!sys.ran().contains(&format!("{MUSTER} self-update")));
+    assert!(sys.ran().contains(&format!("{MUSTER}.new --version")));
     sys.assert_clean();
 
     // On the command line there is no window to close.
@@ -564,6 +565,19 @@ fn a_hand_copied_program_is_moved_aside_and_can_be_put_back() {
 const OLD_CLAUDE: &str = r"C:\Users\sam\.local\bin\claude.exe.old.1796263646097.11992";
 
 #[test]
+fn a_replaced_leftover_survives_a_stale_confirmation() {
+    let mut machine = fixture("windows");
+    machine.add_file(OLD_CLAUDE, "before");
+    let (sys, report) = gather(machine);
+    let plan =
+        plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), row_at(&report, OLD_CLAUDE), Verb::Remove).unwrap();
+    sys.write(OLD_CLAUDE, b"change").unwrap();
+    let error = actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Kept).unwrap_err();
+    assert!(error.contains("changed"), "{error}");
+    assert_eq!(sys.text_of(OLD_CLAUDE).as_deref(), Some("change"));
+}
+
+#[test]
 fn a_leftover_of_an_update_is_deleted_after_a_yes() {
     use muster::output::table::human_size;
     use muster::system::exists;
@@ -669,6 +683,7 @@ fn only_a_plain_leftover_file_is_ever_deleted() {
         warnings: Vec::new(),
         blocked: None,
         path_setup: None,
+        fingerprint: None,
     };
     let refused =
         actions::carry_out(sys.clone(), catalog(), &forged, Options::default(), Output::Kept).expect_err("refused");

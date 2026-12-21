@@ -41,7 +41,9 @@ fn the_built_in_catalog_passes_its_checks() {
     assert_eq!(catalog.problems(), Vec::<(&str, &str)>::new());
     let agents: Vec<&str> =
         catalog.entries.iter().filter(|entry| entry.kind == EntryKind::Agent).map(|entry| entry.id.as_str()).collect();
-    assert_eq!(agents, ["claude", "codex", "pi", "droid", "agy", "hermes", "opencode", "dsh"]);
+    assert_eq!(agents, ["claude", "codex", "pi", "droid", "agy", "hermes", "opencode", "dsh", "freehand"]);
+    assert!(catalog.entry("winget").is_some());
+    assert_eq!(catalog.entry("freehand").map(|entry| entry.kind), Some(EntryKind::Agent));
     assert!(catalog.entries.iter().filter(|entry| entry.kind == EntryKind::Program).count() >= 9);
     for manager in [
         "npm",
@@ -259,7 +261,7 @@ fn a_bad_file_is_skipped_and_the_others_are_still_read() {
 
     let (text, passed) = catalog_report(&catalog, &dirs);
     assert!(!passed);
-    assert!(text.contains("agents.toml: 8 agents"), "{text}");
+    assert!(text.contains("agents.toml: 9 agents"), "{text}");
     assert!(text.contains("*.toml in /home/sam/.config/muster/catalog"), "{text}");
     assert!(text.contains("a-good.toml: 1 programs"), "{text}");
     assert!(text.contains("SKIPPED: it has format 7"), "{text}");

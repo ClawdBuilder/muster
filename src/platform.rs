@@ -53,9 +53,9 @@ impl SystemKind {
         }
     }
 
-    /// Splits a path into its root (for example `C:\`, `\\server\share\` or `/`)
-    /// and its parts, resolving `.` and `..` in the text.
-    fn split(self, path: &str) -> (String, Vec<String>) {
+    /// Leave `..` in place so filesystem walks can follow a link before
+    /// deciding which directory its parent is.
+    pub(crate) fn components(self, path: &str) -> (String, impl DoubleEndedIterator<Item = &str>) {
         let (root, rest) = match self {
             SystemKind::Linux => {
                 if path.starts_with('/') {
@@ -66,15 +66,20 @@ impl SystemKind {
             }
             SystemKind::Windows => windows_root(path),
         };
-        let absolute = !root.is_empty();
-        let mut parts: Vec<String> = Vec::new();
         let separators: &[char] = match self {
             SystemKind::Windows => &['\\', '/'],
             SystemKind::Linux => &['/'],
         };
-        for part in rest.split(separators) {
+        (root, rest.split(separators).filter(|part| !part.is_empty() && *part != "."))
+    }
+
+    /// Splits a path into a root and its parts, resolving dots in the text.
+    fn split(self, path: &str) -> (String, Vec<String>) {
+        let (root, components) = self.components(path);
+        let absolute = !root.is_empty();
+        let mut parts: Vec<String> = Vec::new();
+        for part in components {
             match part {
-                "" | "." => {}
                 ".." => {
                     if parts.last().is_some_and(|last| last != "..") {
                         parts.pop();
@@ -171,7 +176,7 @@ impl SystemKind {
         match self {
             SystemKind::Linux => Some((file_name.to_string(), 0)),
             SystemKind::Windows => {
-                let lower = file_name.to_lowercase();
+                let lower = file_name.to_ascii_lowercase();
                 WINDOWS_PROGRAM_EXTENSIONS.iter().enumerate().find_map(|(rank, ext)| {
                     let stem_len = lower.strip_suffix(ext)?.len();
                     (stem_len > 0).then(|| (file_name[..stem_len].to_string(), rank))
@@ -474,6 +479,7 @@ mod tests {
     #[test]
     fn knows_which_windows_files_are_programs() {
         assert_eq!(Windows.command_of("codex.CMD"), Some(("codex".to_string(), 2)));
+        assert_eq!(Windows.command_of("İş.EXE"), Some(("İş".to_string(), 0)));
         assert_eq!(Windows.command_of("claude.exe"), Some(("claude".to_string(), 0)));
         assert_eq!(Windows.command_of("codex"), None);
         assert_eq!(Windows.command_of("notes.txt"), None);

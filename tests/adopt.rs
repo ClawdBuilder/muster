@@ -349,6 +349,16 @@ fn zsh_and_fish_get_their_own_startup_files() {
 }
 
 #[test]
+fn a_dangling_startup_link_is_not_permission_to_create_it() {
+    let mut sys = without_shims("/bin/bash");
+    sys.add_link(BASHRC, "/missing/profile");
+    let dirs = Dirs::read(&sys);
+    assert!(muster::managers::mise::ensure_shims_on_path(&sys, &dirs, SHIMS).is_err());
+    assert_eq!(sys.info(BASHRC).unwrap().kind, FileKind::Link);
+    assert!(!sys.env("PATH").unwrap().contains(SHIMS));
+}
+
+#[test]
 fn a_startup_file_that_already_has_the_shims_is_left_as_it_is() {
     let mut machine = without_shims("/bin/bash");
     let before = format!("# mise\n{SHIMS_LINE}\n");
@@ -712,7 +722,11 @@ fn a_adopts_inside_the_screen_and_the_row_becomes_mise_s() {
         press(&mut screen, KeyCode::Char(letter));
     }
     press(&mut screen, KeyCode::Enter);
+    let preview = screen_text(&mut screen, 130, 46);
+    assert!(preview.contains("a adopt") && !preview.contains("mise use"), "{preview}");
+    press(&mut screen, KeyCode::Enter);
     let seen = screen_text(&mut screen, 130, 46);
+    press(&mut screen, KeyCode::Enter);
     assert!(seen.contains("a  Adopt    mise use --global gh@latest"), "{seen}");
     assert!(!seen.contains("muster has no update command"), "the adoption stands alone: {seen}");
     assert!(!seen.contains("/home/sam/.local/bin/mise use"), "the record names the program, not its path: {seen}");
@@ -888,6 +902,34 @@ fn on_windows_winget_is_offered_with_the_exact_command_and_runs_on_the_terminal(
             .to_string())
     );
     assert!(!sys.ran().iter().any(|line| line.contains(" install ")), "nothing was changed: {:?}", sys.ran());
+}
+
+#[test]
+fn an_alias_back_to_the_original_is_not_a_winget_replacement() {
+    let mut machine = windows_with_first(LINKS);
+    machine.add_run(FakeRun {
+        links: vec![muster::system::fake::FakeLink { path: LINKED_HELM.into(), target: HELM.into() }],
+        ..winget_install(HELM_ID)
+    });
+    machine.add_simple_run(LINKED_HELM, &["version", "--short"], "v3.14.0\n");
+    let (sys, report) = gather(machine);
+    let plan = plan_of(&sys, helm(&report), None).unwrap();
+    let result = actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Terminal);
+    assert!(result.is_err());
+    assert!(sys.info(HELM).is_ok());
+    assert!(!sys.ran().iter().any(|line| line.starts_with(LINKED_HELM)));
+    assert!(restore::list(sys.as_ref(), &Dirs::read(sys.as_ref())).is_empty());
+}
+
+#[test]
+fn an_unrelated_program_linked_from_the_winget_location_is_never_called() {
+    let mut machine = fixture("windows");
+    let unrelated = r"C:\Users\sam\custom\winget.exe";
+    machine.add_file(unrelated, "a different program");
+    machine.add_link(WINGET, unrelated);
+    let (sys, report) = gather(machine);
+    assert!(!sys.ran().iter().any(|line| line.starts_with(WINGET)));
+    assert!(!helm(&report).actions.iter().any(|action| action.command.first().is_some_and(|cmd| cmd == WINGET)));
 }
 
 #[test]
@@ -1250,7 +1292,11 @@ fn the_screen_shows_every_manager_that_can_adopt_and_a_offers_the_choice() {
         press(&mut screen, KeyCode::Char(letter));
     }
     press(&mut screen, KeyCode::Enter);
+    let preview = screen_text(&mut screen, 150, 60);
+    assert!(preview.contains("choose a manager") && !preview.contains("winget install"), "{preview}");
+    press(&mut screen, KeyCode::Enter);
     let seen = screen_text(&mut screen, 150, 60);
+    press(&mut screen, KeyCode::Enter);
     assert!(seen.contains("a  Adopt    winget install --id Helm.Helm --exact"), "{seen}");
     assert!(seen.matches("  a  Adopt").count() == 1, "the key opens the chooser once: {seen}");
     assert!(!seen.contains(WINGET), "the full path waits for the confirmation: {seen}");

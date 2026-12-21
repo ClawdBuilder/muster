@@ -24,6 +24,8 @@ pub struct Identified<'a> {
     pub version: Option<Result<(String, Evidence), String>>,
     /// The npm folder the package is installed under.
     pub prefix: Option<String>,
+    /// The package record when npm confirmed it.
+    pub npm_record: Option<npm::Record>,
 }
 
 pub enum Identity<'a> {
@@ -85,7 +87,14 @@ fn identify_npm<'a>(
     let npm::Located { file, prefix, record, .. } = npm::locate(sys, found, Some(package))?;
     let evidence = vec![Evidence::new("identified", format!("npm package {package}"), format!("read from {file}"))];
     let version = Evidence::new("installed version", record.version.clone(), format!("read from {file}"));
-    Some(Identified { entry, spec, evidence, version: Some(Ok((record.version, version))), prefix: Some(prefix) })
+    Some(Identified {
+        entry,
+        spec,
+        evidence,
+        version: Some(Ok((record.version.clone(), version))),
+        prefix: Some(prefix),
+        npm_record: Some(record),
+    })
 }
 
 fn identify_file<'a>(
@@ -133,7 +142,7 @@ fn identify_file<'a>(
                 .map(|text| (text.clone(), Evidence::new("installed version", text, format!("read from {file}")))),
         );
     }
-    Some(Identified { entry, spec, evidence, version, prefix: None })
+    Some(Identified { entry, spec, evidence, version, prefix: None, npm_record: None })
 }
 
 /// Tests the catalog entries that share the file's name, each sign in turn.
@@ -186,6 +195,9 @@ pub fn confirms(sys: &dyn System, dirs: &Dirs, entry: &Entry, path: &str) -> boo
 /// "likely" row.
 pub fn signs_wanted(kind: SystemKind, entry: &Entry) -> String {
     let mut signs = Vec::new();
+    if let Some(package) = &entry.uv_tool {
+        signs.push(format!("uv's receipt names the package {package}"));
+    }
     for spec in entry.installs.iter().filter(|spec| spec.applies_to(kind)) {
         if let (SpecKind::Npm, Some(package)) = (spec.kind, &spec.package) {
             signs.push(format!("npm's records name the package {package}"));

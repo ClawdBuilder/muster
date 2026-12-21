@@ -22,21 +22,13 @@ fn colour_wanted() -> bool {
     allowed && terminal
 }
 
-/// On Windows an update cannot delete the file it replaced while a muster
-/// still runs from it, so that file stays beside the new one as
-/// `muster.exe.old`. This removes it once nothing runs from it.
-#[cfg(windows)]
-fn clear_replaced_file() {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(format!("{}.old", exe.display()));
-    }
-}
-
 fn main() -> ExitCode {
-    #[cfg(windows)]
-    clear_replaced_file();
     let cli = Cli::parse();
     let sys: Arc<dyn System> = Arc::new(RealSystem::new());
+    #[cfg(windows)]
+    if let Ok(exe) = std::env::current_exe() {
+        muster::actions::own::clear_replaced(sys.as_ref(), &exe.to_string_lossy());
+    }
     let on_terminal = io::stdout().is_terminal() && io::stdin().is_terminal();
     let result = if cli.command.is_none() && on_terminal {
         muster::ui::run(sys, cli.offline, cli.wsl).map(|()| 0)

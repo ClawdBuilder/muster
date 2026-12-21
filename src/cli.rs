@@ -190,7 +190,10 @@ pub fn run(
             holds_list(sys.as_ref(), &dirs, prompter)?;
             Ok(0)
         }
-        Some(Command::SelfUpdate) => self_update(sys.as_ref(), out).map(|()| 0),
+        Some(Command::SelfUpdate) => {
+            actions::check_offline(options, Verb::Update)?;
+            self_update(sys.as_ref(), out, prompter).map(|()| 0)
+        }
         Some(Command::Catalog) => {
             let (text, passed) = catalog_report(&catalog, &dirs);
             written(out.write_all(text.as_bytes()))?;
@@ -247,15 +250,20 @@ impl own::Watcher for Progress<'_> {
 
 /// `muster self-update`: replaces the file this muster runs from with the
 /// newest release.
-fn self_update(sys: &dyn System, out: &mut dyn Write) -> Result<(), String> {
+fn self_update(sys: &dyn System, out: &mut dyn Write, prompter: &mut dyn Prompter) -> Result<(), String> {
     if !cfg!(target_arch = "x86_64") {
         return Err(format!(
             "muster publishes release files for x86-64 only, and this one was built for {}. Build the new version from source.",
             std::env::consts::ARCH
         ));
     }
-    let exe = std::env::current_exe().map_err(|error| format!("muster could not find its own file: {error}"))?;
-    let exe = exe.to_string_lossy().into_owned();
+    let exe = sys.current_exe().map_err(|error| format!("muster could not find its own file: {error}"))?;
+    own::check_hold(sys, &exe)?;
+    prompter.say(&format!("Download the newest muster release, verify SHA256SUMS and replace {exe}."));
+    if !prompter.confirm("Update muster?") {
+        prompter.say("Nothing was changed.");
+        return Ok(());
+    }
     let mut progress = Progress { out, live: io::stderr().is_terminal(), width: 0, drawn: None };
     let done = own::update(sys, &exe, env!("CARGO_PKG_VERSION"), &mut progress);
     progress.clear();
