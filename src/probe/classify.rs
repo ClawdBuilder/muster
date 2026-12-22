@@ -46,7 +46,7 @@ struct Companions<'a> {
     bundled: &'a [String],
 }
 
-fn item_id(system: &SystemRef, kind: Kind, key: &str, path: &str) -> String {
+pub(crate) fn item_id(system: &SystemRef, kind: Kind, key: &str, path: &str) -> String {
     format!("{}:{}:{key}:{path}", system.kind.as_str(), kind.as_str())
 }
 
@@ -88,6 +88,7 @@ fn new_item(system: &SystemRef, kind: Kind, name: &str, key: &str, found: &Found
         evidence,
         actions: Vec::new(),
         held: None,
+        skill: None,
     }
 }
 
@@ -141,10 +142,7 @@ fn manager_of(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, found: &Found) -
 
 pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -> Probe {
     let kind = sys.kind();
-    let system = SystemRef {
-        kind,
-        wsl: if kind == SystemKind::Linux { sys.env("WSL_DISTRO_NAME").filter(|name| !name.is_empty()) } else { None },
-    };
+    let system = SystemRef::read(sys);
     // Both managers can run automatically during inventory. Verify the
     // first PATH match once, retaining its identity for the row.
     let mut early: Vec<(usize, Identity)> = Vec::new();
@@ -349,6 +347,7 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
             )],
             actions: Vec::new(),
             held: None,
+            skill: None,
         });
     }
 
@@ -357,7 +356,7 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
     });
     let mut notes = scan.notes.clone();
     notes.extend(managers.notes);
-    Probe { system, items, notes, version_jobs, latest_jobs, mise_job }
+    Probe { system, items, notes, version_jobs, latest_jobs, mise_job, skill_jobs: Vec::new() }
 }
 
 /// The values the program's settings file holds for its update command: one

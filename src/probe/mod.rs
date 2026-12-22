@@ -62,19 +62,44 @@ pub struct Probe {
     pub latest_jobs: Vec<LatestJob>,
     /// The latest versions of mise's tools, read in one call.
     pub mise_job: Option<LatestBatch>,
+    pub(crate) skill_jobs: Vec<crate::skills::Job>,
 }
 
 impl Probe {
+    /// A skills-only query should never run a program found on PATH.
+    pub(crate) fn skills(sys: &dyn System, dirs: &Dirs) -> Self {
+        let mut probe = Self {
+            system: SystemRef::read(sys),
+            items: vec![],
+            notes: vec![],
+            version_jobs: vec![],
+            latest_jobs: vec![],
+            mise_job: None,
+            skill_jobs: vec![],
+        };
+        crate::skills::add(sys, dirs, &mut probe);
+        probe
+    }
+
     /// How many readings are still to come: one for each job, and one for
     /// each tool of the mise call.
     pub fn readings(&self) -> usize {
-        self.version_jobs.len() + self.latest_jobs.len() + self.mise_job.as_ref().map_or(0, |job| job.tools.len())
+        self.version_jobs.len()
+            + self.latest_jobs.len()
+            + self.skill_jobs.len()
+            + self.mise_job.as_ref().map_or(0, |job| job.tools.len())
     }
 }
 
-/// Scans PATH, sorts each file into its group and marks the rows the user
-/// holds.
+/// Collect the full inventory for the interactive view and unfiltered lists.
 pub fn probe(sys: &dyn System, catalog: &Catalog, dirs: &Dirs) -> Probe {
+    let mut probe = programs(sys, catalog, dirs);
+    crate::skills::add(sys, dirs, &mut probe);
+    probe
+}
+
+/// A program-only query never reads skills or contacts their repositories.
+pub(crate) fn programs(sys: &dyn System, catalog: &Catalog, dirs: &Dirs) -> Probe {
     let scan = path_scan::scan(sys, catalog, dirs);
     let mut probe = classify::classify(sys, catalog, dirs, &scan);
     crate::holds::mark(sys, dirs, &mut probe.items, &mut probe.notes);

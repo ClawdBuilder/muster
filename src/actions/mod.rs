@@ -459,6 +459,9 @@ fn running_from(sys: &dyn System, item: &Item) -> Vec<u32> {
 /// on PATH owns the item's folder, that the user can write there, and whether
 /// the program is running.
 pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb: Verb) -> Result<Plan, String> {
+    if item.kind == Kind::Skill {
+        return Err("Skills are read-only. Open the skill details to review its source.".into());
+    }
     if verb == Verb::Adopt {
         return adopt::plan(sys, catalog, dirs, item, None);
     }

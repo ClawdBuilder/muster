@@ -14,12 +14,13 @@ use muster::platform::Dirs;
 use muster::probe;
 use muster::system::fake::FakeSystem;
 use muster::ui::theme::{Depth, Ground, Theme};
-use muster::ui::{Msg, Overlay, Request, Screen, Session, needs_attention, view};
+use muster::ui::{Click, ClickWhat, Msg, Overlay, Request, Screen, Session, needs_attention, view};
 use muster::wsl::WslRows;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Rect;
 use ratatui::style::Color;
 
 const PLAIN: Theme = Theme { depth: Depth::None, ground: Ground::Dark };
@@ -62,6 +63,36 @@ fn text(screen: &mut Screen, width: u16, height: u16) -> String {
 
 fn press(screen: &mut Screen, code: KeyCode) -> Option<Request> {
     screen.on_key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+/// A left click at this cell, and whether the screen changed.
+fn click_at(screen: &mut Screen, x: u16, y: u16) -> bool {
+    let mouse =
+        MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE };
+    screen.on_mouse(mouse)
+}
+
+/// A turn of the wheel at this cell, down or up, and whether the screen
+/// changed.
+fn wheel_at(screen: &mut Screen, x: u16, y: u16, down: bool) -> bool {
+    let kind = if down { MouseEventKind::ScrollDown } else { MouseEventKind::ScrollUp };
+    screen.on_mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE })
+}
+
+/// The middle of a region.
+fn middle(area: Rect) -> (u16, u16) {
+    (area.x + area.width / 2, area.y + area.height / 2)
+}
+
+/// True when `one` lies within `other`.
+fn within(one: Rect, other: Rect) -> bool {
+    one.x >= other.x && one.y >= other.y && one.right() <= other.right() && one.bottom() <= other.bottom()
+}
+
+/// The recorded click for this group, found by its title.
+fn group_click(screen: &Screen, title: &str) -> Click {
+    let place = screen.groups().iter().position(|group| group.title == title).expect("the group");
+    screen.mouse.clicks.iter().find(|click| click.what == ClickWhat::Group(place)).cloned().expect("the group's click")
 }
 
 fn type_text(screen: &mut Screen, letters: &str) {
@@ -1237,7 +1268,7 @@ fn the_help_is_a_key_to_the_colours() {
     press(&mut screen, KeyCode::Char('?'));
     let seen = text(&mut screen, 120, 44);
     for part in
-        ["KEYS", "STATUS", "1–6", "jump to a group", "]  [", "scroll the detail", "tab  shift+tab", "list managed"]
+        ["KEYS", "STATUS", "1–7", "jump to a group", "]  [", "scroll the detail", "tab  shift+tab", "list managed"]
     {
         assert!(seen.contains(part), "{part:?} is not in the help:\n{seen}");
     }
@@ -1507,4 +1538,240 @@ fn many_same_folder_aliases_collapse_into_one_compact_also_field() {
     let seen = text(&mut screen, 160, 40);
     assert!(seen.contains("Also        gh-a, gh-b, gh-c"), "{seen}");
     assert_eq!(seen.matches("Also ").count(), 1, "{seen}");
+}
+
+#[test]
+fn clicking_skills_shows_the_agent_and_a_read_only_record() {
+    let mut sys = fixture("windows");
+    sys.add_file(
+        r"C:\Users\sam\.codex\skills\sample-helper\SKILL.md",
+        "---\nname: sample-helper\ndescription: Plan a calm migration.\n---\n",
+    );
+    let (_, _, mut screen) = loaded_from(sys);
+    text(&mut screen, 160, 40);
+    let (x, y) = middle(group_click(&screen, "Skills").area);
+    assert!(click_at(&mut screen, x, y));
+    assert_eq!(selected_name(&screen), "sample-helper");
+    let list = text(&mut screen, 160, 40);
+    assert!(list.contains("USED BY") && list.contains("no source"), "{list}");
+    for action in ['u', 'x', 'a', 'h'] {
+        assert!(press(&mut screen, KeyCode::Char(action)).is_none());
+    }
+    press(&mut screen, KeyCode::Enter);
+    let details = text(&mut screen, 100, 24);
+    assert!(
+        details.contains("Plan a calm migration.") && details.contains("Used by") && details.contains("codex"),
+        "{details}"
+    );
+}
+
+#[test]
+fn the_mouse_clicks_the_sidebar_like_the_keys_do() {
+    let (_, _, mut screen) = loaded("windows");
+    text(&mut screen, 200, 40);
+    assert!(screen.mouse.sidebar.is_some(), "the sidebar answers to the mouse");
+
+    // A click on a group selects its first row, as a digit does.
+    let (x, y) = middle(group_click(&screen, "Programs").area);
+    assert!(click_at(&mut screen, x, y));
+    assert_eq!(selected_name(&screen), "GitHub CLI");
+    assert!(!screen.expanded, "a click on a group does not open the record");
+
+    // A click on the only-counted group lists it first.
+    let managed_first = {
+        let group =
+            screen.groups().into_iter().find(|group| group.title == "Managed by something else").expect("the group");
+        screen.items[group.rows[0]].name.clone()
+    };
+    let (x, y) = middle(group_click(&screen, "Managed by something else").area);
+    assert!(click_at(&mut screen, x, y));
+    assert!(screen.show_managed);
+    assert_eq!(selected_name(&screen), managed_first);
+
+    // The views and the notes answer to clicks too; the sidebar is redrawn
+    // between them, so each click lands on a freshly recorded region.
+    text(&mut screen, 200, 40);
+    let attention =
+        screen.mouse.clicks.iter().find(|click| click.what == ClickWhat::Attention).cloned().expect("attention");
+    assert!(click_at(&mut screen, attention.area.x + 1, attention.area.y));
+    assert!(screen.attention_only);
+    text(&mut screen, 200, 40);
+    let all = screen.mouse.clicks.iter().find(|click| click.what == ClickWhat::All).cloned().expect("all");
+    assert!(click_at(&mut screen, all.area.x + 1, all.area.y));
+    assert!(!screen.attention_only);
+    text(&mut screen, 200, 40);
+    let notes = screen.mouse.clicks.iter().find(|click| click.what == ClickWhat::Notes).cloned().expect("notes");
+    assert!(click_at(&mut screen, notes.area.x + 1, notes.area.y));
+    assert!(matches!(&screen.overlay, Overlay::Notice { title, .. } if title == "Notes"));
+}
+
+#[test]
+fn the_wheel_over_the_sidebar_steps_between_groups() {
+    let (_, _, mut screen) = loaded("windows");
+    text(&mut screen, 200, 40);
+    let side = screen.mouse.sidebar.expect("the sidebar answers the wheel");
+    let (x, y) = (side.x + 2, side.y + 2);
+    // One group down, two up: before the first group comes the last one
+    // that is listed, as shift+tab does.
+    assert!(wheel_at(&mut screen, x, y, true));
+    assert_eq!(selected_name(&screen), "GitHub CLI");
+    assert!(wheel_at(&mut screen, x, y, false));
+    assert_eq!(selected_name(&screen), "Antigravity");
+    assert!(wheel_at(&mut screen, x, y, false));
+    assert_eq!(selected_name(&screen), "birdtool", "the wheel steps round the end");
+    assert!(wheel_at(&mut screen, x, y, true));
+    assert_eq!(selected_name(&screen), "Antigravity", "and back over the top");
+    // A wheel elsewhere leaves the selection alone.
+    assert!(!wheel_at(&mut screen, 100, 0, true));
+    assert_eq!(selected_name(&screen), "Antigravity");
+}
+
+#[test]
+fn a_click_picks_a_row_and_the_wheel_scrolls_the_list_and_the_record() {
+    let (_, _, mut screen) = loaded("windows");
+    text(&mut screen, 130, 48);
+    assert!(screen.mouse.sidebar.is_none(), "no sidebar at this width");
+    let rows: Vec<&Click> =
+        screen.mouse.clicks.iter().filter(|click| matches!(click.what, ClickWhat::Row(_))).collect();
+    assert!(!rows.is_empty());
+    // The third row answers a click with a selection only; Enter opens the record.
+    let (x, y) = middle(rows[2].area);
+    assert!(click_at(&mut screen, x, y));
+    assert_eq!(screen.position(), Some(2));
+    assert!(!screen.expanded, "a click selects; enter opens the record");
+
+    // The wheel over the list scrolls it, and back.
+    let list = screen.mouse.list.expect("the list answers the wheel");
+    assert!(wheel_at(&mut screen, list.x + 1, list.y + 1, true));
+    text(&mut screen, 130, 48);
+    assert_eq!(screen.position(), Some(5));
+    assert!(wheel_at(&mut screen, list.x + 1, list.y + 1, false));
+    text(&mut screen, 130, 48);
+    assert_eq!(screen.position(), Some(2));
+
+    // The wheel over the expanded record scrolls it, and back.
+    press(&mut screen, KeyCode::Enter);
+    text(&mut screen, 130, 48);
+    assert!(screen.expanded);
+    let detail = screen.mouse.detail.expect("the record answers the wheel");
+    assert!(wheel_at(&mut screen, detail.x + 1, detail.y + 1, true));
+    assert_eq!(screen.detail_top, 3);
+    assert!(wheel_at(&mut screen, detail.x + 1, detail.y + 1, false));
+    assert_eq!(screen.detail_top, 0);
+}
+
+#[test]
+fn clicks_are_quiet_under_an_overlay_while_typing_and_when_too_small() {
+    let (_, session, mut screen) = loaded("windows");
+    text(&mut screen, 200, 40);
+    let group =
+        screen.mouse.clicks.iter().find(|click| matches!(click.what, ClickWhat::Group(_))).cloned().expect("a region");
+    let (x, y) = middle(group.area);
+
+    // A confirmation is over the screen: nothing is recorded, and a click
+    // can never say yes.
+    find(&mut screen, "codex");
+    session.open_plan(&mut screen, Verb::Update);
+    text(&mut screen, 200, 40);
+    assert!(matches!(screen.overlay, Overlay::Confirm(_)));
+    assert!(screen.mouse.clicks.is_empty(), "the overlay takes the clicks");
+    assert!(!click_at(&mut screen, x, y));
+    assert!(!wheel_at(&mut screen, x, y, true));
+    assert!(matches!(screen.overlay, Overlay::Confirm(_)), "a click never confirms");
+
+    // The filter is being typed: the clicks are quiet until Enter.
+    let (_, _, mut screen) = loaded("windows");
+    press(&mut screen, KeyCode::Char('/'));
+    text(&mut screen, 200, 40);
+    assert!(screen.mouse.clicks.is_empty(), "typing takes the clicks");
+    assert!(!click_at(&mut screen, x, y));
+    assert!(screen.typing);
+
+    // A window too small to draw records nothing either.
+    text(&mut screen, 55, 10);
+    assert!(screen.mouse.clicks.is_empty(), "a window too small records nothing");
+    assert!(!click_at(&mut screen, x, y));
+}
+
+#[test]
+fn the_recorded_regions_match_the_drawn_sidebar_and_the_list() {
+    let (_, _, mut screen) = loaded("windows");
+    let buffer = drawn(&mut screen, &PLAIN, 200, 40);
+    let side = screen.mouse.sidebar.expect("the sidebar is recorded");
+    assert_eq!((side.x, side.width), (0, 28), "the sidebar keeps its width");
+
+    // One region per group, in drawing order, each over its drawn row.
+    let mut order: Vec<u16> = Vec::new();
+    for (place, group) in screen.groups().into_iter().enumerate() {
+        let click = group_click(&screen, &group.title);
+        assert!(within(click.area, side), "the group's region lies in the sidebar");
+        let title = if group.title == "Managed by something else" { "Managed elsewhere" } else { group.title.as_str() };
+        let line: String = (0..click.area.width).map(|w| buffer[(click.area.x + w, click.area.y)].symbol()).collect();
+        assert!(line.contains(title), "{title:?} is drawn over its region: {line:?}");
+        assert_eq!(click.what, ClickWhat::Group(place));
+        order.push(click.area.y);
+    }
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "the groups follow one another");
+
+    // The hints join their group's region.
+    let agents = group_click(&screen, "Agents");
+    assert!(agents.area.height >= 2, "the hints are part of the group's block");
+    let hints: String =
+        (0..agents.area.width).map(|w| buffer[(agents.area.x + w, agents.area.y + 1)].symbol()).collect();
+    assert!(hints.contains("update available"), "{hints:?}");
+
+    // The views follow the groups, inside the sidebar, without overlap.
+    let views: Vec<Click> = screen
+        .mouse
+        .clicks
+        .iter()
+        .filter(|click| matches!(click.what, ClickWhat::All | ClickWhat::Attention | ClickWhat::Notes))
+        .cloned()
+        .collect();
+    assert_eq!(views.len(), 3, "all, attention and notes are recorded");
+    let last_bottom = order.iter().max().map(|&y| y + 1).unwrap_or(0);
+    for view in &views {
+        assert!(within(view.area, side), "the views lie in the sidebar");
+        assert!(view.area.y >= last_bottom, "the views follow the groups");
+    }
+
+    // Each drawn row has a region over its line, with its place among the
+    // visible rows, and the list keeps the wheel to itself.
+    let list = screen.mouse.list.expect("the list is recorded");
+    let rows: Vec<Click> =
+        screen.mouse.clicks.iter().filter(|click| matches!(click.what, ClickWhat::Row(_))).cloned().collect();
+    assert!(!rows.is_empty(), "the rows are recorded");
+    for (place, row) in rows.iter().enumerate() {
+        assert_eq!(row.what, ClickWhat::Row(place), "the row regions carry their place");
+        assert!(within(row.area, list), "the row regions lie in the list");
+    }
+    assert!(rows.windows(2).all(|pair| pair[1].area.y > pair[0].area.y), "the rows follow one another");
+    assert!(rows[0].area.y >= list.y, "the rows start where the list rows are");
+}
+
+#[test]
+fn the_mouse_regions_are_laid_out_anew_on_every_draw() {
+    let (_, _, mut screen) = loaded("windows");
+    text(&mut screen, 200, 40);
+    assert!(screen.mouse.sidebar.is_some());
+    assert!(screen.mouse.detail.is_none(), "the beside preview does not scroll");
+    assert!(screen.mouse.clicks.iter().any(|click| matches!(click.what, ClickWhat::Group(_))));
+
+    // A narrower window draws no sidebar: only the rows remain recorded.
+    text(&mut screen, 130, 48);
+    assert!(screen.mouse.sidebar.is_none());
+    assert!(screen.mouse.detail.is_none() && screen.mouse.list.is_some());
+    assert!(screen.mouse.clicks.iter().all(|click| matches!(click.what, ClickWhat::Row(_))), "only the rows remain");
+
+    // Expanded, the full record answers the wheel.
+    press(&mut screen, KeyCode::Enter);
+    text(&mut screen, 130, 48);
+    assert!(screen.expanded && screen.mouse.detail.is_some() && screen.mouse.list.is_none());
+
+    // With no rows there is nothing to click or scroll.
+    press(&mut screen, KeyCode::Esc);
+    screen.items.clear();
+    text(&mut screen, 130, 48);
+    assert!(screen.mouse.clicks.is_empty(), "no rows, no clicks");
+    assert!(screen.mouse.detail.is_none() && screen.mouse.list.is_none());
 }

@@ -15,7 +15,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::crossterm::execute;
+use ratatui::layout::Rect;
 
 use crate::actions::{self, Outcome, Output, Plan, adopt};
 use crate::catalog::Catalog;
@@ -44,6 +48,12 @@ pub fn needs_attention(item: &Item) -> bool {
             item.status.word,
             StatusWord::UpdateAvailable | StatusWord::Broken | StatusWord::NotChecked | StatusWord::CannotTell
         )
+}
+
+/// True when this point is inside the area.
+fn inside(area: Rect, at: (u16, u16)) -> bool {
+    let (x, y) = at;
+    x >= area.x && x < area.right() && y >= area.y && y < area.bottom()
 }
 
 /// What the loading thread reports.
@@ -125,6 +135,43 @@ pub enum Overlay {
     Help,
 }
 
+/// One place the mouse can click, as the last draw laid it out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Click {
+    pub area: Rect,
+    pub what: ClickWhat,
+}
+
+/// What a click on a recorded place does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClickWhat {
+    /// A group in the sidebar: its place among the groups shown.
+    Group(usize),
+    /// The view of all rows.
+    All,
+    /// The view of only the rows that need the user.
+    Attention,
+    /// The notes.
+    Notes,
+    /// A row of the list: its place among the visible rows.
+    Row(usize),
+}
+
+/// What the last drawn frame answers to the mouse. The view fills it in on
+/// every draw; a click or a turn of the wheel looks only at these regions.
+/// Nothing is recorded while an overlay is up, the filter is being typed,
+/// or the window is too small.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mouse {
+    pub clicks: Vec<Click>,
+    /// The sidebar: its wheel steps the groups.
+    pub sidebar: Option<Rect>,
+    /// The rows of the list: their wheel scrolls the list.
+    pub list: Option<Rect>,
+    /// The record of the selected row: its wheel scrolls it.
+    pub detail: Option<Rect>,
+}
+
 /// What a key asks of the loop.
 #[derive(Clone, Debug)]
 pub enum Request {
@@ -169,6 +216,8 @@ pub struct Screen {
     /// Only the rows that need the user are listed.
     pub attention_only: bool,
     pub overlay: Overlay,
+    /// What the last drawn frame laid out for the mouse.
+    pub mouse: Mouse,
     panel: PanelScroll,
     too_small: bool,
     console_size: (u16, u16),
@@ -208,6 +257,7 @@ impl Screen {
             expanded: false,
             attention_only: false,
             overlay: Overlay::None,
+            mouse: Mouse::default(),
             panel: PanelScroll::default(),
             too_small: false,
             console_size: (14, 76),
@@ -234,7 +284,7 @@ impl Screen {
         if wanted.is_empty() {
             return true;
         }
-        let row = format!(
+        let mut row = format!(
             "{} {} {} {} {} {}{}",
             item.name,
             item.status.word.as_str(),
@@ -245,6 +295,18 @@ impl Screen {
             if item.is_held() { " held" } else { "" }
         )
         .to_lowercase();
+        if let Some(skill) = &item.skill {
+            row.push_str(
+                &format!(
+                    " {} {} {} {}",
+                    skill.agents.join(" "),
+                    skill.description,
+                    skill.source.as_deref().unwrap_or_default(),
+                    crate::skills::Skill::label(item)
+                )
+                .to_lowercase(),
+            );
+        }
         wanted.split_whitespace().all(|word| row.contains(word))
     }
 
@@ -599,7 +661,7 @@ impl Screen {
             }
             KeyCode::Char(']') if !self.expanded => self.next_attention(true),
             KeyCode::Char('[') if !self.expanded => self.next_attention(false),
-            KeyCode::Char(digit @ '1'..='6') if !self.expanded => self.go_to_group(usize::from(digit as u8 - b'1')),
+            KeyCode::Char(digit @ '1'..='7') if !self.expanded => self.go_to_group(usize::from(digit as u8 - b'1')),
             KeyCode::Up | KeyCode::Char('k') => self.step(-1),
             KeyCode::Down | KeyCode::Char('j') => self.step(1),
             KeyCode::PageUp => self.step(-page),
@@ -616,26 +678,117 @@ impl Screen {
                 self.expanded = !self.expanded && self.selected().is_some();
                 self.detail_top = 0;
             }
+            KeyCode::Char('u' | 'x' | 'a' | 'h') | KeyCode::Delete
+                if self.selected().is_some_and(|item| item.kind == Kind::Skill) =>
+            {
+                self.message = Some("Skills are read-only. Press Enter to review details.".into());
+            }
             KeyCode::Char('u') => return Some(Request::Plan(Verb::Update)),
             KeyCode::Char('x') | KeyCode::Delete => return Some(Request::Plan(Verb::Remove)),
             KeyCode::Char('a') => return Some(Request::Plan(Verb::Adopt)),
             KeyCode::Char('h') => return Some(Request::Hold),
             KeyCode::Char('r') => return Some(Request::Refresh),
             KeyCode::Char('m') => self.show_managed = !self.show_managed,
-            KeyCode::Char('n') => {
-                let text = if self.notes.is_empty() {
-                    "There are no notes.".to_string()
-                } else {
-                    // More than one note: each starts with a bullet.
-                    let bullet = if self.notes.len() > 1 { "• " } else { "" };
-                    self.notes.iter().map(|note| format!("{bullet}{}", note.text)).collect::<Vec<_>>().join("\n\n")
-                };
-                self.overlay = Overlay::Notice { title: "Notes".to_string(), text };
-            }
+            KeyCode::Char('n') => self.open_notes(),
             KeyCode::Char('?') => self.overlay = Overlay::Help,
             _ => {}
         }
         None
+    }
+
+    /// Opens the notes, or says there are none.
+    fn open_notes(&mut self) {
+        let text = if self.notes.is_empty() {
+            "There are no notes.".to_string()
+        } else {
+            // More than one note: each starts with a bullet.
+            let bullet = if self.notes.len() > 1 { "• " } else { "" };
+            self.notes.iter().map(|note| format!("{bullet}{}", note.text)).collect::<Vec<_>>().join("\n\n")
+        };
+        self.overlay = Overlay::Notice { title: "Notes".to_string(), text };
+    }
+
+    /// Acts on one mouse event, over the regions the last draw recorded.
+    /// Returns whether the screen changed. A click never confirms an action
+    /// and nothing is sent to a running command: the list, its record and
+    /// the sidebar answer to the mouse, and they never run a plan.
+    pub fn on_mouse(&mut self, mouse: MouseEvent) -> bool {
+        if !matches!(self.overlay, Overlay::None) || self.typing || self.too_small {
+            return false;
+        }
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => self.mouse_click((mouse.column, mouse.row)),
+            MouseEventKind::ScrollUp => self.mouse_wheel((mouse.column, mouse.row), false),
+            MouseEventKind::ScrollDown => self.mouse_wheel((mouse.column, mouse.row), true),
+            // Releases, drags and bare moves change nothing; ignoring the
+            // moves keeps the screen from redrawing for every motion.
+            _ => false,
+        }
+    }
+
+    /// Acts on a left click over the clickable places the last draw
+    /// recorded.
+    fn mouse_click(&mut self, at: (u16, u16)) -> bool {
+        self.message = None;
+        self.message_until = None;
+        let Some(what) = self.mouse.clicks.iter().find(|click| inside(click.area, at)).map(|click| click.what) else {
+            return true;
+        };
+        match what {
+            ClickWhat::Group(place) => {
+                self.go_to_group(place);
+                true
+            }
+            // Like the `!` key: the views change together.
+            ClickWhat::All if self.attention_only => {
+                self.attention_only = false;
+                self.expanded = false;
+                self.top = 0;
+                self.detail_top = 0;
+                true
+            }
+            ClickWhat::Attention if !self.attention_only => {
+                self.attention_only = true;
+                self.expanded = false;
+                self.top = 0;
+                self.detail_top = 0;
+                true
+            }
+            ClickWhat::Notes => {
+                self.open_notes();
+                true
+            }
+            ClickWhat::Row(position) => {
+                self.select(position);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Turns the wheel over the sidebar into a step between groups, and
+    /// over the list or the record into a few lines of scrolling.
+    fn mouse_wheel(&mut self, at: (u16, u16), down: bool) -> bool {
+        let over = |area: Option<Rect>| area.is_some_and(|area| inside(area, at));
+        if over(self.mouse.sidebar) {
+            self.jump(down);
+            return true;
+        }
+        if over(self.mouse.list) {
+            // Drawing keeps the selection in view. Moving only the viewport
+            // would cause the next frame to snap back to the original row.
+            self.step(if down { 3 } else { -3 });
+            return true;
+        }
+        if over(self.mouse.detail) {
+            if down {
+                self.detail_top = self.detail_top.saturating_add(3);
+            } else {
+                self.detail_top = self.detail_top.saturating_sub(3);
+            }
+            return true;
+        }
+        false
     }
 }
 
@@ -985,9 +1138,24 @@ pub fn run(sys: Arc<dyn System>, offline: bool, with_wsl: bool) -> Result<(), St
     let mut session = Session::new(sys, offline, with_wsl);
     let mut screen = Screen::new(offline, with_wsl);
     let mut terminal = ratatui::try_init().map_err(|error| format!("the screen could not be opened: {error}"))?;
+    // The guard turns mouse reporting off when this function returns, and
+    // also when a panic unwinds out of the event loop, so the shell gets
+    // its mouse back either way.
+    let _mouse_off = MouseOff;
+    let _ = execute!(io::stdout(), event::EnableMouseCapture);
     let result = event_loop(&mut terminal, &mut session, &mut screen, &theme);
     ratatui::restore();
     result
+}
+
+/// Turns the terminal's mouse reporting off when the screen goes away, on
+/// exit or on a panic.
+struct MouseOff;
+
+impl Drop for MouseOff {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), event::DisableMouseCapture);
+    }
 }
 
 fn event_loop(
@@ -1068,6 +1236,14 @@ fn event_loop(
                 stale = true;
                 screen.on_key(key)
             }
+            TermEvent::Mouse(mouse) => {
+                // The screen redraws only when the mouse changed it; the
+                // bare moves in between do not.
+                if screen.on_mouse(mouse) {
+                    stale = true;
+                }
+                None
+            }
             TermEvent::Resize(..) => {
                 stale = true;
                 None
@@ -1095,6 +1271,8 @@ fn event_loop(
 /// replay an updater that has already started.
 fn attached(terminal: &mut DefaultTerminal, session: &Session, screen: &mut Screen, plan: &Plan) -> Result<(), String> {
     ratatui::restore();
+    // The command gets the mouse back while it owns the terminal.
+    let _ = execute!(io::stdout(), event::DisableMouseCapture);
     println!("Running {} in your terminal.\n", plan.action.short_command().unwrap_or_default());
     let started = Instant::now();
     let text = session.carry_out(screen, plan);
@@ -1104,5 +1282,6 @@ fn attached(terminal: &mut DefaultTerminal, session: &Session, screen: &mut Scre
     let _ = io::stdin().read_line(&mut String::new());
     screen.overlay = Overlay::None;
     *terminal = ratatui::try_init().map_err(|error| format!("the screen could not be opened again: {error}"))?;
+    let _ = execute!(io::stdout(), event::EnableMouseCapture);
     terminal.clear().map_err(|error| format!("the terminal failed: {error}"))
 }

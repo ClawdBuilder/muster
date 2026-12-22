@@ -29,6 +29,7 @@ pub mod model;
 pub mod output;
 pub mod platform;
 pub mod probe;
+pub mod skills;
 pub mod system;
 pub mod ui;
 pub mod wsl;

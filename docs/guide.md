@@ -1,6 +1,6 @@
 # Muster guide
 
-[Install](../README.md#install) · [Keys](#keys) · [Commands](#commands) · [Holds](#holds) · [Adoption](#adoption) · [Recovery](#recovery) · [Files](#files)
+[Install](../README.md#install) · [Skills](#skills) · [Keys](#keys) · [Commands](#commands) · [Holds](#holds) · [Adoption](#adoption) · [Recovery](#recovery) · [Files](#files)
 
 ## Reading the inventory
 
@@ -19,13 +19,51 @@ The list shows the installed version, the latest version Muster could verify, an
 
 A package's latest applicable version can differ from the newest release on its project page. For example, a Windows copy of GitHub CLI updated through winget is checked against the versions winget offers. A tool pinned to a major version in mise follows that line.
 
+## Skills
+
+Use **Skills** to see what your agents can use and which copies have changed upstream. Press **Enter** for the description, agents, folder, verified source and names of changed files. Search with `/` to find a skill by purpose or agent. The inventory is read-only. Muster never runs a skill's scripts or updates its files.
+
+Muster looks for `SKILL.md` in the user skill directories for Codex, Claude Code, Pi, OpenCode, Hermes and Cursor, in `~/.agents/skills` and in plugins listed in Codex and Claude installation records. It skips project directories. A **Shared** label means the skill lives in the shared directory. It does not establish which agents have loaded it.
+
+```sh
+muster list --kind skills
+muster --offline list --kind skills --json
+```
+
+The skills-only command skips the search for executable programs. Linked folders that resolve to the same installation share a row. Separate copies keep separate rows, since one agent's copy may have local changes.
+
+| Status | Meaning |
+| --- | --- |
+| `current` | All files match the published folder on the default branch. |
+| `update` | The files match an earlier version of that folder. Open the details to see what differs. |
+| `differs` | No exact match in the recent versions checked. Check for local edits, extra files or a different source. |
+| `managed` | A plugin or another provider owns this skill. Check with that provider. |
+| `no source` | There is no configured candidate for this skill. |
+| `not checked` | The check was offline, incomplete, too large or could not safely inspect every file. |
+
+### Checking a skill you copied
+
+The [built-in list](../catalog/skills.toml) maps known names to **public GitHub repositories**. For another source, create `skills.toml` in `%APPDATA%\muster` on Windows or `$XDG_CONFIG_HOME/muster` (normally `~/.config/muster`) on Linux. Map the installed folder name to `owner/repository/folder`. Omit the folder if `SKILL.md` is in the repository root. An empty value skips the check for that name.
+
+```toml
+[sources]
+my-review = "mattpocock/skills/skills/engineering/code-review"
+private-helper = ""
+```
+
+Online checks send configured repository names and paths to GitHub. Keep private sources out of this file. Muster compares file names and Git blob IDs locally, accounting for Windows line endings in text. It never uploads the skill or searches GitHub for unknown names. A matching name alone never establishes the source.
+
+Checks cover the current folder and up to four earlier changes. Each scan has a shared request and time limit. Rate limits, incomplete trees, nested links or folders over 512 entries or 32 MiB can leave a check unfinished. Use `--offline` to skip all remote checks.
+
 ## Keys
 
 | Key | Action |
 | --- | --- |
 | `↑` `↓` or `k` `j` | Move through the list. Page Up, Page Down, Home and End also work. |
 | `Tab` / `Shift+Tab` | Jump to the next or previous group. |
-| `1` through `6` | Select a group by its position in the sidebar. |
+| `1` through `7` | Select a group by its position in the sidebar. |
+| Left click | Select a group, view or row. Confirmations still require the keyboard. |
+| Mouse wheel | Move between groups over the sidebar or scroll over the list and details. |
 | `!` | Toggle the view of rows that need attention. |
 | `]` / `[` | Jump to the next or previous row that needs attention. |
 | `/` | Filter by name, status, owner, system or path. Enter keeps the filter. Esc clears it. |
@@ -62,7 +100,7 @@ The sidebar appears at 132 columns. At 192 columns the preview moves beside the 
 | Command | Use |
 | --- | --- |
 | `muster` | Open the interactive inventory. Redirecting standard output prints the list. |
-| `muster list` | Print the inventory. Use `--kind agents`, `programs`, `scripts`, `leftovers` or `unknown` to select a group. |
+| `muster list` | Print the inventory. Use `--kind agents`, `programs`, `skills`, `scripts`, `leftovers` or `unknown` to select a group. |
 | `muster list --json` | Print the [JSON report](json-format.md). |
 | `muster update <id>` | Review and run the appropriate updater. |
 | `muster remove <id>` | Review a manager uninstall, a move to the restore folder or a leftover deletion. |
@@ -145,6 +183,7 @@ Choose an entry from the list and run `muster restore <entry>`. This restores fi
 | Contents | Windows | Linux and WSL |
 | --- | --- | --- |
 | Custom catalog | `%AppData%\muster\catalog\` | `~/.config/muster/catalog/` |
+| Skill sources | `%AppData%\muster\skills.toml` | `~/.config/muster/skills.toml` |
 | Holds | `%AppData%\muster\holds.toml` | `~/.config/muster/holds.toml` |
 | Restore folder | `%LocalAppData%\muster\restore\` | `~/.local/share/muster/restore/` |
 | Action log | `%LocalAppData%\muster\log.jsonl` | `~/.local/share/muster/log.jsonl` |

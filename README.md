@@ -95,6 +95,8 @@ cargo build --locked --release
 
 The executable is in `target/release/`. See [build requirements and tests](docs/installation.md#building-from-source) for the pinned Rust toolchain, Windows and static Linux builds.
 
+**Preview in this branch** · Run `cargo run --locked -- list --kind skills` to check [installed skills](docs/guide.md#skills) against their public sources. In the interactive view, click **Skills** in the sidebar or press <kbd>Tab</kbd> to reach it. Press <kbd>Enter</kbd> to see which files changed. Skill checks are read-only.
+
 ## Contributing
 
 Found a tool that Muster missed? [Request tool support](https://github.com/ClawdBuilder/muster/issues/new?template=tool.yml) or follow the [contributing guide](CONTRIBUTING.md) to add a catalog entry and test it with sample installations.

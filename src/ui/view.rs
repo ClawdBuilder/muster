@@ -19,7 +19,7 @@ use ratatui::widgets::{Block, Clear, Padding, Paragraph, Widget, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::theme::{Depth, Theme};
-use super::{Line, MANAGED, Overlay, Screen, needs_attention};
+use super::{Click, ClickWhat, Line, MANAGED, Mouse, Overlay, Screen, needs_attention};
 use crate::actions::Plan;
 use crate::holds;
 use crate::managers::AdopterKind;
@@ -87,6 +87,9 @@ fn marker(theme: &Theme) -> &'static str {
 /// with no version says nothing: that is its normal state. The words of the
 /// JSON and of the table (`StatusWord::as_str`) are not changed by this.
 pub fn tui_status(item: &Item) -> &'static str {
+    if item.skill.is_some() {
+        return crate::skills::Skill::label(item);
+    }
     if item.is_held() {
         return "held";
     }
@@ -155,6 +158,9 @@ pub fn tilde(text: &str, home: Option<&str>) -> String {
 pub fn draw(frame: &mut Frame, screen: &mut Screen, theme: &Theme) {
     let area = frame.area();
     screen.too_small = area.width < MIN_WIDTH || area.height < MIN_HEIGHT;
+    // What the mouse can reach is laid out anew on every draw; anything not
+    // drawn this time is nothing to click.
+    screen.mouse = Mouse::default();
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -305,11 +311,17 @@ fn header(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme, place: O
 /// it. The group of the selected row is marked. Below them the views and the
 /// notes, where there is room. `ruled`: the main view has a rule on its
 /// second line, which the rule under `GROUPS` meets.
-fn sidebar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme, ruled: bool) {
+fn sidebar(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme, ruled: bool) {
     let panel = theme.panel();
     buf.set_style(area, panel);
     if area.width < 8 {
         return;
+    }
+    // The mouse reaches the sidebar only while the screen itself is open:
+    // an overlay or a filter being typed takes the clicks.
+    let mouse_on = matches!(screen.overlay, Overlay::None) && !screen.typing;
+    if mouse_on {
+        screen.mouse.sidebar = Some(area);
     }
     for y in area.y..area.bottom() {
         put(buf, area.right() - 1, y, 1, "│", panel.patch(theme.line_strong()));
@@ -332,7 +344,7 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme, ruled: 
         put(buf, area.right() - 1, y, 1, if ruled { "┼" } else { "┤" }, panel.patch(theme.line_strong()));
         y += 1;
     }
-    for group in screen.groups() {
+    for (place, group) in screen.groups().into_iter().enumerate() {
         if y >= inner.bottom() {
             return;
         }
@@ -349,6 +361,8 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme, ruled: 
             panel.patch(theme.muted())
         };
         entry(buf, y, name, group.rows.len(), style, theme.count());
+        // The group is one clickable block: its row and its hints, as drawn.
+        let top = y;
         y += 1;
         for word in NEEDS_YOU {
             let count = group
@@ -362,6 +376,12 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme, ruled: 
                 put(buf, inner.x + 4, y, inner.width.saturating_sub(5), &text, panel.patch(theme.status(word)));
                 y += 1;
             }
+        }
+        if mouse_on {
+            screen.mouse.clicks.push(Click {
+                area: Rect { x: inner.x, y: top, width: inner.width, height: y - top },
+                what: ClickWhat::Group(place),
+            });
         }
     }
     // With two systems on the screen: how many rows each has.
@@ -394,6 +414,12 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme, ruled: 
         y += 1;
         let all = if screen.attention_only { panel.patch(theme.muted()) } else { panel.patch(theme.strong()) };
         entry(buf, y, "All", screen.items.len(), all, theme.count());
+        if mouse_on {
+            screen
+                .mouse
+                .clicks
+                .push(Click { area: Rect { x: inner.x, y, width: inner.width, height: 1 }, what: ClickWhat::All });
+        }
         y += 1;
         let needing = screen.items.iter().filter(|item| needs_attention(item)).count();
         let name = if inner.width >= 24 { "! Needs attention" } else { "! Attention" };
@@ -406,9 +432,21 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme, ruled: 
             let boxed = if needing > 0 { theme.count_ask() } else { theme.count() };
             entry(buf, y, name, needing, panel.patch(theme.second()), boxed);
         }
+        if mouse_on {
+            screen.mouse.clicks.push(Click {
+                area: Rect { x: inner.x, y, width: inner.width, height: 1 },
+                what: ClickWhat::Attention,
+            });
+        }
         y += 1;
         if notes {
             entry(buf, y, "n Notes", screen.notes.len(), panel.patch(theme.second()), theme.count());
+            if mouse_on {
+                screen.mouse.clicks.push(Click {
+                    area: Rect { x: inner.x, y, width: inner.width, height: 1 },
+                    what: ClickWhat::Notes,
+                });
+            }
         }
     }
 }
@@ -478,6 +516,19 @@ fn display_name(item: &Item) -> String {
 /// Details, including paths and the reasons for failed checks, are in
 /// the full record. Keep the manager column about ownership.
 fn about(item: &Item) -> String {
+    if let Some(skill) = &item.skill {
+        return skill
+            .source
+            .as_deref()
+            .map(|source| source.split('/').take(2).collect::<Vec<_>>().join("/"))
+            .unwrap_or_else(|| {
+                if matches!(item.owner, crate::model::Owner::Manager { .. }) {
+                    item.owner.label()
+                } else {
+                    String::new()
+                }
+            });
+    }
     if item.paths.shadowed_by.is_some() {
         return "Another copy comes first".into();
     }
@@ -548,6 +599,7 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
     let position = screen.position();
     let selected = screen.selected_index();
     let widths = columns(screen, &visible, area.width);
+    let skills = selected.is_some_and(|index| screen.items[index].kind == Kind::Skill);
 
     let top_line = Rect { height: 1, ..area };
     let label = theme.label();
@@ -575,10 +627,20 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
         &[
             cell("NAME", widths.name, label),
             cell("SYSTEM", widths.system, label),
-            cell("INSTALLED", widths.installed, label),
-            cell("LATEST", widths.latest, label),
+            cell(if skills { "USED BY" } else { "INSTALLED" }, widths.installed, label),
+            cell(if skills { "" } else { "LATEST" }, widths.latest, label),
             cell("STATUS", widths.status, label),
-            cell(if about_fits { "MANAGED BY" } else { "" }, 1, label),
+            cell(
+                if !about_fits {
+                    ""
+                } else if skills {
+                    "SOURCE"
+                } else {
+                    "MANAGED BY"
+                },
+                1,
+                label,
+            ),
         ],
     );
     if place_fits {
@@ -631,11 +693,19 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
         }
     }
     screen.top = top;
+    // The mouse reaches the rows only while nothing is over the screen and
+    // the filter is not being typed.
+    let mouse_on = matches!(screen.overlay, Overlay::None) && !screen.typing;
+    if mouse_on {
+        screen.mouse.list = Some(rows);
+    }
 
     // A list longer than the window has a track on its right with a thumb
     // for the part in sight. Without colour the rows stay plain text.
     let bar = lines.len() > height && theme.depth != Depth::None && rows.width >= 20;
     let (content, tint) = if bar { (rows.width - 2, rows.width - 1) } else { (rows.width, rows.width) };
+    // The place of each drawn row among the visible ones, for the click.
+    let mut row_at = lines.iter().take(top).filter(|line| matches!(line, Line::Row(_))).count();
     for (offset, line) in lines.iter().skip(top).take(height).enumerate() {
         let here = Rect { y: rows.y + offset as u16, height: 1, width: content, ..rows };
         match line {
@@ -657,6 +727,10 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
                 }
             }
             Line::Row(index) => {
+                if mouse_on {
+                    screen.mouse.clicks.push(Click { area: here, what: ClickWhat::Row(row_at) });
+                }
+                row_at += 1;
                 let item = &screen.items[*index];
                 let chosen = Some(*index) == selected;
                 let base = if chosen { theme.selected() } else { theme.base() };
@@ -668,7 +742,11 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
                 let quiet = if word == StatusWord::NoVersion { theme.muted() } else { theme.second() };
                 // The selected row keeps its bold ink.
                 let plain = if chosen { base } else { base.patch(theme.second()) };
-                let installed = table::installed_cell(item);
+                let installed = item
+                    .skill
+                    .as_ref()
+                    .map(|skill| skill.agents.join(" · "))
+                    .unwrap_or_else(|| table::installed_cell(item));
                 let installed_style = if installed == "-" {
                     base.patch(theme.muted())
                 } else if installed == "?" && word == StatusWord::Broken {
@@ -676,7 +754,7 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
                 } else {
                     plain
                 };
-                let latest = table::latest_cell(item);
+                let latest = if item.skill.is_some() { String::new() } else { table::latest_cell(item) };
                 // The version an update would bring stands out beside the installed one.
                 let latest_style = if latest == "-" {
                     base.patch(theme.muted())
@@ -712,8 +790,16 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
                             widths.system,
                             base.patch(quiet),
                         ),
-                        cell(installed, widths.installed, installed_style),
-                        cell(latest, widths.latest, latest_style),
+                        cell(
+                            installed,
+                            if item.skill.is_some() && widths.latest > 0 {
+                                widths.installed + widths.latest + 2
+                            } else {
+                                widths.installed
+                            },
+                            installed_style,
+                        ),
+                        cell(latest, if item.skill.is_some() { 0 } else { widths.latest }, latest_style),
                         Cell { text: tui_status(item).to_string(), width: widths.status, style: status_style, chip },
                         cell(about(item), u16::from(about_fits), base.patch(quiet)),
                     ],
@@ -861,6 +947,12 @@ fn heading(name: &str, theme: &Theme, width: usize) -> TextLine<'static> {
 /// A short preview tells the user what to do next. Technical details
 /// and the sources for each reading are available with Enter.
 fn preview(item: &Item, theme: &Theme, width: usize, screen: &Screen) -> Vec<TextLine<'static>> {
+    if let Some(skill) = &item.skill {
+        return vec![
+            TextLine::from(Span::styled(fit(&skill.description, width), theme.second())),
+            TextLine::from(Span::styled(fit(&item.status.reason, width), theme.status(item.status.word))),
+        ];
+    }
     let (installed, latest) = (table::installed_cell(item), table::latest_cell(item));
     let word = item.status.word;
     let (summary, style) = if let Some(hold) = &item.held {
@@ -939,6 +1031,22 @@ fn record_lines(item: &Item, theme: &Theme, width: usize, home: Option<&str>) ->
     let word = item.status.word;
     let held = item.is_held();
     let reason = item.status.reason.clone();
+    if let Some(skill) = &item.skill {
+        field("About", &[(skill.description.clone(), second)]);
+        field("Used by", &[(skill.agents.join(" · "), second)]);
+        field("Status", &[(reason, theme.status(word))]);
+        if let Some(source) = &skill.source {
+            field("Source", &[(source.clone(), second)]);
+        }
+        if !skill.changes.is_empty() {
+            field("Differs", &[(skill.changes.join(", "), second)]);
+        }
+        field("Folder", &[(short(&item.paths.found), muted)]);
+        for alias in &item.paths.also {
+            field("Also", &[(short(alias), muted)]);
+        }
+        return lines;
+    }
 
     // The two versions on one line, and the status only where that line
     // does not say it already.
@@ -1144,6 +1252,12 @@ fn is_heading(line: &TextLine<'_>) -> bool {
 fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Screen, theme: &Theme, beside: bool) {
     if area.width < 8 || area.height == 0 {
         return;
+    }
+    // The wheel scrolls the full record while it is in sight and nothing is
+    // over the screen. The compact preview is not scrollable: its keys
+    // open the full record first.
+    if item.is_some() && screen.expanded && matches!(screen.overlay, Overlay::None) && !screen.typing {
+        screen.mouse.detail = Some(area);
     }
     let ground = if beside { theme.panel() } else { theme.base() };
     let buf = frame.buffer_mut();
@@ -1386,10 +1500,11 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
 }
 
 /// The keys in the help, and what each does.
-const HELP_KEYS: [(&str, &str); 16] = [
+const HELP_KEYS: [(&str, &str); 17] = [
     ("↑ ↓  j k", "move, pgup pgdn g G go further"),
     ("tab  shift+tab", "next or previous group"),
-    ("1–6", "jump to a group"),
+    ("1–7", "jump to a group"),
+    ("mouse", "click a group or row, wheel to move"),
     ("]  [", "next or previous attention row"),
     ("!", "only rows needing attention"),
     ("/", "filter by any word"),
@@ -1989,6 +2104,7 @@ mod tests {
             evidence: Vec::new(),
             actions: Vec::new(),
             held: None,
+            skill: None,
         };
         for (word, shown) in [
             (StatusWord::UpdateAvailable, "update"),

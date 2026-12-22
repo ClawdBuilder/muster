@@ -15,18 +15,20 @@ pub const FORMAT: u32 = 1;
 pub enum Kind {
     Agent,
     Program,
+    Skill,
     Script,
     Leftover,
     Unknown,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Agent, Kind::Program, Kind::Script, Kind::Leftover, Kind::Unknown];
+    pub const ALL: [Kind; 6] = [Kind::Agent, Kind::Program, Kind::Skill, Kind::Script, Kind::Leftover, Kind::Unknown];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Agent => "agent",
             Kind::Program => "program",
+            Kind::Skill => "skill",
             Kind::Script => "script",
             Kind::Leftover => "leftover",
             Kind::Unknown => "unknown",
@@ -38,6 +40,7 @@ impl Kind {
         match self {
             Kind::Agent => "Agents",
             Kind::Program => "Programs",
+            Kind::Skill => "Skills",
             Kind::Script => "Your scripts",
             Kind::Leftover => "Leftovers",
             Kind::Unknown => "Unknown programs",
@@ -54,6 +57,12 @@ pub struct SystemRef {
 }
 
 impl SystemRef {
+    pub(crate) fn read(sys: &dyn crate::system::System) -> Self {
+        let kind = sys.kind();
+        let wsl = (kind == SystemKind::Linux).then(|| sys.env("WSL_DISTRO_NAME")).flatten().filter(|s| !s.is_empty());
+        Self { kind, wsl }
+    }
+
     /// `windows`, `linux` or `wsl: Ubuntu`.
     pub fn label(&self) -> String {
         match &self.wsl {
@@ -462,6 +471,8 @@ pub struct Item {
     pub id: String,
     pub kind: Kind,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<crate::skills::Skill>,
     /// The catalog entry that identified this item.
     #[serde(default)]
     pub catalog: Option<String>,
@@ -505,6 +516,10 @@ impl Item {
     /// Works out the status from the installed and latest readings. Call it
     /// after either changes.
     pub fn refresh_status(&mut self) {
+        // Skills compare entire folders, not program version strings.
+        if self.skill.is_some() {
+            return;
+        }
         let mut status = status_of(&self.installed, &self.latest);
         match status.word {
             // The reason of a row without a version says what the row is. It
