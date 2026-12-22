@@ -7,6 +7,7 @@
   <a href="#update-a-tool">Walkthrough</a> ·
   <a href="docs/guide.md#keys">Keys</a> ·
   <a href="docs/guide.md#commands">Commands</a> ·
+  <a href="#contributing">Contribute</a> ·
   <a href="https://github.com/ClawdBuilder/muster/releases/latest">Latest release</a> ·
   <a href="LICENSE">MIT</a>
 </p>
@@ -94,4 +95,10 @@ cargo build --locked --release
 
 The executable is in `target/release/`. See [build requirements and tests](docs/installation.md#building-from-source) for the pinned Rust toolchain, Windows and static Linux builds.
 
-[Design notes](docs/designs/scalable-cli-management.md) · [Jig design reference](docs/design-reference.md) · [MIT licence](LICENSE)
+## Contributing
+
+Found a tool that Muster missed? [Request tool support](https://github.com/ClawdBuilder/muster/issues/new?template=tool.yml) or follow the [contributing guide](CONTRIBUTING.md) to add a catalog entry and test it with sample installations.
+
+For setup questions and bug reports, start with [Support](SUPPORT.md). Please [report security and privacy issues privately](SECURITY.md).
+
+[Changelog](CHANGELOG.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Design notes](docs/designs/scalable-cli-management.md) · [Jig design reference](docs/design-reference.md) · [MIT licence](LICENSE)

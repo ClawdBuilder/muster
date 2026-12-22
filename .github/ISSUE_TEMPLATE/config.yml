@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability privately
+    url: https://github.com/ClawdBuilder/muster/security/advisories/new
+    about: Send a security or privacy report directly to the maintainers.
+  - name: Read the user guide
+    url: https://github.com/ClawdBuilder/muster/blob/main/docs/guide.md
+    about: Find shortcuts, commands, recovery steps and help with WSL.

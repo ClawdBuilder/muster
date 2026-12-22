@@ -1,0 +1,40 @@
+name: Tool support
+description: Help Muster recognize a missing agent, program or installation method.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a private tool, try a [local catalog entry](https://github.com/ClawdBuilder/muster/blob/main/docs/catalog.md#a-first-example).
+        Use public or invented names and paths in this issue.
+  - type: input
+    id: name
+    attributes:
+      label: Tool name and command
+      placeholder: "GitHub CLI (gh)"
+    validations:
+      required: true
+  - type: input
+    id: homepage
+    attributes:
+      label: Official project or documentation link
+      description: Use a public URL if available.
+  - type: textarea
+    id: installation
+    attributes:
+      label: Operating system and installation method
+      description: How did you install it? Which manager owns it, if any?
+    validations:
+      required: true
+  - type: textarea
+    id: detection
+    attributes:
+      label: What should Muster show?
+      description: Include the current group or status if the tool already appears. Mention which install record or publisher file could identify it.
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Version and update information
+      description: Share a redacted version example or a link to the publisher's release and update instructions. You do not need to run an update.

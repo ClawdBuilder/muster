@@ -1,0 +1,55 @@
+# Changelog
+
+This page summarizes changes in published releases. Each version links to its release notes, downloads and checksums. See [installation and upgrades](docs/installation.md) for setup instructions.
+
+## [0.3.0](https://github.com/ClawdBuilder/muster/releases/tag/v0.3.0) · 2026-12-22
+
+- Interactive updaters now open over the inventory, including Windows batch launchers such as Pi. Quiet updates show progress. Press `d` for output or `F2` to hide the interactive terminal.
+- Successful actions refresh related rows. Failure reports keep the final lines of command output. Long confirmations and help panels scroll, and narrow windows keep the status column visible.
+- Freehand appears in Agents. Cargo-installed tools keep their manager actions when they match the catalog. Global npm packages remain separate from a mise-managed Node.js runtime.
+- Registry checks account for npm privacy settings and skip public PyPI lookups for local, Git and private-index uv tools.
+- Self-updates ask for confirmation and respect holds. Offline mode blocks updates and adoption. Muster rechecks leftovers before deletion and verifies the replacement before moving a manual copy.
+
+## [0.2.6](https://github.com/ClawdBuilder/muster/releases/tag/v0.2.6) · 2026-12-11
+
+- Windows installations updated through winget now use its available versions for update checks. Muster explains when winget has no applicable upgrade.
+
+## [0.2.5](https://github.com/ClawdBuilder/muster/releases/tag/v0.2.5) · 2026-12-11
+
+- Added support for SDKMAN, nvm, nvm-windows and rustup. Added Atuin to the catalog.
+
+## [0.2.4](https://github.com/ClawdBuilder/muster/releases/tag/v0.2.4) · 2026-12-11
+
+- Simplified list labels and status information. Added PATH setup for mise adoption and checked Concourse `fly` against its configured server.
+
+## [0.2.3](https://github.com/ClawdBuilder/muster/releases/tag/v0.2.3) · 2026-12-11
+
+- Separated available actions from the evidence behind each check in the detail panel.
+
+## [0.2.2](https://github.com/ClawdBuilder/muster/releases/tag/v0.2.2) · 2026-12-11
+
+- Added Windows updates and adoption through winget, with a manager chooser when both winget and mise are available.
+
+## [0.2.1](https://github.com/ClawdBuilder/muster/releases/tag/v0.2.1) · 2026-12-10
+
+- Added keyboard shortcuts for finding rows that need attention and improved the inventory layout and npm handling.
+
+## [0.2.0](https://github.com/ClawdBuilder/muster/releases/tag/v0.2.0) · 2026-12-10
+
+- Added installation records for mise, npm, uv tool and Cargo, plus holds and adoption through mise. Muster can read Go build information without executing an unknown program.
+
+## [0.1.4](https://github.com/ClawdBuilder/muster/releases/tag/v0.1.4) · 2026-12-10
+
+- Added Postman CLI and read the Concourse target for `fly` from `~/.flyrc`.
+
+## [0.1.3](https://github.com/ClawdBuilder/muster/releases/tag/v0.1.3) · 2026-12-10
+
+- Added `muster self-update`, winget command hints and removal of update leftovers.
+
+## [0.1.2](https://github.com/ClawdBuilder/muster/releases/tag/v0.1.2) · 2026-12-09
+
+- Kept the inventory visible while npm ran, showed download progress in the installers and added a Linux download connection timeout.
+
+## [0.1.1](https://github.com/ClawdBuilder/muster/releases/tag/v0.1.1) · 2026-12-08
+
+- Introduced the Windows and Linux installers for the terminal inventory, including coding agents and manually installed programs.
