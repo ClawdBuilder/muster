@@ -32,6 +32,7 @@ Each item says which system it is on.
 | `system-folders` | How many system folders and programs were counted and not listed. |
 | `windows-folders` | Inside WSL: how many Windows folders are on PATH. Their files are not listed. |
 | `catalog` | A catalog file was skipped, with the reason. |
+| `skills` | The local skill sources file could not be read or validated. |
 | `holds-unreadable` | `holds.toml` could not be read. Then no row is held. |
 | `mise-list-failed` | `mise ls --global --json` failed. mise's shims are then listed as managed by mise. |
 | `mise-shims-not-on-path` | mise has global tools and its shims folder is not on PATH. |
@@ -45,7 +46,8 @@ starting `WSL (<distribution>):`. New codes may be added.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `id` | text | Names the row: system, kind, catalog id or name, and the path found on PATH. Stable while the file stays where it is. Accepted by `muster update`, `muster remove`, `muster adopt`, `muster hold` and `muster unhold`, and the key of a hold in `holds.toml`. |
-| `kind` | text | `agent`, `program`, `script`, `leftover` or `unknown`. |
+| `kind` | text | `agent`, `program`, `skill`, `script`, `leftover` or `unknown`. |
+| `skill` | object | Only on a skill. Contains `agents`, `description`, a verified GitHub `source` (or null) and optional relative file names in `changes`. The paths refer to folders. Read `status` for the comparison result. Skill rows have no actions or synthetic version numbers. |
 | `name` | text | The catalog's name for an identified item, else the command name. |
 | `catalog` | text or null | The catalog id when the item is identified, or when a mise tool's row takes a catalog entry's name. |
 | `likely` | list of text | Catalog ids that match by name only. The item is not identified as any of them. |

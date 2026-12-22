@@ -2,6 +2,13 @@
 
 This page summarizes changes in published releases. Each version links to its release notes, downloads and checksums. See [installation and upgrades](docs/installation.md) for setup instructions.
 
+## [0.4.0](https://github.com/ClawdBuilder/muster/releases/tag/v0.4.0) · 2026-12-22
+
+- The new [Skills group](docs/guide.md#skills) shows installed agent skills. Linked folders share a row. Independent copies are checked separately.
+- Muster compares whole folders with known public GitHub sources. Press Enter to see changed files. Checks are read-only and `--offline` skips network requests.
+- Click a group, view or row and scroll with the mouse wheel. All keyboard controls remain available. Confirmations still require the keyboard.
+- Run `muster list --kind skills` for a skills-only scan. JSON consumers can now receive items with `kind` set to `skill` and a [skill details object](docs/json-format.md).
+
 ## [0.3.0](https://github.com/ClawdBuilder/muster/releases/tag/v0.3.0) · 2026-12-22
 
 - Interactive updaters now open over the inventory, including Windows batch launchers such as Pi. Quiet updates show progress. Press `d` for output or `F2` to hide the interactive terminal.

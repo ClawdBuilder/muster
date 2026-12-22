@@ -255,6 +255,7 @@ fn a_link_out_of_the_home_folder_is_not_moved() {
             evidence: Vec::new(),
             actions: Vec::new(),
             held: None,
+            skill: None,
         };
         item.paths.found = path.to_string();
         item

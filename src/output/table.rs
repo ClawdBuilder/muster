@@ -210,6 +210,28 @@ pub fn render(report: &Report, options: &TableOptions) -> String {
             continue;
         }
         heading(kind.heading(), rows.len(), colour, &mut out);
+        if kind == Kind::Skill {
+            let rows = rows
+                .into_iter()
+                .filter_map(|item| {
+                    let skill = item.skill.as_ref()?;
+                    let source =
+                        skill.source.as_deref().unwrap_or_default().split('/').take(2).collect::<Vec<_>>().join("/");
+                    let cells = vec![
+                        item.name.clone(),
+                        item.system.label(),
+                        skill.agents.join(", "),
+                        crate::skills::Skill::label(item).to_string(),
+                        source,
+                    ];
+                    // Keep one line per installation. The interactive details
+                    // and JSON report carry the description and comparison.
+                    Some((cells, Some(item.status.word), None))
+                })
+                .collect();
+            Grid { rows }.render(&["NAME", "SYSTEM", "USED BY", "STATUS", "SOURCE"], Some(3), colour, &mut out);
+            continue;
+        }
         let versioned = matches!(kind, Kind::Agent | Kind::Program);
         let grid = Grid {
             rows: rows

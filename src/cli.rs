@@ -107,6 +107,7 @@ pub enum Command {
 pub enum KindArg {
     Agents,
     Programs,
+    Skills,
     Scripts,
     Leftovers,
     Unknown,
@@ -117,6 +118,7 @@ impl KindArg {
         match self {
             KindArg::Agents => Kind::Agent,
             KindArg::Programs => Kind::Program,
+            KindArg::Skills => Kind::Skill,
             KindArg::Scripts => Kind::Script,
             KindArg::Leftovers => Kind::Leftover,
             KindArg::Unknown => Kind::Unknown,
@@ -283,9 +285,16 @@ fn list(
     marker: bool,
     colour: bool,
 ) -> Result<io::Result<()>, String> {
-    let mut report = checks::gather(Arc::clone(&sys), catalog, Options { offline: cli.offline });
+    let options = Options { offline: cli.offline };
+    let dirs = Dirs::read(sys.as_ref());
+    let probe = match kind {
+        Some(KindArg::Skills) => crate::probe::Probe::skills(sys.as_ref(), &dirs),
+        Some(_) => crate::probe::programs(sys.as_ref(), &catalog, &dirs),
+        None => crate::probe::probe(sys.as_ref(), &catalog, &dirs),
+    };
+    let mut report = checks::gather_probe(Arc::clone(&sys), catalog, options, probe);
     if cli.wsl {
-        let rows = wsl::read(sys.as_ref(), cli.offline);
+        let rows = wsl::read_list(sys.as_ref(), cli.offline, kind.map(KindArg::kind));
         report.items.extend(rows.items);
         report.notes.extend(rows.notes);
         report.refresh_summary();

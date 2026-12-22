@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use crate::model::{Item, Note, Report};
+use crate::model::{Item, Kind, Note, Report};
 use crate::platform::{Dirs, SystemKind};
 use crate::system::{RunRequest, System, exists};
 
@@ -63,6 +63,10 @@ fn last_lines(text: &str, count: usize) -> String {
 /// come back marked with the distribution's name and with no actions: from
 /// Windows they are read-only.
 pub fn read(sys: &dyn System, offline: bool) -> WslRows {
+    read_list(sys, offline, None)
+}
+
+pub(crate) fn read_list(sys: &dyn System, offline: bool, kind: Option<Kind>) -> WslRows {
     let note = |code: &str, text: String| WslRows { items: Vec::new(), notes: vec![Note::new(code, text)] };
     if sys.kind() != SystemKind::Windows {
         return note("wsl-not-windows", "WSL rows can only be added on Windows.".to_string());
@@ -89,7 +93,16 @@ pub fn read(sys: &dyn System, offline: bool) -> WslRows {
     }
 
     let inner = if offline { "muster list --json --marker --offline" } else { "muster list --json --marker" };
-    let args = ["-e".to_string(), "sh".to_string(), "-c".to_string(), format!("{LOGIN_SHELL}'{inner}'")];
+    let filter = match kind {
+        Some(Kind::Skill) => " --kind skills",
+        Some(Kind::Agent) => " --kind agents",
+        Some(Kind::Program) => " --kind programs",
+        Some(Kind::Script) => " --kind scripts",
+        Some(Kind::Leftover) => " --kind leftovers",
+        Some(Kind::Unknown) => " --kind unknown",
+        None => "",
+    };
+    let args = ["-e".to_string(), "sh".to_string(), "-c".to_string(), format!("{LOGIN_SHELL}'{inner}{filter}'")];
     let request = RunRequest { program: &wsl, args: &args, time_limit: TIME_LIMIT, output_cap: OUTPUT_CAP };
     let output = match sys.run(&request) {
         Ok(output) => output,

@@ -27,6 +27,12 @@ pub struct Options {
 /// One reading that arrived.
 #[derive(Clone, Debug)]
 pub enum Event {
+    Skill {
+        id: String,
+        status: crate::model::Status,
+        source: Option<String>,
+        changes: Vec<String>,
+    },
     Installed {
         id: String,
         installed: Installed,
@@ -47,6 +53,7 @@ pub enum Event {
 /// have reported.
 pub fn start(sys: Arc<dyn System>, catalog: Arc<Catalog>, probe: &Probe, options: Options) -> Receiver<Event> {
     let (sender, receiver) = mpsc::channel();
+    crate::skills::start(&sys, &probe.skill_jobs, options.offline, &sender);
     for job in probe.version_jobs.iter().cloned() {
         let (sys, sender) = (Arc::clone(&sys), sender.clone());
         thread::spawn(move || {
@@ -121,12 +128,20 @@ fn check_latest(sys: &dyn System, catalog: &Catalog, job: &LatestJobKind) -> (La
 pub fn apply(items: &mut [Item], event: Event) -> Option<usize> {
     let (id, evidence) = match &event {
         Event::Installed { id, evidence, .. } | Event::Latest { id, evidence, .. } => (id.clone(), evidence.clone()),
+        Event::Skill { id, .. } => (id.clone(), Vec::new()),
     };
     let position = items.iter().position(|item| item.id == id)?;
     let item = &mut items[position];
     // Readings arrive in any order. The evidence keeps one order: what the
     // scan found, then the installed version, then the latest version.
     match event {
+        Event::Skill { status, source, changes, .. } => {
+            let details = item.skill.as_mut()?;
+            details.source = source;
+            details.changes = changes;
+            item.status = status;
+            item.latest = Latest::none();
+        }
         Event::Installed { installed, .. } => {
             item.installed = installed;
             let at = item
@@ -159,6 +174,9 @@ pub fn close(items: &mut [Item]) {
         }
         if item.latest.state == LatestState::Pending {
             item.latest = Latest::not_checked("timed out");
+            if item.skill.is_some() {
+                item.status.reason = "The skill check timed out.".into();
+            }
         }
         item.refresh_status();
     }
@@ -177,6 +195,10 @@ pub fn catalog_notes(catalog: &Catalog) -> Vec<Note> {
 pub fn gather(sys: Arc<dyn System>, catalog: Arc<Catalog>, options: Options) -> Report {
     let dirs = Dirs::read(sys.as_ref());
     let probe = probe::probe(sys.as_ref(), &catalog, &dirs);
+    gather_probe(sys, catalog, options, probe)
+}
+
+pub(crate) fn gather_probe(sys: Arc<dyn System>, catalog: Arc<Catalog>, options: Options, probe: Probe) -> Report {
     let events = start(sys, Arc::clone(&catalog), &probe, options);
     let Probe { system, mut items, mut notes, .. } = probe;
     // Each reading has its own limit. This one only guards against a thread
