@@ -694,7 +694,16 @@ pub fn carry_out(
     if kind == SystemKind::Linux {
         lines.push("If your current shell still remembers the old path, run: hash -r".to_string());
     }
-    Ok(Outcome { inventory: report, exit: Some(0), before, after, message: lines.join("\n") })
+    Ok(Outcome {
+        inventory: report,
+        exit: Some(0),
+        before,
+        after,
+        recovery: Some(super::Recovery { moved, undo: Some(undo) }),
+        stopped: false,
+        verification_error: None,
+        message: lines.join("\n"),
+    })
 }
 
 /// The whole of `muster adopt`: find the row, check, show, ask, run, read

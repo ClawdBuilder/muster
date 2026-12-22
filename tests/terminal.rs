@@ -157,8 +157,14 @@ fn batch_updater_stays_inside_the_inventory() {
     let prompt = wait_for(&console, &rx, "Install demo?");
     console.send(b"y\r".to_vec());
     assert!(prompt.contains("F2 hide") && prompt.contains("demo update --self"), "{prompt}");
-    let after = wait_for(&console, &rx, "Updated Demo Agent");
-    assert!(after.contains("1.0.8"), "{after}");
+    let after = wait_for(&console, &rx, "Successfully updated");
+    assert!(after.contains("1.0.7 → 1.0.8") && after.contains("d details"), "{after}");
+    console.send(b"d".to_vec());
+    wait_for(&console, &rx, "demo update --self");
+    console.send(b"d".to_vec());
+    wait_for(&console, &rx, "Successfully updated");
+    console.send(b"\r".to_vec());
+    wait_for(&console, &rx, "1.0.8");
     console.send(b"q".to_vec());
     assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap().code, Some(0));
 }

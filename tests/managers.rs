@@ -1154,6 +1154,149 @@ fn with_nvm(alias: Option<&str>) -> FakeSystem {
     sys
 }
 
+const ACTIVE_NODE: &str = "/home/sam/.nvm/versions/node/v26.15.0";
+
+fn two_nodes() -> FakeSystem {
+    let mut sys = with_nvm(Some("lts/*"));
+    let path = sys.env("PATH").unwrap();
+    sys.set_env("PATH", &format!("{ACTIVE_NODE}/bin:{path}"));
+    sys.add_file(&format!("{ACTIVE_NODE}/bin/node"), "\u{0}ELF");
+    sys.add_file(&format!("{ACTIVE_NODE}/lib/node_modules/npm/bin/npm-cli.js"), "#!/usr/bin/env node\n");
+    sys.add_file(
+        &format!("{NODE}/lib/node_modules/my-private/package.json"),
+        r#"{"name":"my-private","version":"1.2.3","private":true}"#,
+    );
+    sys.add_file(
+        &format!("{NODE}/lib/node_modules/@example/copy/package.json"),
+        r#"{"name":"@example/copy","version":"1.2.3"}"#,
+    );
+    sys
+}
+
+#[test]
+fn inactive_node_versions_expand_under_the_active_one_and_offer_a_package_review() {
+    use muster::ui::Request;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (sys, report) = gather(two_nodes());
+    let active = row_at(&report, &format!("{ACTIVE_NODE}/bin/node"));
+    let old = row_at(&report, &format!("{NODE}/bin/node"));
+    assert_eq!(old.paths.shadowed_by.as_deref(), Some(active.paths.found.as_str()));
+    let mut screen = Screen::new(false, false);
+    screen.items = report.items.clone();
+    screen.system = Some(report.system.clone());
+    let press = |screen: &mut Screen, c: char| screen.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    assert!(screen.select_id(&active.id));
+    assert!(!screen.visible().iter().any(|&i| screen.items[i].id == old.id));
+    assert_eq!(old.status.word, StatusWord::UpdateAvailable);
+    screen.attention_only = true;
+    assert!(!screen.visible().iter().any(|&i| screen.items[i].id == old.id));
+    screen.attention_only = false;
+    screen.filter = "node inactive".into();
+    assert_eq!(screen.visible().iter().map(|&i| &screen.items[i].id).collect::<Vec<_>>(), [&old.id]);
+    screen.filter.clear();
+    press(&mut screen, 'v');
+    press(&mut screen, 'j');
+    assert_eq!(screen.selected().unwrap().id, old.id);
+    assert!(matches!(press(&mut screen, 'p'), Some(Request::Plan(Verb::Migrate))));
+    let session = Session::new(sys.clone(), false, false);
+    session.open_plan(&mut screen, Verb::Remove);
+    let Overlay::Confirm(removal) = &screen.overlay else { panic!("{:?}", screen.overlay) };
+    assert!(removal.warnings.iter().any(|w| w.contains("my-private")));
+    assert!(matches!(press(&mut screen, 'p'), Some(Request::Plan(Verb::Migrate))));
+    session.open_plan(&mut screen, Verb::Migrate);
+    let Overlay::Confirm(migration) = &screen.overlay else { panic!("{:?}", screen.overlay) };
+    assert_eq!(migration.verb, Verb::Migrate);
+    press(&mut screen, 'n');
+    press(&mut screen, 'v');
+    assert_eq!(screen.selected().unwrap().id, active.id);
+    sys.assert_clean();
+}
+
+#[test]
+fn migration_rechecks_the_destination_and_never_removes_the_source() {
+    let (sys, report) = gather(two_nodes());
+    let source = row_at(&report, &format!("{NODE}/bin/node"));
+    let plan = plan_of(&sys, source, Verb::Migrate);
+    let args = &plan.action.command;
+    assert_eq!(args[0], format!("{ACTIVE_NODE}/bin/node"));
+    assert!(args.contains(&"@example/copy@1.2.3".into()));
+    assert!(!args.iter().any(|arg| arg.contains("my-private")));
+    assert!(plan.warnings.iter().any(|w| w.contains("my-private")));
+    let target = format!("{ACTIVE_NODE}/lib/node_modules/@example/copy/package.json");
+    let mut fake = two_nodes();
+    let writes: Vec<_> = args
+        .iter()
+        .skip_while(|a| a.as_str() != "--")
+        .skip(1)
+        .map(|spec| {
+            let (name, version) = spec.rsplit_once('@').unwrap();
+            FakeWrite {
+                path: format!("{ACTIVE_NODE}/lib/node_modules/{name}/package.json"),
+                text: serde_json::json!({"name":name,"version":version}).to_string(),
+            }
+        })
+        .collect();
+    let count = writes.len();
+    fake.add_run(FakeRun { program: args[0].clone(), args: args[1..].to_vec(), writes, ..Default::default() });
+    let sys = std::sync::Arc::new(fake);
+    let offline =
+        actions::carry_out(sys.clone(), catalog(), &plan, Options { offline: true }, Output::Kept).unwrap_err();
+    assert!(offline.contains("offline") && sys.ran().is_empty());
+    let result = actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Kept).unwrap();
+    assert!(result.message.contains(&format!("Verified {count} global")), "{}", result.message);
+    assert!(sys.text_of(&target).is_some());
+    assert!(sys.text_of(&source.paths.found).is_some());
+    let attempts = sys.ran().len();
+    assert!(actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Kept).is_err());
+    assert_eq!(sys.ran().len(), attempts);
+    sys.assert_clean();
+}
+
+#[test]
+fn successful_exit_still_requires_verifying_each_global_package() {
+    let (sys, report) = gather(two_nodes());
+    let plan = plan_of(&sys, row_at(&report, &format!("{NODE}/bin/node")), Verb::Migrate);
+    let mut fake = two_nodes();
+    let args = &plan.action.command;
+    fake.add_run(FakeRun { program: args[0].clone(), args: args[1..].to_vec(), ..Default::default() });
+    let sys = std::sync::Arc::new(fake);
+    let outcome = actions::carry_out(sys.clone(), catalog(), &plan, Options::default(), Output::Kept).unwrap();
+    assert_eq!(outcome.exit, Some(0));
+    assert!(outcome.verification_error.as_deref().unwrap().contains("could not be verified"));
+    assert_eq!(
+        muster::ui::result::ActionResult::completed(&plan, &outcome, Duration::ZERO).tone,
+        muster::ui::result::Tone::Attention
+    );
+    assert!(sys.text_of(&plan.item.paths.found).is_some());
+    sys.assert_clean();
+}
+
+#[test]
+fn a_migration_skips_custom_registries_links_local_sources_and_existing_packages() {
+    let mut fake = two_nodes();
+    fake.add_file("/home/sam/.npmrc", "@example:registry=https://internal.example/\n");
+    fake.add_link(&format!("{NODE}/lib/node_modules/my-link"), "/home/sam/repo");
+    fake.add_file(
+        &format!("{NODE}/lib/node_modules/my-local/package.json"),
+        r#"{"name":"my-local","version":"1.0.0","_resolved":"file:/home/sam/repo"}"#,
+    );
+    fake.add_file(
+        &format!("{ACTIVE_NODE}/lib/node_modules/prettier/package.json"),
+        r#"{"name":"prettier","version":"99.0.0"}"#,
+    );
+    let (sys, report) = gather(fake);
+    let source = row_at(&report, &format!("{NODE}/bin/node"));
+    let migration = plan_of(&sys, source, Verb::Migrate);
+    let command = migration.action.command.join(" ");
+    for key in ["@example/copy", "my-private", "my-local", "my-link", "prettier"] {
+        assert!(!command.contains(key), "{command}");
+    }
+    assert!(migration.warnings.join(" ").contains("my-link"));
+    let mut held = source.clone();
+    held.held = Some(muster::model::Hold { reason: None, version: None, since: None });
+    assert!(plan(sys.as_ref(), &catalog(), &Dirs::read(sys.as_ref()), &held, Verb::Migrate).is_err());
+}
+
 fn nvm_owner() -> Owner {
     Owner::Manager { id: "nvm".into(), name: "nvm".into() }
 }

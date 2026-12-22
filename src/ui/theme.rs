@@ -284,7 +284,14 @@ impl Theme {
         if self.fills() { self.on(style, self.palette().ask_bg) } else { style }
     }
 
-    /// Text that says the user is needed.
+    /// A completed and verified action.
+    pub fn success(&self) -> Style {
+        self.fg(match self.ground {
+            Ground::Dark => tone(0x88dc99, Some(Color::Green)),
+            Ground::Light => tone(0x176f36, Some(Color::Green)),
+        })
+    }
+
     pub fn ask(&self) -> Style {
         self.fg(self.palette().ask)
     }

@@ -69,7 +69,8 @@ Checks cover the current folder and up to four earlier changes. Each scan has a 
 | `/` | Filter by name, status, owner, system or path. Enter keeps the filter. Esc clears it. |
 | `Enter` | Open or close the selected row's details. |
 | `J` / `K` | Open the details and scroll down or up. |
-| `u` / `x` | Review an update or removal. |
+| `u` / `x` | Review an update or removal. If a manual installation has no direct updater, press `a` when offered to review adoption. |
+| `v` / `p` | Expand or collapse nvm versions. On an inactive Linux or WSL version, review global package migration. |
 | `a` | Review adoption by a manager. Choose `1` or `2` if both are available. |
 | `h` | Hold the current version or release the hold. |
 | `r` | Scan again. |
@@ -87,7 +88,21 @@ An interactive updater opens its terminal automatically. Type answers directly i
 
 Windows may display an administrator prompt separately. If Muster cannot open an embedded terminal, it hands control to the original terminal before the updater starts. Commands you run directly, such as `muster update gh`, use your shell's terminal.
 
-Muster refreshes the inventory after the command finishes. Successful updates briefly show the version change. Errors and recovery instructions stay open for review.
+### After an action
+
+Muster refreshes the inventory and shows the outcome, version and elapsed time. A green check means success, amber flags something to review, and a red cross marks a failure. The text carries the same information with colour disabled.
+
+- Press `d` to read paths, commands and output. Use the arrow keys to scroll and Esc to go back.
+- When an original copy was saved, press `r` for recovery. Enter shows the destination and `y` confirms restoring the file. If you adopted the tool, removing the manager's copy is a separate step. The recovery view shows that command.
+- Press Enter or Esc on the summary to return to the list.
+
+### Node.js versions
+
+When multiple versions from the same nvm installation appear on PATH, the list shows the active version first. Press `v` to expand the group. The CLI and JSON still list the individual installations.
+
+On Linux or WSL, select an inactive version and press `p` to review global npm packages missing from the active version. You can also press `p` from the removal confirmation. Review the exact names and versions before confirming. Only proceed if they came from the public npm registry. npm can run package installation scripts.
+
+The migration skips bundled npm and Corepack, existing destination packages, links, private packages and packages with unsupported registry settings. Check skipped packages separately. Muster verifies the requested versions after installation. Migration leaves both Node.js versions in place. Use `x` separately only after checking that you no longer need the original. Windows nvm and read-only WSL rows viewed from Windows do not offer migration.
 
 ### Layout and colours
 

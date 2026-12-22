@@ -136,6 +136,10 @@ fn is_public_registry(value: &str) -> bool {
 fn read_record(sys: &dyn System, path: &str) -> Option<Record> {
     let content = sys.read(path, 1024 * 1024).ok()?;
     let json: serde_json::Value = serde_json::from_slice(&content).ok()?;
+    parse_record(&json)
+}
+
+pub(crate) fn parse_record(json: &serde_json::Value) -> Option<Record> {
     let private = json.get("private").is_some_and(|flag| flag.as_bool() != Some(false));
     let publish = json.get("publishConfig").and_then(|config| config.get("registry"));
     let registry = publish.and_then(serde_json::Value::as_str).and_then(clean_registry);
