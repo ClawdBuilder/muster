@@ -193,7 +193,7 @@ impl Inventory {
     }
 
     /// The other Node.js versions nvm keeps, beside this one.
-    fn others(&self, sys: &dyn System, folder: &str) -> Vec<String> {
+    fn others(sys: &dyn System, folder: &str) -> Vec<String> {
         let kind = sys.kind();
         let Some(parent) = kind.parent(folder) else { return Vec::new() };
         let mine = kind.file_name(folder);
@@ -251,7 +251,7 @@ impl Inventory {
             exact,
             moves_default,
         };
-        let actions = vec![provisional_update(&job), remove_action(&job, &self.others(sys, &folder))];
+        let actions = vec![provisional_update(&job), remove_action(&job, &Self::others(sys, &folder))];
         Some(ManagerClaim {
             group: format!("{ID}:{}", kind.key(&folder)),
             main: "node".to_string(),

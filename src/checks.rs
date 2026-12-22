@@ -78,7 +78,6 @@ pub fn start(sys: Arc<dyn System>, catalog: Arc<Catalog>, probe: &Probe, options
                 let _ = sender.send(Event::Latest { id: tool.id, latest, evidence: Vec::new(), update: None });
             }
         } else {
-            let (sys, sender) = (Arc::clone(&sys), sender.clone());
             thread::spawn(move || {
                 for (id, latest, evidence) in mise::check_latest(sys.as_ref(), &batch) {
                     let _ = sender.send(Event::Latest { id, latest, evidence, update: None });
@@ -178,7 +177,7 @@ pub fn catalog_notes(catalog: &Catalog) -> Vec<Note> {
 pub fn gather(sys: Arc<dyn System>, catalog: Arc<Catalog>, options: Options) -> Report {
     let dirs = Dirs::read(sys.as_ref());
     let probe = probe::probe(sys.as_ref(), &catalog, &dirs);
-    let events = start(Arc::clone(&sys), Arc::clone(&catalog), &probe, options);
+    let events = start(sys, Arc::clone(&catalog), &probe, options);
     let Probe { system, mut items, mut notes, .. } = probe;
     // Each reading has its own limit. This one only guards against a thread
     // that never reports.
