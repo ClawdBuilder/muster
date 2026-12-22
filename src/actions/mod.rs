@@ -266,14 +266,22 @@ impl Plan {
 }
 
 /// Where the output of a command goes while it runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Output {
+#[derive(Clone, Copy, Debug)]
+pub enum Output<'a> {
     /// To the terminal: the command's output and questions are seen as they
     /// are.
     Terminal,
     /// muster keeps it and reports its last lines when the command fails.
     /// Only for a command that asks nothing.
     Kept,
+    /// A live view of a manager's output or an interactive updater.
+    Popup(&'a crate::system::console::Console),
+}
+
+impl Output<'_> {
+    fn needs_terminal(self) -> bool {
+        matches!(self, Self::Popup(console) if console.needs_terminal())
+    }
 }
 
 /// The longest a command may run when muster keeps its output.
@@ -296,13 +304,18 @@ fn run_command(
     sys: &dyn System,
     program: &str,
     args: &[String],
-    output: Output,
+    output: Output<'_>,
 ) -> io::Result<(Option<i32>, bool, Vec<String>)> {
     match output {
         Output::Terminal => sys.run_attached(program, args).map(|code| (code, false, Vec::new())),
-        Output::Kept => {
+        Output::Kept | Output::Popup(_) => {
             let request = RunRequest { program, args, time_limit: KEPT_RUN_LIMIT, output_cap: 64 * 1024 };
-            sys.run_tail(&request).map(|ran| (ran.code, ran.timed_out, last_lines(&ran)))
+            let result = if let Output::Popup(console) = output {
+                sys.run_live(&request, console)
+            } else {
+                sys.run_tail(&request)
+            };
+            result.map(|ran| (ran.code, ran.timed_out, last_lines(&ran)))
         }
     }
 }
@@ -831,7 +844,7 @@ pub fn carry_out(
     catalog: Arc<Catalog>,
     plan: &Plan,
     options: Options,
-    output: Output,
+    output: Output<'_>,
 ) -> Result<Outcome, String> {
     check_offline(options, plan.verb)?;
     if let Some(blocked) = &plan.blocked {
@@ -849,7 +862,11 @@ pub fn carry_out(
         // would prompt twice and fail in the TUI's detached worker.
         How::Run if plan.is_own() => {
             let current = before.installed.version.as_deref().ok_or("Cannot verify the installed muster version.")?;
-            own::update(sys.as_ref(), &before.paths.real, current, &mut own::Quiet)?;
+            if let Output::Popup(console) = output {
+                own::update(sys.as_ref(), &before.paths.real, current, &mut console.clone())?;
+            } else {
+                own::update(sys.as_ref(), &before.paths.real, current, &mut own::Quiet)?;
+            }
             exit = Some(0);
         }
         How::Run => {
@@ -862,7 +879,9 @@ pub fn carry_out(
                 }
                 Err(error) => {
                     let message = format!("{program} could not be started: {error}");
-                    log::append(sys.as_ref(), &dirs, &log::Entry::new(sys.now(), plan, None, None, Some(&message)));
+                    if !output.needs_terminal() {
+                        log::append(sys.as_ref(), &dirs, &log::Entry::new(sys.now(), plan, None, None, Some(&message)));
+                    }
                     return Err(message);
                 }
             }
@@ -875,16 +894,24 @@ pub fn carry_out(
                 let shown = join_short(&next);
                 match run_command(sys.as_ref(), program, args, output) {
                     Ok((Some(0), false, _)) => lines.push(format!("Ran `{shown}` after it.")),
-                    Ok((code, _, _)) => lines.push(format!(
-                        "`{shown}` ended with exit code {}.{}",
-                        code.map_or("none".to_string(), |code| code.to_string()),
-                        if plan.verb == Verb::Remove {
-                            " The installed files may have been deleted already."
-                        } else {
-                            ""
-                        }
-                    )),
-                    Err(error) => lines.push(format!("`{shown}` could not be started: {error}")),
+                    Ok((code, timed_out, tail)) => {
+                        exit = code;
+                        stopped = timed_out;
+                        said = tail;
+                        lines.push(format!(
+                            "`{shown}` ended with exit code {}.{}",
+                            code.map_or("none".to_string(), |code| code.to_string()),
+                            if plan.verb == Verb::Remove {
+                                " The installed files may have been deleted already."
+                            } else {
+                                ""
+                            }
+                        ));
+                    }
+                    Err(error) => {
+                        exit = None;
+                        lines.push(format!("`{shown}` could not be started: {error}"));
+                    }
                 }
             }
         }
@@ -925,6 +952,9 @@ pub fn carry_out(
         (Verb::Update, Some(0), false, How::Run) => nvm::after_update(sys.as_ref(), &before),
         _ => None,
     };
+    if let Output::Popup(console) = output {
+        console.refreshing();
+    }
     let report = checks::gather(Arc::clone(&sys), Arc::clone(&catalog), options);
     let kind = sys.kind();
     let found_at = moved.clone().unwrap_or_else(|| before.paths.found.clone());
@@ -939,14 +969,17 @@ pub fn carry_out(
 
     let name = &before.name;
     let was = before.installed.version.clone().unwrap_or_else(|| "an unknown version".to_string());
-    let failed = stopped || exit.is_some_and(|code| code != 0);
+    let failed = stopped || (plan.action.how == How::Run && exit != Some(0));
     if stopped {
         let minutes = KEPT_RUN_LIMIT.as_secs() / 60;
         lines.push(format!("The command did not end within {minutes} minutes and was stopped."));
     } else if plan.is_winget() && exit == Some(winget::NO_APPLICABLE_UPGRADE) {
         lines.push("winget has no newer version published for this package yet.".to_string());
-    } else if failed {
-        lines.push(format!("The command ended with exit code {}.", exit.unwrap_or_default()));
+    } else if failed && lines.is_empty() {
+        lines.push(match exit {
+            Some(code) => format!("The command ended with exit code {code}."),
+            None => "The command stopped without an exit code.".to_string(),
+        });
     }
     if failed && !said.is_empty() {
         lines.push("Its last lines:".to_string());
@@ -960,7 +993,7 @@ pub fn carry_out(
                 lines.push(format!("{name} {outcome} {was} ({}).", after.status.word.as_str()));
             } else {
                 lines.push(format!("{name}: {was} to {now}. Now {}.", after.status.word.as_str()));
-                if plan.is_own() && output == Output::Kept {
+                if plan.is_own() && !matches!(output, Output::Terminal) {
                     lines.push(format!("This window is still muster {was}. Close it and open muster again."));
                 }
             }

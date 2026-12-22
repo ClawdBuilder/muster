@@ -320,6 +320,19 @@ pub fn check_hold(sys: &dyn System, exe: &str) -> Result<(), String> {
 }
 
 pub(super) struct Quiet;
+
+impl Watcher for crate::system::console::Console {
+    fn say(&mut self, text: &str) {
+        self.set_progress(None);
+        self.pipe(format!("\n{text}\n").as_bytes());
+    }
+
+    fn fetched(&mut self, done: u64, total: Option<u64>) {
+        let line = progress_line(done, total);
+        self.pipe(format!("\r{line}").as_bytes());
+        self.set_progress(Some(line));
+    }
+}
 impl Watcher for Quiet {
     fn say(&mut self, _: &str) {}
     fn fetched(&mut self, _: u64, _: Option<u64>) {}

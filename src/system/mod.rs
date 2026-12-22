@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use crate::platform::SystemKind;
 
+pub mod console;
 pub mod fake;
 pub mod real;
 
@@ -34,7 +35,7 @@ pub struct FileInfo {
     pub link_target: Option<String>,
 }
 
-/// A program to run: directly, never through a shell, with no input.
+/// A program and its arguments. Only interactive actions receive input.
 #[derive(Clone, Debug)]
 pub struct RunRequest<'a> {
     pub program: &'a str,
@@ -109,6 +110,18 @@ pub trait System: Send + Sync {
     fn run(&self, request: &RunRequest) -> io::Result<RunOutput>;
     /// For actions keep the last bytes of each stream, where failures are reported.
     fn run_tail(&self, request: &RunRequest) -> io::Result<RunOutput>;
+    /// Run an action in the screen's popup. Simulated systems replay their
+    /// recorded output without starting a process on the host.
+    fn run_live(&self, request: &RunRequest, console: &console::Console) -> io::Result<RunOutput> {
+        let mut output = self.run_tail(request)?;
+        console.pipe(&output.stdout);
+        console.pipe(&output.stderr);
+        if console.interactive() {
+            output.stdout = console.with_screen(|screen| screen.contents().into_bytes());
+            output.stderr.clear();
+        }
+        Ok(output)
+    }
     /// Runs a program attached to the terminal, so the user sees its output
     /// and can answer its questions. Returns its exit code.
     fn run_attached(&self, program: &str, args: &[String]) -> io::Result<Option<i32>>;

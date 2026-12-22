@@ -374,6 +374,48 @@ fn an_update_shows_the_exact_command_and_waits_for_yes() {
 }
 
 #[test]
+fn hermes_runs_in_a_popup_and_a_failed_update_leaves_the_error_visible() {
+    use muster::system::fake::FakeRun;
+    let mut sys = fixture("windows");
+    let program = r"C:\Users\sam\AppData\Local\hermes\bin\hermes.exe";
+    sys.add_simple_run(program, &["--version"], "Hermes Agent v0.23.5");
+    sys.add_run(FakeRun {
+        program: program.into(),
+        args: vec!["update".into()],
+        exit: 7,
+        stdout: "Downloading\r\u{1b}[2KChecking files\n".into(),
+        stderr: "Could not apply the update".into(),
+        ..FakeRun::default()
+    });
+    let (sys, session, mut screen) = loaded_from(sys);
+    let id = screen.items.iter().find(|item| item.name == "Hermes Agent").unwrap().id.clone();
+    assert!(screen.select_id(&id));
+    session.open_plan(&mut screen, Verb::Update);
+    let Some(Request::Run(plan)) = press(&mut screen, KeyCode::Char('y')) else { panic!("expected a confirmation") };
+    let done = session.start(&mut screen, &plan);
+    assert!(matches!(&screen.overlay, Overlay::Running { console, details: true, .. } if console.interactive()));
+    let result = done.recv_timeout(Duration::from_secs(10)).unwrap();
+    for (width, height) in [(120, 32), (60, 12), (80, 24)] {
+        let popup = text(&mut screen, width, height);
+        for part in ["Update Hermes Agent", "hermes update", "Checking files", "Could not apply the update"] {
+            assert!(popup.contains(part), "{part}: {popup}");
+        }
+        assert!(!popup.contains("Downloading") && !popup.contains("[2K"));
+    }
+    press(&mut screen, KeyCode::F(2));
+    assert!(matches!(screen.overlay, Overlay::Running { details: false, .. }));
+    press(&mut screen, KeyCode::Char('d'));
+    assert!(matches!(screen.overlay, Overlay::Running { details: true, .. }));
+    session.complete(&mut screen, &plan, result, Duration::from_secs(2));
+    assert!(matches!(screen.overlay, Overlay::Notice { .. }));
+    let seen = text(&mut screen, 100, 28);
+    assert!(seen.contains("exit code 7") && seen.contains("Could not apply the update"), "{seen}");
+    assert!(!seen.contains("Downloading") && !seen.contains("[2K"), "{seen}");
+    assert_eq!(sys.ran().iter().filter(|s| s.ends_with("hermes.exe update")).count(), 1);
+    sys.assert_clean();
+}
+
+#[test]
 fn an_npm_update_runs_inside_the_screen_which_shows_that_it_is_running() {
     let (sys, session, mut screen) = loaded("windows");
     find(&mut screen, "codex");
@@ -384,19 +426,18 @@ fn an_npm_update_runs_inside_the_screen_which_shows_that_it_is_running() {
     assert!(plan.asks_nothing(), "npm asks nothing, so the screen stays open");
     let done = session.start(&mut screen, &plan);
 
-    // While it runs: the command, a bar that moves and a clock.
+    // Keep command output behind d. The compact view has the versions and timer.
     screen.set_elapsed(Duration::from_secs(72));
     let seen = text(&mut screen, 120, 40);
     assert!(seen.contains(" Update Codex CLI "), "{seen}");
-    assert!(seen.contains("npm install -g @openai/codex@latest"), "{seen}");
-    assert!(seen.contains("1:12 · Running...  A large package can take a few minutes."), "{seen}");
-    assert!(seen.contains("Wait for it to end."), "{seen}");
+    assert!(seen.contains("0.166.0 → 0.173.0") && !seen.contains("npm install -g"), "{seen}");
+    assert!(seen.contains("1:12 · ") && seen.contains("d details"), "{seen}");
     let bar = |seen: &str| seen.lines().find(|line| line.contains('━')).map(str::to_string).expect("a bar");
     screen.set_elapsed(Duration::from_millis(72_600));
     assert_ne!(bar(&seen), bar(&text(&mut screen, 120, 40)), "the bar moves");
     // It also fits a small window.
     let small = text(&mut screen, 62, 12);
-    assert!(small.contains("1:12 · Running...") && small.contains('━'), "{small}");
+    assert!(small.contains("1:12 · ") && small.contains('━'), "{small}");
 
     // No key ends the action or muster while it runs.
     assert!(press(&mut screen, KeyCode::Char('q')).is_none());
@@ -404,18 +445,22 @@ fn an_npm_update_runs_inside_the_screen_which_shows_that_it_is_running() {
     assert!(screen.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)).is_none());
     assert!(matches!(screen.overlay, Overlay::Running { .. }));
 
-    // When it ends, the row is read again and the result waits for a key.
+    // The terminal retains command output through the inventory refresh.
     let result = done.recv_timeout(Duration::from_secs(60)).expect("the action reports");
-    let said = session.finish(&mut screen, result);
-    assert_eq!(said, "Codex CLI: 0.166.0 to 0.173.0. Now current.");
-    screen.done(&said, Duration::from_secs(75));
+    press(&mut screen, KeyCode::Char('d'));
+    let details = text(&mut screen, 120, 40);
+    assert!(
+        details.contains("npm install -g @openai/codex@latest") && details.contains("changed 1 package"),
+        "{details}"
+    );
+    press(&mut screen, KeyCode::Char('d'));
+    assert!(!text(&mut screen, 120, 40).contains("changed 1 package"));
+    session.complete(&mut screen, &plan, result, Duration::from_secs(75));
     let seen = text(&mut screen, 120, 40);
-    assert!(seen.contains("Codex CLI: 0.166.0 to 0.173.0. Now current."), "{seen}");
-    assert!(seen.contains("Took 1 min 15 s.") && seen.contains("Press any key."), "{seen}");
+    assert!(seen.contains("Updated Codex CLI  0.166.0 → 0.173.0  ·  1 min 15 s"), "{seen}");
     assert!(sys.ran().contains(&r"C:\Program Files\nodejs\npm.cmd install -g @openai/codex@latest".to_string()));
     let codex = screen.selected().expect("codex is still selected");
     assert_eq!((codex.installed.version.as_deref(), codex.status.word), (Some("0.173.0"), StatusWord::Current));
-    assert!(press(&mut screen, KeyCode::Enter).is_none());
     assert!(matches!(screen.overlay, Overlay::None));
     sys.assert_clean();
 }
@@ -439,7 +484,7 @@ fn muster_s_own_update_runs_inside_the_screen() {
     screen.set_elapsed(Duration::from_secs(3));
     let seen = text(&mut screen, 120, 40);
     assert!(seen.contains(" Update muster "), "{seen}");
-    assert!(seen.contains("0:03 · Running...  The new file is checked"), "{seen}");
+    assert!(seen.contains("0:03 · ") && seen.contains("d details"), "{seen}");
     assert!(seen.contains('━'), "{seen}");
 
     let result = done.recv_timeout(Duration::from_secs(60)).expect("the action reports");
@@ -462,8 +507,8 @@ fn a_failed_npm_update_shows_what_npm_said() {
     };
     let done = session.start(&mut screen, &plan);
     let result = done.recv_timeout(Duration::from_secs(60)).expect("the action reports");
-    let said = session.finish(&mut screen, result);
-    screen.done(&said, Duration::from_secs(8));
+    session.complete(&mut screen, &plan, result, Duration::from_secs(8));
+    assert!(matches!(screen.overlay, Overlay::Notice { .. }));
     let seen = text(&mut screen, 120, 40);
     assert!(seen.contains("The command ended with exit code 1."), "{seen}");
     assert!(seen.contains("npm error code EPERM"), "{seen}");

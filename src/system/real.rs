@@ -1,8 +1,8 @@
 //! The real machine.
 //!
-//! Programs are started directly, never through a shell, with standard input
-//! closed. Web requests use the operating system's certificate store and
-//! proxy settings.
+//! Probes and quiet actions run with standard input closed. Interactive
+//! actions use the popup's terminal or the caller's terminal. Web requests
+//! use the operating system's certificate store and proxy settings.
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::{FileInfo, FileKind, ProcessInfo, RunOutput, RunRequest, System, WebAnswer, WebError};
+use super::{FileInfo, FileKind, ProcessInfo, RunOutput, RunRequest, System, WebAnswer, WebError, console::Console};
 use crate::platform::SystemKind;
 
 /// The most text muster keeps from one web answer. A longer answer is an
@@ -47,7 +47,7 @@ impl RealSystem {
         command
     }
 
-    fn capture(&self, request: &RunRequest, tail: bool) -> io::Result<RunOutput> {
+    fn capture(&self, request: &RunRequest, tail: bool, console: Option<&Console>) -> io::Result<RunOutput> {
         let mut child = self
             .command(request.program)
             .args(request.args)
@@ -55,8 +55,10 @@ impl RealSystem {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let (stdout, stdout_done) = collect(child.stdout.take().expect("stdout is piped"), request.output_cap, tail);
-        let (stderr, stderr_done) = collect(child.stderr.take().expect("stderr is piped"), request.output_cap, tail);
+        let (stdout, stdout_done) =
+            collect(child.stdout.take().expect("stdout is piped"), request.output_cap, tail, console.cloned());
+        let (stderr, stderr_done) =
+            collect(child.stderr.take().expect("stderr is piped"), request.output_cap, tail, console.cloned());
 
         let deadline = Instant::now() + request.time_limit;
         let mut timed_out = false;
@@ -100,6 +102,7 @@ fn collect<R: Read + Send + 'static>(
     mut stream: R,
     cap: usize,
     tail: bool,
+    console: Option<Console>,
 ) -> (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>) {
     let kept = Arc::new(Mutex::new(Vec::new()));
     let (done, finished) = mpsc::channel();
@@ -110,6 +113,9 @@ fn collect<R: Read + Send + 'static>(
             match stream.read(&mut block) {
                 Ok(0) | Err(_) => break,
                 Ok(count) => {
+                    if let Some(console) = &console {
+                        console.pipe(&block[..count]);
+                    }
                     let mut kept = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     if tail {
                         let take = count.min(cap);
@@ -218,7 +224,7 @@ impl System for RealSystem {
     }
 
     fn run(&self, request: &RunRequest) -> io::Result<RunOutput> {
-        self.capture(request, false)
+        self.capture(request, false, None)
     }
 
     fn fingerprint(&self, path: &str) -> io::Result<[u8; 32]> {
@@ -236,7 +242,15 @@ impl System for RealSystem {
     }
 
     fn run_tail(&self, request: &RunRequest) -> io::Result<RunOutput> {
-        self.capture(request, true)
+        self.capture(request, true, None)
+    }
+
+    fn run_live(&self, request: &RunRequest, console: &Console) -> io::Result<RunOutput> {
+        if console.interactive() {
+            console.run_pty(request, self.env("PATH"))
+        } else {
+            self.capture(request, true, Some(console))
+        }
     }
 
     fn run_attached(&self, program: &str, args: &[String]) -> io::Result<Option<i32>> {
@@ -453,7 +467,7 @@ fn probes_keep_the_prefix_and_actions_keep_the_tail() {
     for tail in [false, true] {
         for cap in [0, 21, 65536] {
             let data = [vec![b'a'; 100_000], b"final error".to_vec()].concat();
-            let (bytes, done) = collect(io::Cursor::new(data.clone()), cap, tail);
+            let (bytes, done) = collect(io::Cursor::new(data.clone()), cap, tail, None);
             done.recv().unwrap();
             let expected = if tail { &data[data.len() - cap..] } else { &data[..cap] };
             assert_eq!(bytes.lock().unwrap().as_slice(), expected);

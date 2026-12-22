@@ -490,7 +490,7 @@ pub fn carry_out(
     catalog: Arc<Catalog>,
     plan: &Plan,
     options: Options,
-    output: Output,
+    output: Output<'_>,
 ) -> Result<Outcome, String> {
     super::check_offline(options, Verb::Adopt)?;
     if let Some(blocked) = &plan.blocked {
@@ -500,7 +500,9 @@ pub fn carry_out(
     let dirs = Dirs::read(sys.as_ref());
     let before = plan.item.clone();
     let fail = |message: String| -> Result<Outcome, String> {
-        log::append(sys.as_ref(), &dirs, &log::Entry::new(sys.now(), plan, None, None, Some(&message)));
+        if !output.needs_terminal() {
+            log::append(sys.as_ref(), &dirs, &log::Entry::new(sys.now(), plan, None, None, Some(&message)));
+        }
         Err(message)
     };
     let Some(chosen) = AdopterKind::of(&plan.action) else {
@@ -544,7 +546,7 @@ pub fn carry_out(
             if chosen == AdopterKind::Mise {
                 if rate_limited(&said) {
                     lines.push(format!("{} Then try again.", mise::RATE_LIMIT));
-                } else if output == Output::Terminal {
+                } else if matches!(output, Output::Terminal) {
                     lines.push(
                         "If it reported a GitHub rate limit (403), set GITHUB_TOKEN (e.g. export \
                          GITHUB_TOKEN=$(gh auth token)) and try again."
@@ -645,6 +647,9 @@ pub fn carry_out(
 
     // 5. The rows as they are now: the manager's row takes the place of the
     // hand copy's.
+    if let Output::Popup(console) = output {
+        console.refreshing();
+    }
     let report = checks::gather(Arc::clone(&sys), Arc::clone(&catalog), options);
     let after = match chosen {
         AdopterKind::Mise => report

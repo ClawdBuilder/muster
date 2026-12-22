@@ -167,6 +167,11 @@ pub fn draw(frame: &mut Frame, screen: &mut Screen, theme: &Theme) {
         frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }).style(theme.base()), area);
         return;
     }
+    screen.console_size = super::popup::size(area);
+    if let Overlay::Running { console, .. } = &screen.overlay {
+        let (rows, cols) = screen.console_size;
+        console.resize(rows, cols);
+    }
     // From 14 rows a rule sets the status bar apart from the rows above it.
     // In a smaller window those rows are kept for the list.
     let (head, body, foot_rule, status, keys) = if area.height >= 14 {
@@ -1241,6 +1246,7 @@ fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Scree
 fn status_bar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme) {
     let loading = screen.loading();
     let (dot, word) = match (&loading, screen.offline) {
+        _ if matches!(screen.overlay, Overlay::Running { .. }) => (theme.ask(), "Running"),
         (Some(_), _) => (theme.ask(), "Reading"),
         (None, true) => (theme.ask(), "Offline"),
         (None, false) => (theme.accent_line(), "Ready"),
@@ -1287,6 +1293,9 @@ fn status_bar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme) {
 }
 
 fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
+    if matches!(screen.overlay, Overlay::Running { .. }) {
+        return;
+    }
     let buf = frame.buffer_mut();
     if screen.typing {
         let mut x = area.x + 1;
@@ -1898,20 +1907,38 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &mut Screen, theme: &Theme) {
             let foot = TextLine::from(Span::styled(" Press any key. ", theme.muted()));
             panel(frame, &mut screen.panel, title, text_lines(text, panel_inside(area)), Some(foot), false, theme);
         }
-        Overlay::Running { title, what, note, elapsed } => {
+        Overlay::Running { details: true, .. } => super::popup::draw(frame, &screen.overlay, theme),
+        Overlay::Running { title, what, note, elapsed, versions, console, has_command, .. } => {
             let inside = panel_inside(area);
             let mut lines: Vec<TextLine<'static>> = Vec::new();
-            lines.extend(wrap(what, inside).into_iter().map(|line| TextLine::from(Span::styled(line, theme.strong()))));
+            let summary = versions.as_deref().unwrap_or(what);
+            lines.extend(
+                wrap(summary, inside).into_iter().map(|line| TextLine::from(Span::styled(line, theme.strong()))),
+            );
             lines.push(TextLine::default());
-            lines.push(moving_bar(inside.min(48), *elapsed, theme));
+            if let Some(progress) = console.progress() {
+                lines.push(TextLine::styled(progress, theme.ask()));
+            } else {
+                lines.push(moving_bar(inside.min(48), *elapsed, theme));
+            }
             lines.push(TextLine::default());
-            let pieces = [
-                (clock(*elapsed), theme.strong()),
-                (" · Running...".to_string(), theme.muted()),
-                (format!("  {note}"), theme.second()),
-            ];
+            let status = if console.is_refreshing() {
+                "Refreshing inventory…".to_string()
+            } else if console.interactive() {
+                "Open the terminal to see and answer prompts.".to_string()
+            } else {
+                format!("Running...  {note}")
+            };
+            let pieces = [(clock(*elapsed), theme.strong()), (format!(" · {status}"), theme.second())];
             lines.extend(flow(&pieces, inside).into_iter().map(TextLine::from));
-            let foot = TextLine::from(Span::styled(" Wait for it to end. ", theme.muted()));
+            let hint = if !has_command {
+                " Wait for it to end. "
+            } else if console.interactive() {
+                " d open terminal "
+            } else {
+                " d details "
+            };
+            let foot = TextLine::from(Span::styled(hint, theme.second()));
             panel(frame, &mut screen.panel, title, lines, Some(foot), false, theme);
         }
         Overlay::Help => {

@@ -4,6 +4,7 @@
 //! touch the terminal, so the tests drive them with a made-up machine. Only
 //! [`run`] reads keys and draws.
 
+mod popup;
 pub mod theme;
 pub mod view;
 
@@ -27,6 +28,7 @@ use crate::output::table;
 use crate::platform::Dirs;
 use crate::probe::{self, Probe, version};
 use crate::system::System;
+use crate::system::console::Console;
 use crate::wsl::{self, WslRows};
 use theme::Theme;
 
@@ -115,6 +117,10 @@ pub enum Overlay {
         note: String,
         /// How long it has run. The loop keeps this up to date.
         elapsed: Duration,
+        console: Console,
+        has_command: bool,
+        details: bool,
+        versions: Option<String>,
     },
     Help,
 }
@@ -165,11 +171,13 @@ pub struct Screen {
     pub overlay: Overlay,
     panel: PanelScroll,
     too_small: bool,
+    console_size: (u16, u16),
     wsl_notes: Vec<Note>,
     // Results from a scan that began before an action are now stale.
     refreshed: bool,
     /// One line for the user, shown until the next key.
     pub message: Option<String>,
+    message_until: Option<Instant>,
     /// The id of the selected row, and its place when that row is gone.
     selected: Option<String>,
     fallback: usize,
@@ -202,9 +210,11 @@ impl Screen {
             overlay: Overlay::None,
             panel: PanelScroll::default(),
             too_small: false,
+            console_size: (14, 76),
             wsl_notes: Vec::new(),
             refreshed: false,
             message: None,
+            message_until: None,
             selected: None,
             fallback: 0,
             top: 0,
@@ -461,8 +471,12 @@ impl Screen {
     /// Acts on one key. Returns what the loop has to do, when the key asks
     /// for more than a change of the screen.
     pub fn on_key(&mut self, key: KeyEvent) -> Option<Request> {
-        // A running action is not left half done: no key ends it or muster.
-        if matches!(self.overlay, Overlay::Running { .. }) {
+        // While an updater owns the keyboard, none of its keystrokes may
+        // trigger a second action or close Muster.
+        if let Overlay::Running { console, details, has_command, .. } = &mut self.overlay {
+            if !self.too_small && *has_command {
+                popup::key(console, details, key);
+            }
             return None;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
@@ -472,6 +486,7 @@ impl Screen {
             return (key.code == KeyCode::Char('q')).then_some(Request::Quit);
         }
         self.message = None;
+        self.message_until = None;
         if !matches!(self.overlay, Overlay::None) && self.panel.last > 0 {
             let scroll = &mut self.panel;
             let next = match key.code {
@@ -762,8 +777,7 @@ impl Session {
     }
 
     /// Starts a plan the user said yes to on a thread of its own, and shows
-    /// on the screen that it is running. Only for an action that asks
-    /// nothing. The result arrives on the channel; give it to `finish`.
+    /// on the screen that it is running. Interactive commands get a PTY.
     pub fn start(&self, screen: &mut Screen, plan: &Plan) -> Receiver<Result<Outcome, String>> {
         let name = &plan.item.name;
         let found = view::short_path(&plan.item.paths.found, screen.home.as_deref());
@@ -790,12 +804,33 @@ impl Session {
                 running_note(plan),
             ),
         };
-        screen.overlay = Overlay::Running { title, what, note, elapsed: Duration::ZERO };
+        let interactive = !plan.asks_nothing();
+        let (rows, cols) = screen.console_size;
+        let console = Console::new(interactive, rows, cols);
+        let versions = if plan.verb == Verb::Update {
+            plan.item.installed.version.as_ref().map(|old| match &plan.item.latest.version {
+                Some(new) if new != old => format!("{old} → {new}"),
+                _ => format!("Installed {old}"),
+            })
+        } else {
+            None
+        };
+        screen.panel = PanelScroll::default();
+        screen.overlay = Overlay::Running {
+            title,
+            what,
+            note,
+            elapsed: Duration::ZERO,
+            console: console.clone(),
+            has_command: !plan.action.command.is_empty(),
+            details: interactive,
+            versions,
+        };
         let (sender, receiver) = mpsc::channel();
         let (sys, catalog, options, plan) =
             (Arc::clone(&self.sys), Arc::clone(&self.catalog), self.options, plan.clone());
         thread::spawn(move || {
-            let _ = sender.send(actions::carry_out(sys, catalog, &plan, options, Output::Kept));
+            let _ = sender.send(actions::carry_out(sys, catalog, &plan, options, Output::Popup(&console)));
         });
         receiver
     }
@@ -807,6 +842,38 @@ impl Session {
         let result =
             actions::carry_out(Arc::clone(&self.sys), Arc::clone(&self.catalog), plan, self.options, Output::Terminal);
         self.finish(screen, result)
+    }
+
+    /// Successful updates return to the refreshed list. Keep failures,
+    /// missing installations and undo instructions visible for review.
+    pub fn complete(&self, screen: &mut Screen, plan: &Plan, result: Result<Outcome, String>, elapsed: Duration) {
+        let summary = result.as_ref().ok().and_then(|outcome| {
+            let after = outcome.after.as_ref()?;
+            let version = after.installed.version.as_deref()?;
+            if plan.verb != Verb::Update
+                || outcome.exit != Some(0)
+                || after.status.word == StatusWord::Broken
+                || (plan.item.install.kind == InstallKind::Nvm && !plan.is_nvm_windows())
+            {
+                return None;
+            }
+            let name = &after.name;
+            Some(match outcome.before.installed.version.as_deref() {
+                Some(old) if old == version => format!("{name} still reports {version}"),
+                _ if plan.is_own() => format!("Updated muster to {version}. Reopen to use it."),
+                Some(old) => format!("Updated {name}  {old} → {version}"),
+                None => format!("{name} now reports {version}"),
+            })
+        });
+        let text = self.finish(screen, result);
+        if let Some(summary) = summary {
+            screen.overlay = Overlay::None;
+            screen.panel = PanelScroll::default();
+            screen.message = Some(format!("{summary}  ·  {}", took(elapsed)));
+            screen.message_until = (!plan.is_own()).then(|| Instant::now() + Duration::from_secs(5));
+        } else {
+            screen.done(&text, elapsed);
+        }
     }
 
     /// Holds the selected row at its installed version, or releases its
@@ -935,8 +1002,18 @@ fn event_loop(
     // The action that is running inside the screen: when it started, and
     // where its result arrives.
     let mut preparation: Option<Receiver<Overlay>> = None;
-    let mut job: Option<(Instant, Receiver<Result<Outcome, String>>)> = None;
+    struct Job {
+        started: Instant,
+        done: Receiver<Result<Outcome, String>>,
+        plan: Box<Plan>,
+    }
+    let mut job: Option<Job> = None;
     loop {
+        if screen.message_until.is_some_and(|until| Instant::now() >= until) {
+            screen.message = None;
+            screen.message_until = None;
+            stale = true;
+        }
         while let Ok(msg) = inbox.try_recv() {
             session.absorb(screen, msg);
             stale = true;
@@ -956,15 +1033,18 @@ fn event_loop(
                 }
             }
         }
-        if let Some((started, done)) = job.take() {
+        if let Some(Job { started, done, plan }) = job.take() {
             match done.try_recv() {
+                Ok(Err(_)) if matches!(&screen.overlay, Overlay::Running { console, .. } if console.needs_terminal()) =>
+                {
+                    attached(terminal, session, screen, &plan)?;
+                }
                 Ok(result) => {
-                    let text = session.finish(screen, result);
-                    screen.done(&text, started.elapsed());
+                    session.complete(screen, &plan, result, started.elapsed());
                 }
                 Err(TryRecvError::Empty) => {
                     screen.set_elapsed(started.elapsed());
-                    job = Some((started, done));
+                    job = Some(Job { started, done, plan });
                 }
                 Err(TryRecvError::Disconnected) => {
                     screen.done(
@@ -1004,29 +1084,25 @@ fn event_loop(
             }
             Some(Request::Plan(verb)) => preparation = session.begin_plan(screen, verb),
             Some(Request::Hold) => session.toggle_hold(screen),
-            // A manager's command (npm, mise, uv, cargo), muster's own update,
-            // an adoption, and a move or deletion muster does itself ask
-            // nothing, so the screen stays open and shows that it is running.
-            Some(Request::Run(plan)) if plan.asks_nothing() => {
-                job = Some((Instant::now(), session.start(screen, &plan)));
-            }
             Some(Request::Run(plan)) => {
-                // An item's own updater may ask a question, so it runs on the
-                // plain terminal: its output and questions are seen as they
-                // are.
-                ratatui::restore();
-                println!("{}\n", actions::describe(&plan));
-                println!("Running it now. What follows is the command's own output.\n");
-                let started = Instant::now();
-                let text = session.carry_out(screen, &plan);
-                println!("\n{text}\nTook {}.\n", took(started.elapsed()));
-                print!("Press Enter to return to muster. ");
-                let _ = io::stdout().flush();
-                let _ = io::stdin().read_line(&mut String::new());
-                *terminal =
-                    ratatui::try_init().map_err(|error| format!("the screen could not be opened again: {error}"))?;
-                terminal.clear().map_err(failed)?;
+                job = Some(Job { started: Instant::now(), done: session.start(screen, &plan), plan });
             }
         }
     }
+}
+
+/// Fallback only if the embedded terminal could not be opened. Never
+/// replay an updater that has already started.
+fn attached(terminal: &mut DefaultTerminal, session: &Session, screen: &mut Screen, plan: &Plan) -> Result<(), String> {
+    ratatui::restore();
+    println!("Running {} in your terminal.\n", plan.action.short_command().unwrap_or_default());
+    let started = Instant::now();
+    let text = session.carry_out(screen, plan);
+    println!("\n{text}\nTook {}.\n", took(started.elapsed()));
+    print!("Press Enter to return to muster. ");
+    let _ = io::stdout().flush();
+    let _ = io::stdin().read_line(&mut String::new());
+    screen.overlay = Overlay::None;
+    *terminal = ratatui::try_init().map_err(|error| format!("the screen could not be opened again: {error}"))?;
+    terminal.clear().map_err(|error| format!("the terminal failed: {error}"))
 }

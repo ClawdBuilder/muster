@@ -196,7 +196,8 @@ hand copy, so it is not moved aside or adopted. One exception: a file in
 winget's folders (`Links` and `Packages` under
 `%LOCALAPPDATA%\Microsoft\WinGet`) whose entry has a `winget` id is updated
 with `winget upgrade --id <id> --exact` and removed with
-`winget uninstall --id <id> --exact`, on the terminal.
+`winget uninstall --id <id> --exact`. In the interactive inventory, these
+commands use the [embedded terminal](guide.md#while-an-update-runs).
 
 ```toml
 [[manager]]
@@ -217,9 +218,9 @@ target of their links.
 `[system_folders]` lists folders owned by the operating system. Their
 programs are counted and not listed.
 
-Seven managers are read from their own records, and need no entry. None of
-them is run to read its records; only mise is run, and only after the catalog
-identifies it.
+Muster can identify installations from the seven managers below without
+individual catalog entries. It verifies mise before asking it to list
+tools and verifies winget before checking the versions it offers.
 
 | Manager | What muster reads | Update and removal |
 | --- | --- | --- |
@@ -239,7 +240,7 @@ that row.
 | The mistake | What muster says |
 | --- | --- |
 | `format` is missing, is not a number, or is newer than this muster reads | The file is skipped. For a newer number: "A newer muster is needed." |
-| `update` or `version_args` written as one string | "must be a list of arguments ... not a shell line". muster runs programs without a shell, so a pipe or `&&` would not do what it looks like. |
+| `update` or `version_args` written as one string | Supply each argument separately. Shell pipelines and command chaining are unsupported. |
 | A command written with a path, a space or an extension | "must be a plain name" |
 | An address that does not start with `https://` | "must be an https address" |
 | An install with no sign | "needs a sign that identifies the program" |
@@ -252,11 +253,11 @@ that row.
 
 ## What muster does with an entry
 
-*   It runs an identified program only with the arguments the entry gives,
-    with no shell, with no input, for at most 5 seconds (or the entry's
-    `version_seconds`, at most 30), and keeps at most 64 KB of its output.
-*   It sends requests only to the addresses the entries name. The requests
-    carry public package names and nothing about the machine.
+*   A version probe uses the entry's arguments, closes standard input,
+    waits up to 5 seconds by default (`version_seconds` can raise this to
+    30) and keeps at most 64 KB per output stream.
+*   Version checks can contact the catalog's release source or the
+    manager's registry. Use `--offline` to skip online checks.
 *   It runs `update` and removal commands only after showing the exact
     command and getting a "yes".
 *   It offers `adopt` only for a program identified by an entry with a
