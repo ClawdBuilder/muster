@@ -215,8 +215,12 @@ one of those folders is "managed by" it. Both take a list per system
 that all lead to one program; its files are never merged into one row by the
 target of their links.
 
-`[system_folders]` lists folders owned by the operating system. Their
-programs are counted and not listed.
+`[system_folders]` lists folders owned by the operating system. Muster
+counts their commands. On Linux and WSL, it also lists a program such as
+Yazi when its first match on PATH is in a system folder and the catalog
+verifies the executable by its contents. This requires a `file` install
+with a `contains` marker, no `path` or `link_into` match and no self-update
+command. Update system copies through the manager that installed them.
 
 Muster can identify installations from the seven managers below without
 individual catalog entries. It verifies mise before asking it to list

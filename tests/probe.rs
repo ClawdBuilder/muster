@@ -520,13 +520,64 @@ fn missing_and_repeated_path_folders_become_notes() {
 }
 
 #[test]
-fn system_folders_are_counted_and_not_listed() {
+fn wsl_lists_verified_system_yazi_once_and_leaves_it_under_system_management() {
+    let mut sys = fixture("linux-wsl");
+    sys.set_env("PATH", "/usr/bin:/bin");
+    sys.add_link("/bin", "usr/bin");
+    sys.add_file("/usr/bin/yazi", "\u{0}ELF yazi-fm/src/main.rs\u{0}");
+    sys.add_file("/usr/bin/ya", "\u{0}ELF yazi-cli/src/main.rs\u{0}");
+    // Never enable a self-updater intended for a standalone binary here.
+    sys.add_file("/usr/bin/uv", "\u{0}ELF astral-sh/uv\u{0}");
+    sys.add_simple_run(
+        "/usr/bin/yazi",
+        &["--version"],
+        "Yazi\n    Version: 26.9.1 (8dd895c 2026-09-01)\n    Rustc  : 1.98.0\n",
+    );
+    let (sys, report) = common::gather_with(sys, muster::checks::Options { offline: true });
+    let yazi = row(&report, "Yazi");
+    assert_eq!(yazi.kind, Kind::Program);
+    assert!(!muster::output::table::is_managed(yazi));
+    assert_eq!(yazi.paths.found, "/usr/bin/yazi");
+    assert_eq!(installed(yazi), "26.9.1");
+    assert!(matches!(&yazi.owner, Owner::Manager { id, .. } if id == "system"));
+    assert!(yazi.actions.iter().all(|a| a.how == How::Hint));
+    assert_eq!(sys.ran(), ["/usr/bin/yazi --version"]);
+    assert_eq!(report.items.len(), 1);
+}
+
+#[test]
+fn a_system_command_named_yazi_is_not_enough_to_list_or_run_it() {
+    let mut sys = fixture("linux-wsl");
+    sys.set_env("PATH", "/usr/bin:/home/sam/bin");
+    sys.add_file("/usr/bin/yazi", "\u{0}ELF unrelated program");
+    sys.add_file("/home/sam/bin/yazi", "\u{0}ELF yazi-fm/src/main.rs");
+    sys.add_simple_run("/home/sam/bin/yazi", &["--version"], "Yazi 25.5.31 (build)\n");
+    sys.add_web(FakeWeb {
+        url: "https://github.com/sxyazi/yazi/releases/latest".into(),
+        location: Some("https://github.com/sxyazi/yazi/releases/tag/v26.9.1".into()),
+        ..Default::default()
+    });
+    let (sys, report) = gather(sys);
+    let copy = row(&report, "Yazi");
+    assert_eq!(installed(copy), "25.5.31");
+    assert_eq!(copy.latest.version.as_deref(), Some("26.9.1"));
+    assert_eq!(copy.status.word, StatusWord::UpdateAvailable);
+    assert_eq!(copy.paths.shadowed_by.as_deref(), Some("/usr/bin/yazi"));
+    assert!(!report.items.iter().any(|i| i.paths.found == "/usr/bin/yazi"));
+    assert!(!sys.ran().iter().any(|line| line.starts_with("/usr/bin/yazi")));
+}
+
+#[test]
+fn system_folders_count_unrecognized_commands_without_listing_them() {
     let (_, report) = gather(fixture("windows"));
     assert_eq!(note(&report, "system-folders"), "2 system folders with 4 programs are counted and not listed.");
     assert!(!report.items.iter().any(|item| item.paths.found.starts_with(r"C:\Windows")));
 
     let (_, report) = gather(fixture("linux-wsl"));
-    assert_eq!(note(&report, "system-folders"), "2 system folders with 3 programs are counted and not listed.");
+    assert_eq!(
+        note(&report, "system-folders"),
+        "2 system folders contain 3 commands. Only verified catalog programs are listed."
+    );
     assert!(
         !report
             .items

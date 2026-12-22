@@ -23,7 +23,7 @@
 
 format = 1
 
-# Folders owned by the operating system. Their programs are counted, not listed.
+# Linux also lists verified catalog programs from these folders.
 [system_folders]
 windows = ["{systemroot}", "{systemroot}/**"]
 linux = [
