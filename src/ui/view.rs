@@ -19,7 +19,7 @@ use ratatui::widgets::{Block, Clear, Padding, Paragraph, Widget, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::theme::{Depth, Theme};
-use super::{Click, ClickWhat, Line, MANAGED, Mouse, Overlay, Screen, needs_attention};
+use super::{Click, ClickWhat, Line, MANAGED, Mouse, Overlay, Screen};
 use crate::actions::Plan;
 use crate::holds;
 use crate::managers::AdopterKind;
@@ -369,7 +369,7 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme, rul
                 .rows
                 .iter()
                 .map(|&index| &screen.items[index])
-                .filter(|item| item.status.word == word && !item.is_held())
+                .filter(|item| item.status.word == word && screen.requires_attention(item))
                 .count();
             if count > 0 && y < inner.bottom() {
                 let text = format!("{count} {}", word.as_str());
@@ -421,7 +421,7 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme, rul
                 .push(Click { area: Rect { x: inner.x, y, width: inner.width, height: 1 }, what: ClickWhat::All });
         }
         y += 1;
-        let needing = screen.items.iter().filter(|item| needs_attention(item)).count();
+        let needing = screen.items.iter().filter(|item| screen.requires_attention(item)).count();
         let name = if inner.width >= 24 { "! Needs attention" } else { "! Attention" };
         if screen.attention_only {
             let style = theme.selected();
@@ -754,7 +754,8 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
                 } else {
                     plain
                 };
-                let latest = if item.skill.is_some() { String::new() } else { table::latest_cell(item) };
+                let inactive = screen.inactive_node(item);
+                let latest = if item.skill.is_some() || inactive { String::new() } else { table::latest_cell(item) };
                 // The version an update would bring stands out beside the installed one.
                 let latest_style = if latest == "-" {
                     base.patch(theme.muted())
@@ -764,7 +765,8 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
                     plain
                 };
                 // A held row is quiet whatever its versions say.
-                let (status_style, chip) = if item.is_held() || tui_status(item).is_empty() {
+                let status = if inactive && !item.is_held() { "inactive" } else { tui_status(item) };
+                let (status_style, chip) = if item.is_held() || inactive || status.is_empty() {
                     (base.patch(theme.muted()), None)
                 } else {
                     (base.patch(theme.status(word)), theme.chip(word))
@@ -773,7 +775,17 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
                     buf,
                     here,
                     &[
-                        cell(display_name(item), widths.name, base),
+                        cell(
+                            if screen.node_parent(item).is_some() {
+                                "  ↳ Node.js".to_owned()
+                            } else if screen.node_count(item) > 1 {
+                                format!("Node.js ({})", screen.node_count(item))
+                            } else {
+                                display_name(item)
+                            },
+                            widths.name,
+                            base,
+                        ),
                         cell(
                             if widths.system == 6 {
                                 if item.system.wsl.is_some() {
@@ -800,8 +812,18 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
                             installed_style,
                         ),
                         cell(latest, if item.skill.is_some() { 0 } else { widths.latest }, latest_style),
-                        Cell { text: tui_status(item).to_string(), width: widths.status, style: status_style, chip },
-                        cell(about(item), u16::from(about_fits), base.patch(quiet)),
+                        Cell { text: status.to_string(), width: widths.status, style: status_style, chip },
+                        cell(
+                            if screen.node_parent(item).is_some() {
+                                "nvm".to_owned()
+                            } else if screen.node_count(item) > 1 {
+                                "nvm · Active".to_owned()
+                            } else {
+                                about(item)
+                            },
+                            u16::from(about_fits),
+                            base.patch(quiet),
+                        ),
                     ],
                 );
             }
@@ -957,6 +979,8 @@ fn preview(item: &Item, theme: &Theme, width: usize, screen: &Screen) -> Vec<Tex
     let word = item.status.word;
     let (summary, style) = if let Some(hold) = &item.held {
         (holds::describe(hold), theme.second())
+    } else if let Some(active) = screen.node_parent(item) {
+        (format!("{installed} is inactive · {} runs first", table::installed_cell(active)), theme.second())
     } else if item.paths.shadowed_by.is_some() {
         ("Another copy runs first".to_string(), theme.ask())
     } else if item.installed.state == InstalledState::Pending || item.latest.state == LatestState::Pending {
@@ -992,6 +1016,13 @@ fn preview(item: &Item, theme: &Theme, width: usize, screen: &Screen) -> Vec<Tex
         "Read-only here · open muster in WSL to make changes"
     } else if item.is_held() {
         "Press h to release this hold"
+    } else if screen.node_parent(item).is_some()
+        && !screen.offline
+        && item.system.kind == crate::platform::SystemKind::Linux
+    {
+        "Press p to review global packages before removing this version"
+    } else if screen.node_count(item) > 1 {
+        "Press v to show or hide the other Node.js versions"
     } else if item.kind == Kind::Leftover && item.action(Verb::Remove).is_some() {
         "Permanent deletion requires confirmation"
     } else if screen.offline {
@@ -1382,7 +1413,8 @@ fn status_bar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme) {
         }
     };
     count(summary.items, if summary.items == 1 { "item" } else { "items" }, theme.second());
-    let active = |word| screen.items.iter().filter(|item| !item.is_held() && item.status.word == word).count();
+    let active =
+        |word| screen.items.iter().filter(|item| item.status.word == word && screen.requires_attention(item)).count();
     let updates = active(StatusWord::UpdateAvailable);
     if updates > 0 {
         count(updates, if updates == 1 { "update" } else { "updates" }, theme.ask());
@@ -1441,6 +1473,7 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
     let usable =
         |verb: Verb| local && item.and_then(|item| item.action(verb)).is_some_and(|action| action.how != How::Hint);
     let can_update = !screen.offline
+        && item.and_then(|i| screen.node_parent(i)).is_none()
         && !held
         && usable(Verb::Update)
         && item.is_some_and(|item| item.status.word != StatusWord::Current);
@@ -1451,6 +1484,17 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
     // Higher ranks disappear first in a narrow window.
     let normal = (theme.strong(), theme.muted());
     let mut keys = Vec::with_capacity(9);
+    if let Some(node) = item.filter(|i| screen.node_count(i) > 1) {
+        keys.push(("v", "versions", 0, normal));
+        if local
+            && !held
+            && !screen.offline
+            && node.system.kind == crate::platform::SystemKind::Linux
+            && screen.node_parent(node).is_some()
+        {
+            keys.push(("p", "packages", 0, normal));
+        }
+    }
     if screen.expanded {
         keys.push(("↑↓", "scroll", 2, normal));
         keys.push(("enter", "list", 0, normal));
@@ -1500,7 +1544,7 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
 }
 
 /// The keys in the help, and what each does.
-const HELP_KEYS: [(&str, &str); 17] = [
+const HELP_KEYS: [(&str, &str); 19] = [
     ("↑ ↓  j k", "move, pgup pgdn g G go further"),
     ("tab  shift+tab", "next or previous group"),
     ("1–7", "jump to a group"),
@@ -1511,6 +1555,8 @@ const HELP_KEYS: [(&str, &str); 17] = [
     ("enter", "open or close the detail"),
     ("J  K", "scroll the detail"),
     ("u", "update, after a yes"),
+    ("v / p", "show Node.js versions / review global package migration"),
+    ("d / r", "details / recovery on an action result"),
     ("x", "remove, after a yes"),
     ("a", "adopt into winget or mise"),
     ("h", "hold or unhold the version"),
@@ -1591,6 +1637,7 @@ pub fn confirm_title(plan: &Plan) -> String {
         Verb::Update => "Update",
         Verb::Remove => "Remove",
         Verb::Adopt => "Adopt",
+        Verb::Migrate => return "Migrate global npm packages".to_string(),
     };
     let latest = item.latest.version.as_deref().filter(|latest| Some(*latest) != installed);
     match (installed, latest, plan.verb) {
@@ -1607,6 +1654,7 @@ fn confirm_question(plan: &Plan) -> &'static str {
         (How::Delete, _) => "Delete?",
         (How::Adopt, _) => "Adopt?",
         (_, Verb::Remove) => "Run remove?",
+        (_, Verb::Migrate) => "Install packages?",
         _ => "Run update?",
     }
 }
@@ -1955,6 +2003,85 @@ fn clock(elapsed: Duration) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+fn result_panel(
+    frame: &mut Frame,
+    scroll: &mut super::PanelScroll,
+    result: &super::result::ActionResult,
+    theme: &Theme,
+) {
+    use super::result::{Page, Tone};
+    let inside = panel_inside(frame.area());
+    let mut lines = Vec::new();
+    let mut gate = false;
+    let (suffix, foot) = match result.page {
+        Page::Summary => {
+            let (mark, style) = match result.tone {
+                Tone::Success => ("✓", theme.success()),
+                Tone::Attention => ("!", theme.ask()),
+                Tone::Failure => ("×", theme.deny()),
+            };
+            for line in wrap(&format!("{mark}  {}", result.headline), inside) {
+                lines.push(TextLine::styled(line, style.add_modifier(Modifier::BOLD)));
+            }
+            lines.push(TextLine::default());
+            let label = result.fields.iter().map(|(name, _)| name.len()).max().unwrap_or(0) + 3;
+            for (name, value) in &result.fields {
+                for (i, line) in wrap(value, inside.saturating_sub(label)).into_iter().enumerate() {
+                    let key = if i == 0 { *name } else { "" };
+                    lines.push(TextLine::from(vec![
+                        Span::styled(format!("{key:<label$}"), theme.muted()),
+                        Span::styled(line, if *name == "Time" { theme.second() } else { theme.strong() }),
+                    ]));
+                }
+            }
+            (
+                "",
+                if result.recovery.is_some() {
+                    " Enter close   d details   r recovery "
+                } else {
+                    " Enter close   d details "
+                },
+            )
+        }
+        Page::Details => {
+            lines = text_lines(&result.details, inside);
+            (" · Details", " d back   Esc back ")
+        }
+        Page::Recovery | Page::ConfirmRestore => {
+            let Some(entry) = &result.recovery else { return };
+            gate = result.page == Page::ConfirmRestore;
+            if gate {
+                lines.extend(text_lines(
+                    &format!(
+                        "Restore the original {} to\n{}\n\nExisting files will not be overwritten.",
+                        entry.moved.name, entry.moved.origin
+                    ),
+                    inside,
+                ));
+                if entry.undo.is_some() {
+                    lines.extend(text_lines("The managed copy will remain installed.", inside));
+                }
+                (" · Restore", " Restore original?   y yes   n no ")
+            } else {
+                lines.extend(text_lines(
+                    &format!("Restore the original copy here or run\nmuster restore {}", entry.moved.id),
+                    inside,
+                ));
+                if let Some(undo) = &entry.undo {
+                    lines.push(TextLine::default());
+                    lines.extend(text_lines(
+                        &format!("After restoring, undo the manager change separately\n{undo}"),
+                        inside,
+                    ));
+                }
+                (" · Recovery", " Enter review restore   Esc back ")
+            }
+        }
+    };
+    let footer = TextLine::styled(foot, if gate { theme.ask() } else { theme.second() });
+    panel(frame, scroll, &format!("{}{suffix}", result.title), lines, Some(footer), gate, theme);
+}
+
 fn overlay(frame: &mut Frame, area: Rect, screen: &mut Screen, theme: &Theme) {
     match &screen.overlay {
         Overlay::None => screen.panel = super::PanelScroll::default(),
@@ -1980,7 +2107,10 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &mut Screen, theme: &Theme) {
                 Span::styled("n", theme.strong()),
                 Span::styled(" no ", theme.muted()),
             ]);
-            let lines = confirm_lines(plan, screen.home.as_deref(), panel_inside(area), theme);
+            let mut lines = confirm_lines(plan, screen.home.as_deref(), panel_inside(area), theme);
+            if plan.can_review_globals() && !screen.offline {
+                lines.push(TextLine::styled("p  Review global packages first", theme.strong()));
+            }
             panel(frame, &mut screen.panel, &confirm_title(plan), lines, Some(foot), true, theme);
         }
         Overlay::Choose { title, choices } => {
@@ -1997,6 +2127,17 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &mut Screen, theme: &Theme) {
                 false,
                 theme,
             );
+        }
+        Overlay::Result(result) => result_panel(frame, &mut screen.panel, result, theme),
+        Overlay::AdoptHint { title, managers, .. } => {
+            let lines = text_lines(
+                &format!(
+                    "This copy has no direct updater.\n\nAdopt it with {managers} to enable future updates. Muster checks the new copy before saving the original for recovery."
+                ),
+                panel_inside(area),
+            );
+            let foot = TextLine::styled(" a review adoption   d details   Esc close ", theme.strong());
+            panel(frame, &mut screen.panel, title, lines, Some(foot), false, theme)
         }
         Overlay::Notice { title, text } => {
             let foot = TextLine::from(Span::styled(" Press any key. ", theme.muted()));

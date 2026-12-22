@@ -347,7 +347,11 @@ fn restore_command(
         return Ok(());
     }
     restore::put_back(sys, entry)?;
-    prompter.say(&format!("{} is back at {}.", entry.name, entry.origin));
+    prompter.say(&format!("Restored {}", entry.name));
+    if let Some(version) = &entry.version {
+        prompter.say(&format!("  Version    {version}"));
+    }
+    prompter.say(&format!("  Location   {}", entry.origin));
     Ok(())
 }
 

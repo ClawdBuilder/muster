@@ -733,6 +733,9 @@ fn a_adopts_inside_the_screen_and_the_row_becomes_mise_s() {
     assert!(!seen.contains("/home/sam/.local/bin/mise use"), "the record names the program, not its path: {seen}");
     assert!(seen.contains("a adopt") && seen.contains("h hold"), "{seen}");
 
+    session.open_plan(&mut screen, Verb::Update);
+    let hint = screen_text(&mut screen, 90, 24);
+    assert!(hint.contains("Adopt it with mise") && hint.contains("a review adoption"), "{hint}");
     let Some(Request::Plan(Verb::Adopt)) = press(&mut screen, KeyCode::Char('a')) else {
         panic!("a plans an adoption")
     };
@@ -748,9 +751,19 @@ fn a_adopts_inside_the_screen_and_the_row_becomes_mise_s() {
     let Overlay::Running { title, what, .. } = &screen.overlay else { panic!("running") };
     assert_eq!((title.as_str(), what.as_str()), ("Adopt GitHub CLI", "mise use --global gh@latest"));
     let result = done.recv_timeout(Duration::from_secs(60)).expect("a result");
-    let text = session.finish(&mut screen, result);
-    screen.done(&text, Duration::from_secs(3));
-    assert!(text.starts_with("GitHub CLI is now managed by mise: 2.106.0"), "{text}");
+    session.complete(&mut screen, &plan, result, Duration::from_secs(3));
+    let compact = screen_text(&mut screen, 60, 12);
+    for expected in ["Successfully adopted", "2.106.0", "Managed by", "mise", "Saved for recovery", "r recovery"] {
+        assert!(compact.contains(expected), "{expected}: {compact}");
+    }
+    assert!(!compact.contains("muster restore") && !compact.contains("/home/sam/"), "{compact}");
+    press(&mut screen, KeyCode::Char('r'));
+    let recovery = screen_text(&mut screen, 110, 24);
+    assert!(recovery.contains("muster restore ") && recovery.contains("mise unuse --global gh"), "{recovery}");
+    press(&mut screen, KeyCode::Esc);
+    press(&mut screen, KeyCode::Char('d'));
+    let details = screen_text(&mut screen, 110, 32);
+    assert!(details.contains(GH_SHIM) && details.contains("hash -r"), "{details}");
 
     // The row is mise's now, and it is the selected one.
     let selected = screen.selected().expect("a row").clone();

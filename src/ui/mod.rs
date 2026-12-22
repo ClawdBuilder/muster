@@ -5,10 +5,12 @@
 //! [`run`] reads keys and draws.
 
 mod popup;
+pub mod result;
+use result::{ActionResult, Page};
 pub mod theme;
 pub mod view;
 
-use std::io::{self, Write};
+use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -113,6 +115,13 @@ pub enum Overlay {
         title: String,
         choices: Vec<Plan>,
     },
+    Result(Box<ActionResult>),
+    AdoptHint {
+        item_id: String,
+        title: String,
+        managers: String,
+        details: String,
+    },
     /// Text that any key closes.
     Notice {
         title: String,
@@ -181,6 +190,7 @@ pub enum Request {
     Plan(Verb),
     /// The user said yes to this plan.
     Run(Box<Plan>),
+    Restore(Box<actions::Recovery>),
     /// Hold the selected row at its version, or release its hold.
     Hold,
 }
@@ -211,6 +221,8 @@ pub struct Screen {
     pub typing: bool,
     /// List the rows that something else manages one by one.
     pub show_managed: bool,
+    /// An expanded nvm group is keyed by the active item, including its system.
+    node_group: Option<String>,
     /// The detail of the selected row fills the screen.
     pub expanded: bool,
     /// Only the rows that need the user are listed.
@@ -226,7 +238,6 @@ pub struct Screen {
     refreshed: bool,
     /// One line for the user, shown until the next key.
     pub message: Option<String>,
-    message_until: Option<Instant>,
     /// The id of the selected row, and its place when that row is gone.
     selected: Option<String>,
     fallback: usize,
@@ -254,6 +265,7 @@ impl Screen {
             filter: String::new(),
             typing: false,
             show_managed: false,
+            node_group: None,
             expanded: false,
             attention_only: false,
             overlay: Overlay::None,
@@ -264,7 +276,6 @@ impl Screen {
             wsl_notes: Vec::new(),
             refreshed: false,
             message: None,
-            message_until: None,
             selected: None,
             fallback: 0,
             top: 0,
@@ -277,7 +288,7 @@ impl Screen {
     /// True when every word of the filter is somewhere in the row, and the
     /// row needs the user when only those are listed.
     fn matches(&self, item: &Item) -> bool {
-        if self.attention_only && !needs_attention(item) {
+        if self.attention_only && !self.requires_attention(item) {
             return false;
         }
         let wanted = self.filter.trim().to_lowercase();
@@ -287,7 +298,7 @@ impl Screen {
         let mut row = format!(
             "{} {} {} {} {} {}{}",
             item.name,
-            item.status.word.as_str(),
+            if self.inactive_node(item) { "inactive" } else { item.status.word.as_str() },
             item.owner.label(),
             item.system.label(),
             item.paths.found,
@@ -310,6 +321,62 @@ impl Screen {
         wanted.split_whitespace().all(|word| row.contains(word))
     }
 
+    fn node_parent(&self, item: &Item) -> Option<&Item> {
+        if item.install.kind != InstallKind::Nvm {
+            return None;
+        }
+        let first = item.paths.shadowed_by.as_deref()?;
+        self.items.iter().find(|active| {
+            active.install.kind == InstallKind::Nvm
+                && active.system == item.system
+                && active.install.prefix == item.install.prefix
+                && item.install.prefix.is_some()
+                && active.paths.shadowed_by.is_none()
+                && item.system.kind.same(&active.paths.found, first)
+        })
+    }
+
+    // The active version is the update target. Keep problems and holds
+    // visible on older versions, but don't count them as pending upgrades.
+    fn inactive_node(&self, item: &Item) -> bool {
+        matches!(item.status.word, StatusWord::UpdateAvailable | StatusWord::Current)
+            && self.node_parent(item).is_some()
+    }
+
+    fn requires_attention(&self, item: &Item) -> bool {
+        needs_attention(item) && !self.inactive_node(item)
+    }
+
+    fn node_count(&self, item: &Item) -> usize {
+        if item.install.kind != InstallKind::Nvm {
+            return 0;
+        }
+        let active = self.node_parent(item).unwrap_or(item);
+        1 + self
+            .items
+            .iter()
+            .filter(|other| {
+                other.install.kind == InstallKind::Nvm
+                    && other.system == active.system
+                    && other.install.prefix == active.install.prefix
+                    && other
+                        .paths
+                        .shadowed_by
+                        .as_deref()
+                        .is_some_and(|p| active.system.kind.same(p, &active.paths.found))
+            })
+            .count()
+    }
+
+    fn toggle_versions(&mut self) {
+        let Some(item) = self.selected().filter(|i| self.node_count(i) > 1) else { return };
+        let id = self.node_parent(item).unwrap_or(item).id.clone();
+        self.node_group = (self.node_group.as_ref() != Some(&id)).then(|| id.clone());
+        self.selected = Some(id);
+        self.expanded = false;
+        self.detail_top = 0;
+    }
+
     /// The rows of one kind, or with no kind the rows something else manages.
     fn group(&self, kind: Option<Kind>) -> Vec<usize> {
         let mut rows: Vec<usize> = (0..self.items.len())
@@ -320,11 +387,21 @@ impl Screen {
                     None => table::is_managed(item),
                 };
                 here && self.matches(item)
+                    && !self
+                        .node_parent(item)
+                        .is_some_and(|parent| self.node_group.as_ref() != Some(&parent.id) && self.matches(parent))
             })
             .collect();
         rows.sort_by_cached_key(|&index| {
             let item = &self.items[index];
-            (item.name.to_lowercase(), item.system.label(), item.paths.found.clone())
+            let parent = self.node_parent(item);
+            (
+                item.name.to_lowercase(),
+                item.system.label(),
+                parent.unwrap_or(item).paths.found.clone(),
+                parent.is_some(),
+                item.paths.found.clone(),
+            )
         });
         rows
     }
@@ -415,7 +492,7 @@ impl Screen {
         let at = self.position().unwrap_or(0);
         let found = (1..=count)
             .map(|step| if forward { (at + step) % count } else { (at + 2 * count - step) % count })
-            .find(|&position| needs_attention(&self.items[visible[position]]));
+            .find(|&position| self.requires_attention(&self.items[visible[position]]));
         match found {
             Some(position) => self.select(position),
             None => self.message = Some("No visible row needs attention.".to_string()),
@@ -521,15 +598,6 @@ impl Screen {
         }
     }
 
-    /// Puts what an action reported in place of its running panel.
-    pub fn done(&mut self, text: &str, elapsed: Duration) {
-        let title = match &self.overlay {
-            Overlay::Running { title, .. } => title.clone(),
-            _ => "Done".to_string(),
-        };
-        self.overlay = Overlay::Notice { title, text: format!("{text}\n\nTook {}.", took(elapsed)) };
-    }
-
     /// Acts on one key. Returns what the loop has to do, when the key asks
     /// for more than a change of the screen.
     pub fn on_key(&mut self, key: KeyEvent) -> Option<Request> {
@@ -548,7 +616,6 @@ impl Screen {
             return (key.code == KeyCode::Char('q')).then_some(Request::Quit);
         }
         self.message = None;
-        self.message_until = None;
         if !matches!(self.overlay, Overlay::None) && self.panel.last > 0 {
             let scroll = &mut self.panel;
             let next = match key.code {
@@ -564,7 +631,8 @@ impl Screen {
                 scroll.top = top.min(scroll.last);
                 return None;
             }
-            if matches!(self.overlay, Overlay::Confirm(_))
+            if (matches!(self.overlay, Overlay::Confirm(_))
+                || matches!(&self.overlay, Overlay::Result(r) if r.page == Page::ConfirmRestore))
                 && matches!(key.code, KeyCode::Char('y' | 'Y'))
                 && scroll.top < scroll.last
             {
@@ -583,6 +651,14 @@ impl Screen {
             },
             Overlay::Confirm(plan) => {
                 return match key.code {
+                    KeyCode::Char('p')
+                        if !self.offline
+                            && plan.can_review_globals()
+                            && self.selected().is_some_and(|i| i.id == plan.item.id) =>
+                    {
+                        self.panel = PanelScroll::default();
+                        Some(Request::Plan(Verb::Migrate))
+                    }
                     KeyCode::Char('y' | 'Y') => Some(Request::Run(plan)),
                     KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => {
                         self.message = Some("Nothing was changed.".to_string());
@@ -609,6 +685,40 @@ impl Screen {
                         self.message = Some("Nothing was changed.".to_string());
                     }
                     _ => self.overlay = Overlay::Choose { title, choices },
+                }
+                return None;
+            }
+            Overlay::Result(mut result) => {
+                let previous = result.page;
+                result.page = match (result.page, key.code) {
+                    (Page::ConfirmRestore, KeyCode::Char('y' | 'Y')) => {
+                        return result.recovery.take().map(|r| Request::Restore(Box::new(r)));
+                    }
+                    (Page::ConfirmRestore, KeyCode::Esc | KeyCode::Char('n' | 'N')) => Page::Recovery,
+                    (Page::ConfirmRestore, _) => Page::ConfirmRestore,
+                    (Page::Recovery, KeyCode::Enter) if result.recovery.is_some() => Page::ConfirmRestore,
+                    (Page::Details, KeyCode::Char('d') | KeyCode::Esc | KeyCode::Enter)
+                    | (Page::Recovery, KeyCode::Char('r') | KeyCode::Esc) => Page::Summary,
+                    (_, KeyCode::Char('d')) => Page::Details,
+                    (_, KeyCode::Char('r')) if result.recovery.is_some() => Page::Recovery,
+                    (_, KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q')) => return None,
+                    (page, _) => page,
+                };
+                if previous != result.page {
+                    self.panel = PanelScroll::default();
+                }
+                self.overlay = Overlay::Result(result);
+                return None;
+            }
+            Overlay::AdoptHint { item_id, title, managers, details } => {
+                self.panel = PanelScroll::default();
+                match key.code {
+                    KeyCode::Char('a') if self.selected().is_some_and(|i| i.id == item_id) => {
+                        return Some(Request::Plan(Verb::Adopt));
+                    }
+                    KeyCode::Char('d') => self.overlay = Overlay::Notice { title, text: details },
+                    KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') => {}
+                    _ => self.overlay = Overlay::AdoptHint { item_id, title, managers, details },
                 }
                 return None;
             }
@@ -683,6 +793,13 @@ impl Screen {
             {
                 self.message = Some("Skills are read-only. Press Enter to review details.".into());
             }
+            KeyCode::Char('v') => self.toggle_versions(),
+            KeyCode::Char('p') if self.selected().and_then(|i| self.node_parent(i)).is_some() => {
+                return Some(Request::Plan(Verb::Migrate));
+            }
+            KeyCode::Char('u') if self.selected().and_then(|i| self.node_parent(i)).is_some() => {
+                self.message = Some("Select the active Node.js version to update it.".into());
+            }
             KeyCode::Char('u') => return Some(Request::Plan(Verb::Update)),
             KeyCode::Char('x') | KeyCode::Delete => return Some(Request::Plan(Verb::Remove)),
             KeyCode::Char('a') => return Some(Request::Plan(Verb::Adopt)),
@@ -730,7 +847,6 @@ impl Screen {
     /// recorded.
     fn mouse_click(&mut self, at: (u16, u16)) -> bool {
         self.message = None;
-        self.message_until = None;
         let Some(what) = self.mouse.clicks.iter().find(|click| inside(click.area, at)).map(|click| click.what) else {
             return true;
         };
@@ -907,6 +1023,18 @@ impl Session {
             .filter(|action| action.verb == Verb::Adopt && action.how == How::Adopt)
             .filter_map(AdopterKind::of)
             .collect();
+        if verb == Verb::Update
+            && !item.is_held()
+            && !adopters.is_empty()
+            && item.action(verb).is_some_and(|a| a.how == How::Hint)
+        {
+            return Overlay::AdoptHint {
+                item_id: item.id.clone(),
+                title,
+                managers: adopters.iter().map(|kind| kind.name()).collect::<Vec<_>>().join(" or "),
+                details: item.action(verb).and_then(|a| a.text.clone()).unwrap_or_default(),
+            };
+        }
         if verb == Verb::Adopt && adopters.len() >= 2 {
             let plans: Result<Vec<Plan>, String> = adopters
                 .iter()
@@ -997,35 +1125,38 @@ impl Session {
         self.finish(screen, result)
     }
 
-    /// Successful updates return to the refreshed list. Keep failures,
-    /// missing installations and undo instructions visible for review.
+    /// Keep the result and recovery instructions until the user dismisses them.
     pub fn complete(&self, screen: &mut Screen, plan: &Plan, result: Result<Outcome, String>, elapsed: Duration) {
-        let summary = result.as_ref().ok().and_then(|outcome| {
-            let after = outcome.after.as_ref()?;
-            let version = after.installed.version.as_deref()?;
-            if plan.verb != Verb::Update
-                || outcome.exit != Some(0)
-                || after.status.word == StatusWord::Broken
-                || (plan.item.install.kind == InstallKind::Nvm && !plan.is_nvm_windows())
-            {
-                return None;
+        let mut summary = match &result {
+            Ok(outcome) => ActionResult::completed(plan, outcome, elapsed),
+            Err(error) => {
+                ActionResult::failed(format!("{} {}", verb_title(plan.verb), plan.item.name), error.clone(), elapsed)
             }
-            let name = &after.name;
-            Some(match outcome.before.installed.version.as_deref() {
-                Some(old) if old == version => format!("{name} still reports {version}"),
-                _ if plan.is_own() => format!("Updated muster to {version}. Reopen to use it."),
-                Some(old) => format!("Updated {name}  {old} → {version}"),
-                None => format!("{name} now reports {version}"),
-            })
-        });
-        let text = self.finish(screen, result);
-        if let Some(summary) = summary {
-            screen.overlay = Overlay::None;
-            screen.panel = PanelScroll::default();
-            screen.message = Some(format!("{summary}  ·  {}", took(elapsed)));
-            screen.message_until = (!plan.is_own()).then(|| Instant::now() + Duration::from_secs(5));
+        };
+        if let Overlay::Running { console, .. } = &screen.overlay {
+            let output = console.with_screen(|s| s.contents());
+            if !output.trim().is_empty() && !summary.details.contains(output.trim()) {
+                summary.details.push_str("\n\n");
+                summary.details.push_str(output.trim());
+            }
+        }
+        self.finish(screen, result);
+        screen.message = None;
+        screen.panel = PanelScroll::default();
+        screen.overlay = Overlay::Result(Box::new(summary));
+    }
+
+    pub fn restore(&self, entry: &actions::Recovery) -> ActionResult {
+        let start = Instant::now();
+        let dirs = Dirs::read(self.sys.as_ref());
+        let result = if actions::restore::list(self.sys.as_ref(), &dirs).contains(&entry.moved) {
+            actions::restore::put_back(self.sys.as_ref(), &entry.moved)
         } else {
-            screen.done(&text, elapsed);
+            Err("The recovery entry changed or no longer exists. Nothing was restored.".into())
+        };
+        match result {
+            Ok(()) => ActionResult::restored(entry, start.elapsed()),
+            Err(error) => ActionResult::failed(format!("Restore {}", entry.moved.name), error, start.elapsed()),
         }
     }
 
@@ -1101,6 +1232,7 @@ fn verb_title(verb: Verb) -> &'static str {
         Verb::Update => "Update",
         Verb::Remove => "Remove",
         Verb::Adopt => "Adopt",
+        Verb::Migrate => "Migrate packages",
     }
 }
 
@@ -1177,11 +1309,6 @@ fn event_loop(
     }
     let mut job: Option<Job> = None;
     loop {
-        if screen.message_until.is_some_and(|until| Instant::now() >= until) {
-            screen.message = None;
-            screen.message_until = None;
-            stale = true;
-        }
         while let Ok(msg) = inbox.try_recv() {
             session.absorb(screen, msg);
             stale = true;
@@ -1215,8 +1342,10 @@ fn event_loop(
                     job = Some(Job { started, done, plan });
                 }
                 Err(TryRecvError::Disconnected) => {
-                    screen.done(
-                        "The action stopped without a result. Press r to read the rows again.",
+                    session.complete(
+                        screen,
+                        &plan,
+                        Err("The action stopped without a result. Refresh the inventory before trying again.".into()),
                         started.elapsed(),
                     );
                 }
@@ -1260,6 +1389,12 @@ fn event_loop(
             }
             Some(Request::Plan(verb)) => preparation = session.begin_plan(screen, verb),
             Some(Request::Hold) => session.toggle_hold(screen),
+            Some(Request::Restore(entry)) => {
+                screen.overlay = Overlay::Result(Box::new(session.restore(&entry)));
+                screen.scanning = true;
+                screen.wsl_pending = session.with_wsl;
+                inbox = session.load();
+            }
             Some(Request::Run(plan)) => {
                 job = Some(Job { started: Instant::now(), done: session.start(screen, &plan), plan });
             }
@@ -1275,12 +1410,14 @@ fn attached(terminal: &mut DefaultTerminal, session: &Session, screen: &mut Scre
     let _ = execute!(io::stdout(), event::DisableMouseCapture);
     println!("Running {} in your terminal.\n", plan.action.short_command().unwrap_or_default());
     let started = Instant::now();
-    let text = session.carry_out(screen, plan);
-    println!("\n{text}\nTook {}.\n", took(started.elapsed()));
-    print!("Press Enter to return to muster. ");
-    let _ = io::stdout().flush();
-    let _ = io::stdin().read_line(&mut String::new());
-    screen.overlay = Overlay::None;
+    let result = actions::carry_out(
+        Arc::clone(&session.sys),
+        Arc::clone(&session.catalog),
+        plan,
+        session.options,
+        Output::Terminal,
+    );
+    session.complete(screen, plan, result, started.elapsed());
     *terminal = ratatui::try_init().map_err(|error| format!("the screen could not be opened again: {error}"))?;
     let _ = execute!(io::stdout(), event::EnableMouseCapture);
     terminal.clear().map_err(|error| format!("the terminal failed: {error}"))

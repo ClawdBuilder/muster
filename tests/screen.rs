@@ -438,7 +438,13 @@ fn hermes_runs_in_a_popup_and_a_failed_update_leaves_the_error_visible() {
     press(&mut screen, KeyCode::Char('d'));
     assert!(matches!(screen.overlay, Overlay::Running { details: true, .. }));
     session.complete(&mut screen, &plan, result, Duration::from_secs(2));
-    assert!(matches!(screen.overlay, Overlay::Notice { .. }));
+    assert!(matches!(screen.overlay, Overlay::Result(_)));
+    let compact = text(&mut screen, 100, 28);
+    assert!(
+        compact.contains("Command failed") && compact.contains("Exit code") && !compact.contains("Could not apply"),
+        "{compact}"
+    );
+    press(&mut screen, KeyCode::Char('d'));
     let seen = text(&mut screen, 100, 28);
     assert!(seen.contains("exit code 7") && seen.contains("Could not apply the update"), "{seen}");
     assert!(!seen.contains("Downloading") && !seen.contains("[2K"), "{seen}");
@@ -488,7 +494,15 @@ fn an_npm_update_runs_inside_the_screen_which_shows_that_it_is_running() {
     assert!(!text(&mut screen, 120, 40).contains("changed 1 package"));
     session.complete(&mut screen, &plan, result, Duration::from_secs(75));
     let seen = text(&mut screen, 120, 40);
-    assert!(seen.contains("Updated Codex CLI  0.166.0 → 0.173.0  ·  1 min 15 s"), "{seen}");
+    assert!(
+        seen.contains("Successfully updated") && seen.contains("0.166.0 → 0.173.0") && seen.contains("1 min 15 s"),
+        "{seen}"
+    );
+    assert!(!seen.contains("changed 1 package"));
+    press(&mut screen, KeyCode::Char('d'));
+    assert!(text(&mut screen, 120, 40).contains("changed 1 package"));
+    press(&mut screen, KeyCode::Esc);
+    press(&mut screen, KeyCode::Enter);
     assert!(sys.ran().contains(&r"C:\Program Files\nodejs\npm.cmd install -g @openai/codex@latest".to_string()));
     let codex = screen.selected().expect("codex is still selected");
     assert_eq!((codex.installed.version.as_deref(), codex.status.word), (Some("0.173.0"), StatusWord::Current));
@@ -519,12 +533,13 @@ fn muster_s_own_update_runs_inside_the_screen() {
     assert!(seen.contains('━'), "{seen}");
 
     let result = done.recv_timeout(Duration::from_secs(60)).expect("the action reports");
-    let said = session.finish(&mut screen, result);
-    assert!(said.contains("muster: 0.1.3 to 0.2.0. Now current."), "{said}");
-    screen.done(&said, Duration::from_secs(4));
+    session.complete(&mut screen, &plan, result, Duration::from_secs(4));
+    let compact = text(&mut screen, 100, 28);
+    assert!(compact.contains("Reopen Muster") && compact.contains("4 s"), "{compact}");
+    press(&mut screen, KeyCode::Char('d'));
     let seen = text(&mut screen, 120, 40);
     assert!(seen.contains("This window is still muster 0.1.3. Close it and open muster again."), "{seen}");
-    assert!(seen.contains("Took 4 s."), "{seen}");
+    assert!(seen.contains("muster: 0.1.3 to 0.2.0. Now current."), "{seen}");
     sys.assert_clean();
 }
 
@@ -539,11 +554,14 @@ fn a_failed_npm_update_shows_what_npm_said() {
     let done = session.start(&mut screen, &plan);
     let result = done.recv_timeout(Duration::from_secs(60)).expect("the action reports");
     session.complete(&mut screen, &plan, result, Duration::from_secs(8));
-    assert!(matches!(screen.overlay, Overlay::Notice { .. }));
+    assert!(matches!(screen.overlay, Overlay::Result(_)));
+    let compact = text(&mut screen, 60, 12);
+    assert!(compact.contains("Command failed") && compact.contains("8 s"), "{compact}");
+    press(&mut screen, KeyCode::Char('d'));
     let seen = text(&mut screen, 120, 40);
     assert!(seen.contains("The command ended with exit code 1."), "{seen}");
     assert!(seen.contains("npm error code EPERM"), "{seen}");
-    assert!(seen.contains("Droid is still 0.233.0 (update available).") && seen.contains("Took 8 s."), "{seen}");
+    assert!(seen.contains("Droid is still 0.233.0 (update available)."), "{seen}");
     sys.assert_clean();
 }
 
@@ -559,12 +577,28 @@ fn a_removal_moves_the_file_aside_and_the_row_leaves_the_list() {
     let Some(Request::Run(plan)) = press(&mut screen, KeyCode::Char('y')) else {
         panic!("yes hands the plan to the loop")
     };
-    let said = session.carry_out(&mut screen, &plan);
-    assert!(said.contains("muster restore 20261203-100000-helm"), "{said}");
+    let result = session.start(&mut screen, &plan).recv_timeout(Duration::from_secs(60)).unwrap();
+    session.complete(&mut screen, &plan, result, Duration::from_secs(1));
+    let summary = text(&mut screen, 80, 24);
+    assert!(summary.contains("Saved for recovery") && !summary.contains("20261203-100000-helm"), "{summary}");
     assert!(!screen.items.iter().any(|item| item.name == "Helm"));
     assert_eq!(sys.text_of(r"C:\Users\sam\tools\helm.exe"), None);
-    press(&mut screen, KeyCode::Esc);
-    assert!(!text(&mut screen, 130, 40).contains("Helm "));
+    press(&mut screen, KeyCode::Char('r'));
+    assert!(text(&mut screen, 100, 25).contains("muster restore 20261203-100000-helm"));
+    assert!(press(&mut screen, KeyCode::Char('y')).is_none());
+    press(&mut screen, KeyCode::Enter);
+    assert!(text(&mut screen, 90, 20).contains("Restore original?"));
+    text(&mut screen, 55, 10);
+    assert!(press(&mut screen, KeyCode::Char('y')).is_none());
+    text(&mut screen, 100, 25);
+    assert_eq!(sys.text_of(r"C:\Users\sam\tools\helm.exe"), None);
+    let Some(Request::Restore(entry)) = press(&mut screen, KeyCode::Char('y')) else { panic!("expected restore") };
+    screen.overlay = Overlay::Result(Box::new(session.restore(&entry)));
+    assert!(text(&mut screen, 80, 22).contains("Original copy restored"));
+    assert!(sys.text_of(r"C:\Users\sam\tools\helm.exe").is_some());
+    assert_eq!(session.restore(&entry).tone, muster::ui::result::Tone::Failure);
+    press(&mut screen, KeyCode::Enter);
+    assert!(matches!(screen.overlay, Overlay::None));
 }
 
 #[test]
@@ -624,9 +658,15 @@ fn rows_muster_cannot_act_on_say_why() {
     assert!(why.contains("it is not identified"), "{why}");
     let (_, why) = notice(&mut screen, "npx", Verb::Remove);
     assert!(why.contains("managed by the Node.js installer"), "{why}");
-    // A hint is shown, and there is nothing to confirm.
-    let (_, why) = notice(&mut screen, "helm", Verb::Update);
+    // A manual copy offers review, and still exposes the release link.
+    find(&mut screen, "helm");
+    session.open_plan(&mut screen, Verb::Update);
+    assert!(matches!(screen.overlay, Overlay::AdoptHint { .. }));
+    assert!(press(&mut screen, KeyCode::Char('y')).is_none());
+    press(&mut screen, KeyCode::Char('d'));
+    let Overlay::Notice { text: why, .. } = &screen.overlay else { panic!("details") };
     assert!(why.contains("See https://github.com/helm/helm/releases"), "{why}");
+    press(&mut screen, KeyCode::Esc);
     // Current: nothing to update.
     let (_, why) = notice(&mut screen, "claude current", Verb::Update);
     assert!(why.contains("There is nothing to update."), "{why}");

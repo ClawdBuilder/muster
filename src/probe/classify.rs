@@ -16,7 +16,7 @@
 use std::time::Duration;
 
 use super::gobuild;
-use super::identify::{Identified, Identity, confirms, identify, signs_wanted};
+use super::identify::{Identified, Identity, confirms, identify, signs_wanted, system_programs};
 use super::path_scan::{Found, Scan, Zone};
 use super::version::{RUN_LIMIT, VersionJob};
 use super::{LatestJob, LatestJobKind, Probe};
@@ -221,7 +221,14 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
     let mut latest_jobs = Vec::new();
     let mut claims: Vec<(&Found, &ManagerClaim)> = Vec::new();
 
-    for (found, sorted) in scan.found.iter().zip(&sorted) {
+    // System programs have already been verified. Do not treat their
+    // neighbours as bundled commands or leftovers in a user-owned install.
+    let mut system_files = Vec::new();
+    for (found, identified) in system_programs(sys, catalog, dirs, scan) {
+        system_files.push(found);
+        sorted.push(Sorted::Identity(Identity::Identified(Box::new(identified))));
+    }
+    for (found, sorted) in scan.found.iter().chain(&system_files).zip(&sorted) {
         let identity = match sorted {
             Sorted::Claimed(claim) => {
                 claims.push((found, claim.as_ref()));

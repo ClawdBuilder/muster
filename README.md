@@ -54,7 +54,7 @@ Press <kbd>y</kbd> to proceed or <kbd>n</kbd> to cancel. If the updater asks a q
 
 ![Live winget output in Muster shows the download, installer verification and elapsed time. The footer lists keys for history and hiding the popup.](docs/live-update.png)
 
-Muster refreshes the inventory when the command finishes. A successful update briefly shows the version change. If a command fails, the error stays open so you can read it.
+Muster refreshes the inventory and shows the result. Press <kbd>d</kbd> for the command and output. If Muster saved a previous copy, press <kbd>r</kbd> to review recovery. Press <kbd>Enter</kbd> to close the summary.
 
 ## Check agent skills
 
@@ -68,6 +68,7 @@ Muster compares the whole folder with a known public source. **Update** means yo
 | --- | --- |
 | Find out which copy runs | Press <kbd>Enter</kbd> for paths, ownership and the evidence behind a version check. |
 | Keep a tool at its current version | Press <kbd>h</kbd> to [hold it](docs/guide.md#holds). Press again to release it. |
+| Review older Node.js versions | Press <kbd>v</kbd> on a grouped nvm row. On Linux or WSL, select an inactive version and press <kbd>p</kbd> to [review its global packages](docs/guide.md#nodejs-versions). |
 | Start managing a downloaded binary | Press <kbd>a</kbd> to [adopt it](docs/guide.md#adoption) with mise or winget when supported. |
 | Remove a tool | Press <kbd>x</kbd> to review the uninstall, move or deletion before confirming. |
 | Recover a file moved aside | Run `muster restore` to [list recoverable files](docs/guide.md#recovery). |

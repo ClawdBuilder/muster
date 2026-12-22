@@ -6,9 +6,9 @@
 
 use memchr::memmem;
 
-use super::path_scan::Found;
+use super::path_scan::{Found, Scan, Zone};
 use super::version::read_version_file;
-use crate::catalog::{Catalog, Entry, InstallSpec, SpecKind};
+use crate::catalog::{Catalog, Entry, EntryKind, InstallSpec, SpecKind};
 use crate::managers::npm;
 use crate::model::Evidence;
 use crate::platform::{Dirs, SystemKind};
@@ -169,16 +169,14 @@ fn identify_as<'a>(sys: &dyn System, dirs: &Dirs, entry: &'a Entry, found: &Foun
     })
 }
 
-/// True when one of the entry's signs confirms the file at `path`, for a
-/// file that is not one of the scan's rows: in a system folder, say.
-pub fn confirms(sys: &dyn System, dirs: &Dirs, entry: &Entry, path: &str) -> bool {
+fn found_at(sys: &dyn System, path: &str) -> Option<Found> {
     let kind = sys.kind();
-    let Ok(own) = sys.info(path) else { return false };
+    let own = sys.info(path).ok()?;
     let (real, info) = match resolve(sys, path) {
         Ok((real, info)) => (Ok(real), info),
         Err(broken) => (Err(broken), own.clone()),
     };
-    let found = Found {
+    Some(Found {
         name: kind.command_of(&kind.file_name(path)).map(|(name, _)| name).unwrap_or_default(),
         path: path.to_string(),
         folder: kind.parent(path).unwrap_or_default(),
@@ -187,8 +185,52 @@ pub fn confirms(sys: &dyn System, dirs: &Dirs, entry: &Entry, path: &str) -> boo
         info,
         is_link: own.kind == FileKind::Link,
         shadowed_by: None,
-    };
-    identify_as(sys, dirs, entry, &found).is_some()
+    })
+}
+
+/// Check a manager that is not one of the scan's rows.
+pub fn confirms(sys: &dyn System, dirs: &Dirs, entry: &Entry, path: &str) -> bool {
+    found_at(sys, path).is_some_and(|found| identify_as(sys, dirs, entry, &found).is_some())
+}
+
+/// Look up catalog names in the PATH index, never probe every file in /usr/bin.
+/// Only the first match can qualify, so /bin pointing at /usr/bin adds no duplicate.
+pub(super) fn system_programs<'a>(
+    sys: &dyn System,
+    catalog: &'a Catalog,
+    dirs: &Dirs,
+    scan: &Scan,
+) -> Vec<(Found, Identified<'a>)> {
+    let mut programs = Vec::new();
+    if sys.kind() != SystemKind::Linux {
+        return programs;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for entry in catalog.entries.iter().filter(|e| e.kind == EntryKind::Program) {
+        // A system package must never inherit a standalone self-updater.
+        for spec in entry.installs.iter().filter(|spec| {
+            spec.applies_to(SystemKind::Linux)
+                && spec.kind == SpecKind::File
+                && spec.contains.is_some()
+                && spec.path.is_none()
+                && spec.link_into.is_none()
+                && spec.update.is_none()
+        }) {
+            for command in &entry.commands {
+                let Some(first) = scan.first_match(sys, command).filter(|m| m.zone == Zone::System) else { continue };
+                let Some(found) = found_at(sys, &first.path) else { continue };
+                let Ok(real) = &found.real else { continue };
+                if !found.info.executable || dirs.in_home(real) || dirs.in_home(&found.path) || seen.contains(real) {
+                    continue;
+                }
+                if let Some(identified) = identify_file(sys, dirs, entry, spec, &found) {
+                    seen.insert(real.clone());
+                    programs.push((found, identified));
+                }
+            }
+        }
+    }
+    programs
 }
 
 /// The signs that would confirm an entry on this system, for the detail of a

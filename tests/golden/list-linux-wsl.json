@@ -1822,7 +1822,7 @@
     },
     {
       "code": "system-folders",
-      "text": "2 system folders with 3 programs are counted and not listed."
+      "text": "2 system folders contain 3 commands. Only verified catalog programs are listed."
     },
     {
       "code": "windows-folders",

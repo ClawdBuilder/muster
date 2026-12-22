@@ -2,6 +2,12 @@
 
 This page summarizes changes in published releases. Each version links to its release notes, downloads and checksums. See [installation and upgrades](docs/installation.md) for setup instructions.
 
+## [0.4.1](https://github.com/ClawdBuilder/muster/releases/tag/v0.4.1) · 2026-12-22
+
+- Yazi now appears in Programs on Linux and WSL, including verified installations in `/usr/bin`. System packages stay under their existing manager.
+- Action results show the outcome, version and elapsed time. Press `d` for details or `r` to review recovery when Muster saved the previous copy. If a manual installation has no updater, Muster points you to adoption when available.
+- Node.js versions from the same nvm installation share a row. Press `v` to expand it. On Linux and WSL, press `p` on an inactive version to review missing public npm packages before reinstalling them on the active version. The original installation stays in place.
+
 ## [0.4.0](https://github.com/ClawdBuilder/muster/releases/tag/v0.4.0) · 2026-12-22
 
 - The new [Skills group](docs/guide.md#skills) shows installed agent skills. Linked folders share a row. Independent copies are checked separately.

@@ -7,6 +7,23 @@
 format = 1
 
 [[program]]
+id = "yazi"
+name = "Yazi"
+commands = ["yazi"]
+homepage = "https://github.com/sxyazi/yazi/releases"
+
+  [[program.install]]
+  kind = "file"
+  contains = "yazi-fm/src/"
+  version_args = ["--version"]
+  version_pattern = '^(?:Yazi[ \t]+|[ \t]*Version:[ \t]+)(\d+\.\d+\.\d+)\b'
+  bundled = ["ya"]
+
+  [program.latest]
+  source = "github"
+  repo = "sxyazi/yazi"
+
+[[program]]
 id = "gh"
 name = "GitHub CLI"
 commands = ["gh"]

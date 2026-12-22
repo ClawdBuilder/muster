@@ -372,6 +372,8 @@ pub enum Verb {
     /// Hand a program copied by hand to a manager: the manager installs the
     /// same tool, and the hand copy goes to the restore folder.
     Adopt,
+    /// Reinstall eligible npm globals on the active nvm version.
+    Migrate,
 }
 
 impl Verb {
@@ -380,6 +382,7 @@ impl Verb {
             Verb::Update => "update",
             Verb::Remove => "remove",
             Verb::Adopt => "adopt",
+            Verb::Migrate => "migrate",
         }
     }
 }

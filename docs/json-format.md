@@ -29,7 +29,7 @@ Each item says which system it is on.
 | `path-empty` | PATH is empty. |
 | `path-missing` | Folders on PATH do not exist. |
 | `path-duplicate` | Folders are on PATH more than once. |
-| `system-folders` | How many system folders and programs were counted and not listed. |
+| `system-folders` | How many system folders and commands were counted. Linux can list verified catalog programs from these folders. |
 | `windows-folders` | Inside WSL: how many Windows folders are on PATH. Their files are not listed. |
 | `catalog` | A catalog file was skipped, with the reason. |
 | `skills` | The local skill sources file could not be read or validated. |

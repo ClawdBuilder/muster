@@ -32,7 +32,7 @@ pub struct Found {
 pub enum Zone {
     /// Listed row by row.
     Listed,
-    /// Owned by the operating system: counted, not listed.
+    /// A system directory. Only verified catalog programs can be listed on Linux.
     System,
     /// A Windows folder seen from Linux. Its files are not Linux programs.
     Foreign,
@@ -242,7 +242,11 @@ pub fn scan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs) -> Scan {
     if system_folders > 0 {
         notes.push(Note::new(
             "system-folders",
-            format!("{system_folders} system folders with {system_programs} programs are counted and not listed."),
+            if kind == SystemKind::Linux {
+                format!("{system_folders} system folders contain {system_programs} commands. Only verified catalog programs are listed.")
+            } else {
+                format!("{system_folders} system folders with {system_programs} programs are counted and not listed.")
+            },
         ));
     }
     let windows_folders = written.iter().filter(|entry| is_windows_folder(sys, &kind.clean(entry))).count();

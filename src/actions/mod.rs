@@ -23,6 +23,7 @@ use crate::system::{FileKind, RunOutput, RunRequest, System, exists};
 
 pub mod adopt;
 pub mod log;
+mod npm_globals;
 pub mod own;
 pub mod restore;
 
@@ -196,6 +197,13 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub fn can_review_globals(&self) -> bool {
+        self.verb == Verb::Remove
+            && self.item.install.kind == InstallKind::Nvm
+            && self.item.system.kind == SystemKind::Linux
+            && self.item.paths.shadowed_by.is_some()
+    }
+
     /// True when the action asks the user nothing while it runs: a manager's
     /// command (npm, mise, uv, cargo), muster's own update, or a move or a
     /// deletion that muster does itself. The screen stays open for these.
@@ -224,7 +232,7 @@ impl Plan {
         let subcommand = match self.verb {
             Verb::Update => "upgrade",
             Verb::Remove => "uninstall",
-            Verb::Adopt => return false,
+            Verb::Adopt | Verb::Migrate => return false,
         };
         self.item.system.kind == SystemKind::Windows
             && self.action.how == How::Run
@@ -465,6 +473,9 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
     if verb == Verb::Adopt {
         return adopt::plan(sys, catalog, dirs, item, None);
     }
+    if verb == Verb::Migrate {
+        return npm_globals::plan(sys, dirs, item);
+    }
     let kind = sys.kind();
     let action = item.action(verb).cloned().ok_or_else(|| why_not(item, verb))?;
     let mut plan = Plan {
@@ -512,6 +523,7 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
             let prefix = item.install.prefix.clone().unwrap_or_default();
             plan.changes.push(match verb {
                 Verb::Update => format!("npm replaces the package {package} under {prefix}."),
+                Verb::Migrate => unreachable!("package migration has its own plan"),
                 Verb::Remove | Verb::Adopt => format!("npm removes the package {package} from {prefix}."),
             });
             // The npm on PATH must be the one that owns the item's folder.
@@ -537,6 +549,13 @@ pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb:
         }
         (InstallKind::Sdkman | InstallKind::Nvm | InstallKind::Rustup, _, How::Run) => {
             plan.changes.extend(runtime_changes(item, &plan.action, verb, plan.follow_up()));
+            if item.install.kind == InstallKind::Nvm
+                && verb == Verb::Remove
+                && sys.kind() == SystemKind::Linux
+                && let Some(warning) = npm_globals::removal_warning(sys, item)
+            {
+                plan.warnings.push(warning);
+            }
             // The manager's own folder, not the link or the bin folder on PATH.
             runtime_folder(item)
         }
@@ -816,7 +835,7 @@ fn leftover_snapshot(sys: &dyn System, dirs: &Dirs, item: &Item) -> Result<[u8; 
 }
 
 pub(crate) fn check_offline(options: Options, verb: Verb) -> Result<(), String> {
-    if options.offline && matches!(verb, Verb::Update | Verb::Adopt) {
+    if options.offline && matches!(verb, Verb::Update | Verb::Adopt | Verb::Migrate) {
         return Err(format!("Cannot {} in offline mode. Run without --offline.", verb.as_str()));
     }
     Ok(())
@@ -832,8 +851,19 @@ pub struct Outcome {
     pub before: Item,
     /// The item as read again afterwards. None when it is gone.
     pub after: Option<Item>,
+    /// Data for the recovery view, only after a successful move.
+    pub recovery: Option<Recovery>,
+    pub stopped: bool,
+    pub verification_error: Option<String>,
     /// One or more lines for the user.
     pub message: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Recovery {
+    pub moved: restore::Moved,
+    /// The manager step is separate from restoring the original file.
+    pub undo: Option<String>,
 }
 
 /// Runs a planned action and reads the item again. The new state comes from
@@ -852,8 +882,15 @@ pub fn carry_out(
     }
     let dirs = Dirs::read(sys.as_ref());
     let before = plan.item.clone();
+    if plan.verb == Verb::Migrate {
+        let latest = npm_globals::plan(sys.as_ref(), &dirs, &before)?;
+        if latest.action != plan.action || latest.warnings != plan.warnings {
+            return Err("The packages or destination changed. Review the migration again.".into());
+        }
+    }
     let mut exit = None;
     let mut stopped = false;
+    let mut recovery = None;
     let mut said = Vec::new();
     let mut lines = Vec::new();
     let command = plan.action.command.clone();
@@ -920,6 +957,7 @@ pub fn carry_out(
                 log::append(sys.as_ref(), &dirs, &log::Entry::new(sys.now(), plan, None, None, Some(message)));
             })?;
             lines.push(format!("Moved to {}. `muster restore {}` puts it back.", moved.file, moved.id));
+            recovery = Some(Recovery { moved, undo: None });
         }
         How::Delete => {
             let path = &before.paths.found;
@@ -965,7 +1003,7 @@ pub fn carry_out(
             item.catalog == before.catalog && item.kind == before.kind && kind.same(&item.paths.found, &found_at)
         })
         .cloned();
-    log::append(sys.as_ref(), &dirs, &log::Entry::new(sys.now(), plan, exit, after.as_ref(), None));
+    let mut verification_error = None;
 
     let name = &before.name;
     let was = before.installed.version.clone().unwrap_or_else(|| "an unknown version".to_string());
@@ -1010,12 +1048,33 @@ pub fn carry_out(
                 lines.push(format!("Its settings were left in place: {}.", settings.join(", ")));
             }
         }
-        (_, Verb::Adopt) => {}
+        (_, Verb::Migrate) if !failed => match npm_globals::verify(sys.as_ref(), plan) {
+            Ok(summary) => lines.push(summary),
+            Err(why) => {
+                verification_error = Some(why.clone());
+                lines.push(why);
+            }
+        },
+        (_, Verb::Migrate | Verb::Adopt) => {}
     }
     if moved.is_some() {
         lines.push(format!("Shells that are open still use {was}: open a new terminal, or run `nvm use` in them."));
     }
-    Ok(Outcome { inventory: report, exit, before, after, message: lines.join("\n") })
+    log::append(
+        sys.as_ref(),
+        &dirs,
+        &log::Entry::new(sys.now(), plan, exit, after.as_ref(), verification_error.as_deref()),
+    );
+    Ok(Outcome {
+        inventory: report,
+        exit,
+        before,
+        after,
+        recovery,
+        stopped,
+        verification_error,
+        message: lines.join("\n"),
+    })
 }
 
 /// The whole of `muster update` or `muster remove` for one row: find it,

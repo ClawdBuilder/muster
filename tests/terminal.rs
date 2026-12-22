@@ -41,17 +41,19 @@ fn launch(console: &Console, test: &'static str) -> mpsc::Receiver<io::Result<Ru
     rx
 }
 
-fn wait_for(console: &Console, rx: &mpsc::Receiver<io::Result<RunOutput>>, expected: &str) -> String {
+// A PTY can deliver one redraw in several chunks. Wait until all the
+// expected parts are visible together before sending the next key.
+fn wait_for(console: &Console, rx: &mpsc::Receiver<io::Result<RunOutput>>, expected: &[&str]) {
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         let text = console.with_screen(|s| s.contents());
-        if text.contains(expected) {
-            return text;
+        if expected.iter().all(|part| text.contains(part)) {
+            return;
         }
         if let Ok(result) = rx.try_recv() {
             panic!("child exited early: {result:?} {text}");
         }
-        assert!(Instant::now() < deadline, "waiting for {expected}: {text}");
+        assert!(Instant::now() < deadline, "waiting for {expected:?}: {text}");
         thread::sleep(Duration::from_millis(25));
     }
 }
@@ -60,7 +62,7 @@ fn wait_for(console: &Console, rx: &mpsc::Receiver<io::Result<RunOutput>>, expec
 fn interactive_command_can_prompt_without_a_newline_and_read_from_the_popup() {
     let console = Console::new(true, 12, 74);
     let rx = launch(&console, "prompt_child");
-    wait_for(&console, &rx, "Continue?");
+    wait_for(&console, &rx, &["Continue?"]);
     console.resize(14, 72);
     thread::sleep(Duration::from_millis(120));
     let mut screen = Screen::new(false, false);
@@ -150,15 +152,20 @@ if not "%answer%"=="y" exit /b 5
 fn batch_updater_stays_inside_the_inventory() {
     let console = Console::new(true, 24, 92);
     let rx = launch(&console, "batch_inventory_child");
-    wait_for(&console, &rx, "1.0.7");
+    wait_for(&console, &rx, &["1.0.7"]);
     console.send(b"u".to_vec());
-    wait_for(&console, &rx, "Run update?");
+    wait_for(&console, &rx, &["Run update?"]);
     console.send(b"y".to_vec());
-    let prompt = wait_for(&console, &rx, "Install demo?");
+    wait_for(&console, &rx, &["Install demo?", "F2 hide", "demo update --self"]);
     console.send(b"y\r".to_vec());
-    assert!(prompt.contains("F2 hide") && prompt.contains("demo update --self"), "{prompt}");
-    let after = wait_for(&console, &rx, "Updated Demo Agent");
-    assert!(after.contains("1.0.8"), "{after}");
+    let summary = ["Successfully updated", "1.0.7 → 1.0.8", "d details"];
+    wait_for(&console, &rx, &summary);
+    console.send(b"d".to_vec());
+    wait_for(&console, &rx, &["demo update --self", "d back"]);
+    console.send(b"d".to_vec());
+    wait_for(&console, &rx, &summary);
+    console.send(b"\r".to_vec());
+    wait_for(&console, &rx, &["1.0.8"]);
     console.send(b"q".to_vec());
     assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap().code, Some(0));
 }
