@@ -1334,74 +1334,54 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
     let can_adopt = !screen.offline && !held && usable(Verb::Adopt);
     let can_hold = local && item.is_some_and(|item| item.is_held() || item.installed.version.is_some());
     let hold = if held { "unhold" } else { "hold" };
-    // Each key, how early it leaves a narrow window (the highest first), and
-    // how it looks.
-    let keys: Vec<(&str, &str, u8, Look)> = if screen.expanded {
-        vec![
-            ("↑↓", "scroll", 2, Look::On),
-            ("enter", "list", 0, Look::On),
-            ("u", "update", 1, Look::when(can_update)),
-            ("x", "remove", 1, Look::when(can_remove)),
-            ("a", "adopt", 2, Look::when(can_adopt)),
-            ("h", hold, 2, Look::when(can_hold)),
-            ("?", "help", 0, Look::On),
-            ("q", "quit", 0, Look::On),
-        ]
-    } else {
-        let (attention, attention_look) =
-            if screen.attention_only { ("all", Look::Ask) } else { ("attention", Look::On) };
-        // The keys of the row first, in places that do not move. The other
-        // keys (tab, r, m, n, ] and the digits) are in the help.
-        vec![
-            ("u", "update", 1, Look::when(can_update)),
-            ("x", "remove", 1, Look::when(can_remove)),
-            ("a", "adopt", 3, Look::when(can_adopt)),
-            ("h", hold, 3, Look::when(can_hold)),
-            ("/", "filter", 2, Look::On),
-            ("!", attention, 2, attention_look),
-            ("enter", "detail", 1, Look::On),
-            ("?", "help", 0, Look::On),
-            ("q", "quit", 0, Look::On),
-        ]
-    };
-    let keys: Vec<_> = keys.into_iter().filter(|entry| !matches!(entry.3, Look::Off)).collect();
-    let wide = |entry: &(&str, &str, u8, Look)| UnicodeWidthStr::width(entry.0) + entry.1.len() + 3;
-    let mut rank = 7;
-    // The last key needs no gap after it.
-    while rank > 0 && keys.iter().filter(|entry| entry.2 <= rank).map(wide).sum::<usize>() > usize::from(area.width) + 2
-    {
-        rank -= 1;
+    // Higher ranks disappear first in a narrow window.
+    let normal = (theme.strong(), theme.muted());
+    let mut keys = Vec::with_capacity(9);
+    if screen.expanded {
+        keys.push(("↑↓", "scroll", 2, normal));
+        keys.push(("enter", "list", 0, normal));
+    }
+    if can_update {
+        keys.push(("u", "update", 1, normal));
+    }
+    if can_remove {
+        keys.push(("x", "remove", 1, normal));
+    }
+    let secondary = if screen.expanded { 2 } else { 3 };
+    if can_adopt {
+        keys.push(("a", "adopt", secondary, normal));
+    }
+    if can_hold {
+        keys.push(("h", hold, secondary, normal));
+    }
+    if !screen.expanded {
+        keys.push(("/", "filter", 2, normal));
+        if screen.attention_only {
+            keys.push(("!", "all", 2, (theme.ask().add_modifier(Modifier::BOLD), theme.second())));
+        } else {
+            keys.push(("!", "attention", 2, normal));
+        }
+        keys.push(("enter", "detail", 1, normal));
+    }
+    keys.push(("?", "help", 0, normal));
+    keys.push(("q", "quit", 0, normal));
+
+    let width = |key: &str, label: &str| UnicodeWidthStr::width(key) + label.len() + 3;
+    for rank in (1..=3).rev() {
+        // The last key needs no gap after it.
+        if keys.iter().map(|(key, label, ..)| width(key, label)).sum::<usize>() <= usize::from(area.width) + 2 {
+            break;
+        }
+        keys.retain(|entry| entry.2 < rank);
     }
     let mut x = area.x + 1;
-    for entry in keys.iter().filter(|entry| entry.2 <= rank) {
-        let (key, what, _, look) = entry;
-        let wide = wide(entry) as u16;
+    for (key, label, _, (key_style, label_style)) in keys {
+        let wide = width(key, label) as u16;
         if x + wide > area.right() + 2 {
             break;
         }
-        let (key_style, what_style) = match look {
-            Look::On => (theme.strong(), theme.muted()),
-            Look::Off => (theme.line_strong(), theme.line_strong()),
-            Look::Ask => (theme.ask().add_modifier(Modifier::BOLD), theme.second()),
-        };
         x += put(buf, x, area.y, wide, key, key_style);
-        x += put(buf, x + 1, area.y, wide, what, what_style) + 3;
-    }
-}
-
-/// How a key looks on the keys line.
-#[derive(Clone, Copy)]
-enum Look {
-    On,
-    /// The selected row does not allow it.
-    Off,
-    /// The view of what needs the user is on.
-    Ask,
-}
-
-impl Look {
-    fn when(allowed: bool) -> Look {
-        if allowed { Look::On } else { Look::Off }
+        x += put(buf, x + 1, area.y, wide, label, label_style) + 3;
     }
 }
 

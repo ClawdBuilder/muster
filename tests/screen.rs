@@ -1186,6 +1186,21 @@ fn short_previews_fit_and_expanded_details_scroll() {
 }
 
 #[test]
+fn a_narrow_keys_line_keeps_the_main_actions_in_both_views() {
+    let (_, _, mut screen) = loaded_from(linux_with_sdkman());
+    find(&mut screen, "Gradle");
+    for toggle in ["enter detail", "enter list"] {
+        let seen = text(&mut screen, 60, 12);
+        let keys = seen.lines().last().unwrap();
+        for key in [toggle, "u update", "x remove", "? help", "q quit"] {
+            assert!(keys.contains(key), "{key:?} missing from {keys:?}");
+        }
+        assert!(!keys.contains("h hold"), "{keys}");
+        press(&mut screen, KeyCode::Enter);
+    }
+}
+
+#[test]
 fn the_keys_line_follows_the_selected_row() {
     let (_, session, mut screen) = loaded("windows");
     find(&mut screen, "github");

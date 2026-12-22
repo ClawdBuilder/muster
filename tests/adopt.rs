@@ -281,7 +281,7 @@ fn without_mise_the_adoption_is_a_hint() {
     assert_eq!(plan.blocked.as_deref(), Some(hint));
 
     let mut prompter = Scripted::new(true);
-    adopt::act(sys.clone(), catalog(), "gh", None, Options::default(), &mut prompter).expect("shown");
+    adopt::act_to(sys.clone(), catalog(), "gh", None, None, Options::default(), &mut prompter).expect("shown");
     assert!(prompter.asked.is_empty() && prompter.text().contains(hint));
 }
 

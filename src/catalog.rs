@@ -267,8 +267,6 @@ pub struct Manager {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileShape {
-    #[allow(dead_code)]
-    format: i64,
     #[serde(default)]
     agent: Vec<Entry>,
     #[serde(default)]
@@ -415,12 +413,12 @@ impl Catalog {
 
 /// Reads and checks one catalog file. The error says what is wrong.
 fn parse_file(text: &str) -> Result<FileShape, String> {
-    let raw: toml::Table =
+    let mut raw: toml::Table =
         text.parse().map_err(|error: toml::de::Error| format!("not valid TOML: {}", error.message()))?;
-    match raw.get("format") {
+    match raw.remove("format") {
         None => return Err("it has no `format` number at the top".to_string()),
         Some(toml::Value::Integer(CATALOG_FORMAT)) => {}
-        Some(toml::Value::Integer(other)) if *other > CATALOG_FORMAT => {
+        Some(toml::Value::Integer(other)) if other > CATALOG_FORMAT => {
             return Err(format!(
                 "it has format {other}, and this muster reads format {CATALOG_FORMAT}. A newer muster is needed"
             ));
@@ -444,7 +442,7 @@ fn parse_file(text: &str) -> Result<FileShape, String> {
             }
         }
     }
-    let file: FileShape = toml::from_str(text).map_err(|error| error.message().to_string())?;
+    let file: FileShape = raw.try_into().map_err(|error: toml::de::Error| error.message().to_string())?;
     let mut problems = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     for entry in file.agent.iter().chain(&file.program) {

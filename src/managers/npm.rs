@@ -59,8 +59,6 @@ pub enum RegistryPolicy {
 pub struct Located {
     /// The package's name, such as `prettier` or `@openai/codex`.
     pub package: String,
-    /// The package's own folder, inside `node_modules`.
-    pub root: String,
     /// The npm folder the package is installed under.
     pub prefix: String,
     /// The `package.json` the package was confirmed by.
@@ -294,7 +292,7 @@ pub fn locate(sys: &dyn System, found: &Found, wanted: Option<&str>) -> Option<L
     let (package, root, prefix) = by_link().or_else(by_launcher)?;
     let file = kind.join(&root, "package.json");
     let record = read_record(sys, &file).filter(|record| record.name == package)?;
-    Some(Located { package, root, prefix, file, record })
+    Some(Located { package, prefix, file, record })
 }
 
 /// Use the same registry decision for the lookup and the update.

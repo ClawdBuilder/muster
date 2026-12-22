@@ -194,6 +194,9 @@ fn a_wrong_format_number_is_rejected() {
 
 #[test]
 fn other_mistakes_are_named() {
+    let unknown = problem_of("format = 1\nunknown_section = true\n");
+    assert!(unknown.contains("unknown_section"), "{unknown}");
+
     let twice = format!("{GOOD}\n{}", GOOD.replace("format = 1", ""));
     assert!(problem_of(&twice).contains("the id ripgrep is used twice"));
 

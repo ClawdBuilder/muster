@@ -16,7 +16,7 @@ use std::time::Duration;
 use crate::catalog::{Catalog, Entry, InstallSpec, SpecKind};
 use crate::checks::{self, Options};
 use crate::managers::{AdopterKind, mise, npm, nvm, winget};
-use crate::model::{Action, How, InstallKind, Item, Kind, Owner, StatusWord, Verb};
+use crate::model::{Action, How, InstallKind, Item, Kind, LatestState, Owner, StatusWord, Verb};
 use crate::output::table::human_size;
 use crate::platform::{Dirs, SystemKind};
 use crate::system::{FileKind, RunOutput, RunRequest, System, exists};
@@ -664,14 +664,12 @@ fn runtime_folder(item: &Item) -> String {
 
 /// What SDKMAN, nvm or rustup changes, in plain words.
 fn runtime_changes(item: &Item, action: &Action, verb: Verb, follow_up: Option<Vec<String>>) -> Vec<String> {
-    let package = item.install.package.clone().unwrap_or_else(|| item.name.clone());
-    let installed = item.installed.version.clone().unwrap_or_default();
-    let root = item.install.prefix.clone().unwrap_or_default();
-    let target = item.latest.version.clone().filter(|_| item.latest.state == crate::model::LatestState::Read);
-    let shown = action.short_command().unwrap_or_default();
+    let package = item.install.package.as_deref().unwrap_or(&item.name);
+    let installed = item.installed.version.as_deref().unwrap_or_default();
     let mut changes = Vec::new();
     match (item.install.kind, verb) {
         (InstallKind::Sdkman, Verb::Update) => {
+            let shown = action.short_command().unwrap_or_default();
             changes.push(match shown.strip_prefix("sdk install ") {
                 Some(_) => format!(
                     "SDKMAN installs {package} {} and makes it the version in use. {installed} stays installed.",
@@ -685,7 +683,10 @@ fn runtime_changes(item: &Item, action: &Action, verb: Verb, follow_up: Option<V
             changes.push(format!("Its commands leave PATH until another {package} version is the default."));
         }
         (InstallKind::Nvm, Verb::Update) => {
-            let new = target.map_or_else(|| format!("the newest {} release", package_channel(item)), |v| v.to_string());
+            let new = match (item.latest.state, item.latest.version.as_deref()) {
+                (LatestState::Read, Some(version)) => version,
+                _ => &format!("the newest {} release", item.install.requested.as_deref().unwrap_or("Node.js")),
+            };
             match follow_up {
                 Some(next) => {
                     let then = join_short(&next);
@@ -707,17 +708,13 @@ fn runtime_changes(item: &Item, action: &Action, verb: Verb, follow_up: Option<V
             changes.push(format!("nvm uninstalls Node.js {installed} and the global npm packages installed for it."));
         }
         (InstallKind::Rustup, Verb::Update) => {
+            let root = item.install.prefix.as_deref().unwrap_or_default();
             changes.push(format!("rustup downloads the newest {package} toolchain into {root}."));
             changes.push("A toolchain download can take a few minutes.".to_string());
         }
         _ => {}
     }
     changes
-}
-
-/// The channel nvm follows for a row, in words.
-fn package_channel(item: &Item) -> String {
-    item.install.requested.clone().unwrap_or_else(|| "Node.js".to_string())
 }
 
 /// What a manager's command changes, in plain words.

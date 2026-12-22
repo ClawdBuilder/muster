@@ -302,7 +302,7 @@ pub fn classify(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, scan: &Scan) -
             }
             let Ok((real, _)) = crate::system::resolve(sys, &path) else { continue };
             let found = Found {
-                name: name.clone(),
+                name,
                 path,
                 folder: companion.folder.clone(),
                 also: Vec::new(),

@@ -697,19 +697,6 @@ pub fn carry_out(
     Ok(Outcome { inventory: report, exit: Some(0), before, after, message: lines.join("\n") })
 }
 
-/// The whole of `muster adopt` through the first manager the row offers.
-/// See [`act_to`].
-pub fn act(
-    sys: Arc<dyn System>,
-    catalog: Arc<Catalog>,
-    wanted: &str,
-    version: Option<&str>,
-    options: Options,
-    prompter: &mut dyn Prompter,
-) -> Result<(), String> {
-    act_to(sys, catalog, wanted, version, None, options, prompter)
-}
-
 /// The whole of `muster adopt`: find the row, check, show, ask, run, read
 /// again. `version` is what to install; `latest` when not given. `manager`
 /// is `winget` or `mise`; the first the row offers when not given.

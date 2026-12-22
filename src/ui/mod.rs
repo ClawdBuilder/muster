@@ -667,12 +667,12 @@ impl Session {
             let readings = probe.readings();
             let Probe { system, items, mut notes, .. } = probe;
             notes.extend(checks::catalog_notes(&catalog));
-            let home = dirs.home.clone();
+            let home = dirs.home;
             if sender.send(Msg::Scan { catalog, system, items, notes, readings, home }).is_err() {
                 return;
             }
             if with_wsl {
-                let (sys, sender) = (Arc::clone(&sys), sender.clone());
+                let sender = sender.clone();
                 thread::spawn(move || {
                     let _ = sender.send(Msg::Wsl(wsl::read(sys.as_ref(), options.offline)));
                 });
