@@ -120,6 +120,8 @@ For `<id>` use a name or catalog ID that identifies one row, an executable path,
 
 Install Muster in both Windows and the WSL distribution you use. Check that `muster --version` works in a fresh WSL login shell. Then run `muster --wsl` from Windows. Muster calls the Linux executable through `wsl.exe`. The WSL rows are read-only in this view. Run Muster inside WSL to change them.
 
+For a combined skills inventory, use version 0.4.0 or later on both sides and run `muster --wsl list --kind skills`.
+
 ## Holds
 
 For example, you may need the Concourse `fly` client to match its server.

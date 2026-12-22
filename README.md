@@ -5,6 +5,7 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#update-a-tool">Walkthrough</a> ·
+  <a href="#check-agent-skills">Skills</a> ·
   <a href="docs/guide.md#keys">Keys</a> ·
   <a href="docs/guide.md#commands">Commands</a> ·
   <a href="#contributing">Contribute</a> ·
@@ -19,7 +20,7 @@
 
 You installed Codex with npm, downloaded Helm by hand, and set up Pi with its own installer. Months later, which command updates each one?
 
-**Muster reads your existing PATH and installation records.** It groups coding agents, programs and scripts in one terminal view, checks for updates, and shows the command it would run. You can keep using the tools and managers you already have.
+**Muster reads your existing PATH and installation records.** It groups coding agents, programs, skills and scripts in one terminal view, checks for updates, and shows the command it would run. You can keep using the tools and managers you already have.
 
 One executable for **Windows, Linux or WSL**. Run it when you need it. No background service.
 
@@ -55,6 +56,12 @@ Press <kbd>y</kbd> to proceed or <kbd>n</kbd> to cancel. If the updater asks a q
 
 Muster refreshes the inventory when the command finishes. A successful update briefly shows the version change. If a command fails, the error stays open so you can read it.
 
+## Check agent skills
+
+Copied a skill from GitHub months ago? Click **Skills** in the sidebar or press <kbd>Tab</kbd> to reach the group. Press <kbd>Enter</kbd> to see which agents share the folder and which files changed, including scripts and templates.
+
+Muster compares the whole folder with a known public source. **Update** means your copy matches an earlier published version. **Differs** means a recent match was missing, so check for local edits. Skill checks are read-only. [See supported agents and add a source](docs/guide.md#skills).
+
 ## What else can I do?
 
 | I want to… | In Muster |
@@ -80,6 +87,7 @@ The [catalog](docs/catalog.md) identifies tools such as Claude Code, Codex CLI, 
 
 ```sh
 muster list --kind agents         # Show coding agents
+muster list --kind skills         # Check installed skills
 muster --offline list --json      # Read local information without online checks
 muster update gh                  # Review an update before running it
 muster hold fly --reason "Matches the Concourse server"
@@ -94,8 +102,6 @@ cargo build --locked --release
 ```
 
 The executable is in `target/release/`. See [build requirements and tests](docs/installation.md#building-from-source) for the pinned Rust toolchain, Windows and static Linux builds.
-
-**Preview in this branch** · Run `cargo run --locked -- list --kind skills` to check [installed skills](docs/guide.md#skills) against their public sources. In the interactive view, click **Skills** in the sidebar or press <kbd>Tab</kbd> to reach it. Press <kbd>Enter</kbd> to see which files changed. Skill checks are read-only.
 
 ## Contributing
 
