@@ -1,0 +1,53 @@
+name: Bug report
+description: Report an incorrect result, failed command or problem in the terminal.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. [Report a security or privacy issue privately](https://github.com/ClawdBuilder/muster/security/advisories/new).
+        Remove tokens, usernames, private package names and internal addresses. Please share only the relevant lines.
+  - type: input
+    id: version
+    attributes:
+      label: Muster version
+      description: Run `muster --version` or give the commit you built.
+      placeholder: "muster 0.3.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Where did you run Muster?
+      options:
+        - Windows
+        - Linux
+        - Inside WSL
+        - Windows with --wsl
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS, terminal and install method
+      placeholder: "Windows 11, Windows Terminal, GitHub CLI installed with winget"
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the command or keys you used. Skip any step that risks data loss.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behaviour
+      description: What did you expect to see? What happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Relevant message or screenshot
+      description: Press Enter on a row to see how Muster identified it. Redact any details you share.

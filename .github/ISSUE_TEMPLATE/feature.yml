@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest a change to how Muster works.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a missing program or agent, use [Tool support](https://github.com/ClawdBuilder/muster/issues/new?template=tool.yml).
+        Keep examples free of personal or confidential details.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe a task and where the current workflow gets in your way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: A sample command, keyboard interaction or example of the expected output is useful.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Alternatives or constraints
+      description: Mention any workarounds, platforms or package managers that matter to this request.
