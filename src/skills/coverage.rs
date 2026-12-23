@@ -18,6 +18,10 @@ pub(crate) struct Candidate {
     agents: Vec<String>,
     managed: Option<String>,
     linked: bool,
+    #[serde(default)]
+    master: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
     snapshot: Option<Snapshot>,
 }
 
@@ -32,6 +36,8 @@ pub struct Copy {
     pub managed: Option<String>,
     pub linked: bool,
     pub readable: bool,
+    pub master: Option<String>,
+    pub mode: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -66,7 +72,20 @@ fn candidate(sys: &dyn System, f: &Found) -> Candidate {
         }
         tree.snapshot(sys.kind())
     });
+    let dirs = Dirs::read(sys);
+    let k = sys.kind();
+    let mode = k.parent(&f.real).and_then(|parent| {
+        if dirs.home.as_ref().is_some_and(|h| k.same(&parent, &k.join(h, ".agents/skills"))) {
+            Some("Universal".to_string())
+        } else if dirs.data.as_ref().is_some_and(|d| k.same(&parent, &k.join(d, "skills"))) {
+            Some("Selective".to_string())
+        } else {
+            None
+        }
+    });
     Candidate {
+        master: mode.as_ref().map(|_| f.real.clone()),
+        mode,
         name: f.name.clone(),
         environment: SystemRef::read(sys).label(),
         path: f.folder.clone(),
@@ -120,6 +139,8 @@ fn compare(c: &Candidate, reference: Option<&Snapshot>, first: bool) -> Copy {
         agents: c.agents.clone(),
         managed: c.managed.clone(),
         linked: c.linked,
+        master: c.master.clone(),
+        mode: c.mode.clone(),
         readable: c.snapshot.is_some(),
         relation: relation.into(),
         changes,
@@ -130,8 +151,9 @@ pub fn inspect(sys: &dyn System, selector: &str, wsl: bool) -> Result<Report, St
     let dirs = Dirs::read(sys);
     let k = sys.kind();
     let inv = discover::inventory(sys, &dirs);
-    let explicit =
-        inv.found.iter().find(|f| k.same(&f.folder, selector) || f.aliases.iter().any(|a| k.same(a, selector)));
+    let explicit = inv.found.iter().find(|f| {
+        k.same(&f.folder, selector) || k.same(&f.real, selector) || f.aliases.iter().any(|a| k.same(a, selector))
+    });
     let name = explicit.map_or(selector, |f| &f.name).to_owned();
     let mut notes = Vec::new();
     let preferred = sharing::preference(sys, &name).unwrap_or_else(|e| {
@@ -140,9 +162,7 @@ pub fn inspect(sys: &dyn System, selector: &str, wsl: bool) -> Result<Report, St
     });
     let active = preferred.as_ref().and_then(|p| {
         inv.found.iter().find(|f| {
-            f.name == name
-                && k.same(&p.source, &f.folder)
-                && sys.folder_id(&f.folder).ok().as_ref() == Some(&p.source_id)
+            f.name == name && k.same(&p.source, &f.real) && sys.folder_id(&f.real).ok().as_ref() == Some(&p.source_id)
         })
     });
     if preferred.is_some() && active.is_none() {
@@ -158,7 +178,10 @@ pub fn inspect(sys: &dyn System, selector: &str, wsl: bool) -> Result<Report, St
     }
     let mut candidates: Vec<_> = found.iter().take(12).map(|f| candidate(sys, f)).collect();
     if let (Some(p), Some(_)) = (&preferred, active)
-        && candidates.iter().any(|c| c.path == p.source && c.snapshot.as_ref().is_some_and(|s| s.digest != p.digest))
+        && candidates.iter().any(|c| {
+            (c.path == p.source || c.master.as_ref() == Some(&p.source))
+                && c.snapshot.as_ref().is_some_and(|s| s.digest != p.digest)
+        })
     {
         notes.push("Preferred source has changed since selection. Review before sharing.".into());
     }
@@ -237,7 +260,12 @@ impl Report {
         }
         for (i, c) in self.copies.iter().enumerate() {
             let managed = c.managed.as_ref().map(|s| format!(" · managed by {s}")).unwrap_or_default();
-            let linked = if c.linked { " · linked" } else { "" };
+            let linked = match c.mode.as_deref() {
+                Some("Universal") => " · Universal",
+                Some("Selective") => " · Selective",
+                _ if c.linked => " · linked",
+                _ => "",
+            };
             lines.push(format!(
                 "{}  {} · {} · {}{managed}{linked}",
                 i + 1,
@@ -266,6 +294,9 @@ impl Report {
         let mut lines = vec![];
         for (i, c) in self.copies.iter().enumerate() {
             lines.push(format!("{}  {} · {}\n{}", i + 1, c.environment, c.relation, c.path));
+            if let Some(master) = &c.master {
+                lines.push(format!("Master   {master}"));
+            }
             lines.extend(c.aliases.iter().map(|p| format!("Also   {p}")));
             lines.extend(c.changes.clone());
         }

@@ -288,7 +288,12 @@ fn native_placement_never_replaces_an_existing_directory() {
         let result = child.output();
         fs::remove_dir_all(&temp).unwrap();
         let output = result.unwrap();
-        assert!(output.status.success(), "{output:?}");
+        assert!(
+            output.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         return;
     };
     let sys = RealSystem::new();
@@ -318,6 +323,23 @@ fn native_placement_never_replaces_an_existing_directory() {
     apply(&sys, &revert).unwrap();
     assert!(!std::path::Path::new(&copy).exists());
     assert_eq!(fs::read_to_string(&doc).unwrap(), DOC);
+
+    use muster::actions::sharing::{Mode, centralize};
+    for mode in [Mode::Universal, Mode::Selective] {
+        let plan = centralize(&sys, &source, mode, &["codex".into()]).unwrap();
+        let master = sys.kind().join(&plan.destination, "SKILL.md");
+        apply(&sys, &plan).unwrap();
+        assert_eq!(fs::read_to_string(&master).unwrap(), DOC);
+        assert_eq!(fs::read_to_string(&doc).unwrap(), DOC);
+        assert_eq!(sys.info(&source).unwrap().kind, muster::system::FileKind::Link);
+        assert!(centralize(&sys, &source, mode, &["codex".into()]).unwrap().unchanged());
+        let r = inspect(&sys, "inspect", false).unwrap();
+        assert_eq!(r.copies.len(), 1);
+        apply(&sys, &undo(&sys, &plan.id).unwrap()).unwrap();
+        assert_eq!(fs::read_to_string(&doc).unwrap(), DOC);
+        assert!(!std::path::Path::new(&master).exists());
+        assert_eq!(sys.info(&source).unwrap().kind, muster::system::FileKind::Folder);
+    }
 }
 
 #[test]
@@ -362,4 +384,74 @@ fn shared_coverage_includes_additional_readers_and_blocks_managed_collisions() {
     sys.set_env("PI_CODING_AGENT_DIR", "/home/sam/.codex/plugins/sample");
     assert!(share(&sys, SOURCE, "pi").is_err());
     assert!(sys.info(&plan.destination).is_err());
+}
+
+#[test]
+fn first_use_centralization_is_local_confirmed_and_undoable() {
+    for kind in [Linux, Windows] {
+        let sys = Arc::new(machine(kind));
+        let args = ["centralize", "inspect", "--mode", "selective", "--to", "codex,pi"];
+        let mut prompt = common::Scripted::new(false);
+        let mut dry = args.to_vec();
+        dry.push("--dry-run");
+        let preview = command(sys.clone(), &dry, &mut prompt).unwrap();
+        assert!(preview.contains("Selective") && preview.contains("opencode"));
+        assert!(prompt.asked.is_empty());
+        assert!(command(sys.clone(), &args, &mut prompt).unwrap().contains("Cancelled"));
+        assert!(history(sys.as_ref(), None).unwrap().is_empty());
+        let mut prompt = common::Scripted::new(true);
+        assert!(command(sys.clone(), &["centralize", "inspect", "--wsl"], &mut prompt).is_err());
+        assert!(
+            command(sys.clone(), &["centralize", "inspect", "--mode", "independent"], &mut prompt)
+                .unwrap()
+                .contains("No changes")
+        );
+        assert!(prompt.asked.is_empty());
+        command(sys.clone(), &args, &mut prompt).unwrap();
+        let r = inspect(sys.as_ref(), "inspect", false).unwrap();
+        assert_eq!(r.copies.len(), 1);
+        assert_eq!(r.copies[0].agents.len(), 3);
+        assert_eq!(r.copies[0].mode.as_deref(), Some("Selective"));
+        assert!(r.placements[0].status.contains("recovery available"));
+        command(sys.clone(), &args, &mut prompt).unwrap();
+        assert_eq!(prompt.asked.len(), 1);
+        command(sys.clone(), &["undo", &r.placements[0].id], &mut prompt).unwrap();
+        assert_eq!(inspect(sys.as_ref(), "inspect", false).unwrap().copies[0].agents, ["claude"]);
+        sys.assert_clean();
+    }
+}
+
+#[test]
+fn migration_follows_saved_identity_and_undo_restores_it() {
+    use muster::actions::sharing::{Mode, centralize};
+    let sys = machine(Linux);
+    let saved = prefer(&sys, SOURCE, &["pi".into()]).unwrap();
+    apply(&sys, &saved).unwrap();
+    let p = centralize(&sys, SOURCE, Mode::Universal, &[]).unwrap();
+    apply(&sys, &p).unwrap();
+    let report = inspect(&sys, "inspect", false).unwrap();
+    assert_eq!(report.preferred.unwrap().source, p.destination);
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+    let extra = centralize(&sys, "inspect", Mode::Universal, &["cursor".into()]).unwrap();
+    apply(&sys, &extra).unwrap();
+    assert!(undo(&sys, &p.id).is_err());
+    apply(&sys, &undo(&sys, &extra.id).unwrap()).unwrap();
+    apply(&sys, &undo(&sys, &p.id).unwrap()).unwrap();
+    assert_eq!(preference(&sys, "inspect").unwrap().unwrap().source, SOURCE);
+}
+
+#[test]
+fn interrupted_centralization_can_restore_an_original_before_linking() {
+    use muster::actions::sharing::{Mode, centralize};
+    let sys = machine(Linux);
+    let p = centralize(&sys, SOURCE, Mode::Universal, &[]).unwrap();
+    apply(&sys, &p).unwrap();
+    let folder = format!("{}/skill-shares/{}", Dirs::read(&sys).data.unwrap(), p.id);
+    // Recreate the on-disk state just after preserving the original.
+    sys.remove_file(&format!("{folder}/verified")).unwrap();
+    sys.publish_folder(SOURCE, &format!("{folder}/link-0")).unwrap();
+    assert!(history(&sys, None).unwrap()[0].status.contains("Interrupted"));
+    apply(&sys, &undo(&sys, &p.id).unwrap()).unwrap();
+    assert_eq!(sys.text_of(&format!("{SOURCE}/SKILL.md")).as_deref(), Some(DOC));
+    assert!(sys.info(&p.destination).is_err());
 }

@@ -32,9 +32,21 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Consolidate identical copies into a single local master after review.
+    Centralize {
+        source: String,
+        /// Universal uses ~/.agents/skills. Selective uses Muster's data folder.
+        #[arg(long, value_enum, default_value = "universal")]
+        mode: sharing::Mode,
+        /// Additional personal roots, separated by commas. The source stays available.
+        #[arg(long, value_delimiter = ',')]
+        to: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Review the local placement receipts, including interrupted operations.
     History,
-    /// Move a verified unchanged placement to the recovery folder.
+    /// Restore the original layout or move an unchanged independent copy aside.
     Undo {
         id: String,
         #[arg(long)]
@@ -81,6 +93,9 @@ pub fn run(
         Command::Snapshot { key } => print(coverage::export(sys, key)?),
         Command::Share { source, to, dry_run } => confirm(sharing::share(sys, source, to)?, *dry_run),
         Command::Prefer { source, to, dry_run } => confirm(sharing::prefer(sys, source, to)?, *dry_run),
+        Command::Centralize { source, mode, to, dry_run } => {
+            confirm(sharing::centralize(sys, source, *mode, to)?, *dry_run)
+        }
         Command::Undo { id, dry_run } => confirm(sharing::undo(sys, id)?, *dry_run),
         Command::History => {
             let history = sharing::history(sys, None)?;

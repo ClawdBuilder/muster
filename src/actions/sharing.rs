@@ -1,5 +1,7 @@
-//! One local, confirmed skill placement at a time. No shell commands,
-//! symlinks, existing-file replacements or cross-system operations.
+//! Confirmed, local operations on complete skill folders. Centralization
+//! has its own migration journal. One-time shares remain independent.
+mod central;
+pub use central::{Mode, centralize};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::ErrorKind;
 
@@ -18,6 +20,8 @@ const EDITED: &str = "This copy was edited or replaced. Keep it and review the d
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Operation {
     Share,
+    Centralize,
+    Restore,
     Undo,
     Prefer,
     Unchanged,
@@ -38,6 +42,8 @@ pub struct Plan {
     anchor: (String, String),
     digest: String,
     store: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    central: Option<central::Layout>,
 }
 
 impl Plan {
@@ -45,6 +51,9 @@ impl Plan {
         self.operation == Operation::Unchanged
     }
     pub fn preview(&self) -> String {
+        if let Some(layout) = &self.central {
+            return layout.preview(self);
+        }
         if self.unchanged() {
             return format!("Already in place. No changes to {}.", self.destination);
         }
@@ -64,7 +73,7 @@ impl Plan {
                 lines.push(format!("Move aside to   {}", self.destination));
                 lines.push("Only the unchanged copy will move. Other copies and hooks stay in place.".into());
             }
-            Operation::Unchanged => unreachable!(),
+            Operation::Unchanged | Operation::Centralize | Operation::Restore => unreachable!(),
         }
         lines.push(format!("Possible readers   {}. Other agents may also read this folder.", self.readers.join(", ")));
         lines.extend(self.warnings.clone());
@@ -177,7 +186,12 @@ pub fn preference(sys: &dyn System, name: &str) -> Result<Option<Preference>> {
     let folder = choices(sys, &store(sys, &dirs)?, name);
     guard(sys, &dirs, &folder, false)?;
     let revision = entries(sys, &folder)?.iter().filter_map(|p| p.strip_suffix(".json")?.parse::<usize>().ok()).max();
-    revision.map(|n| json(sys, &sys.kind().join(&folder, &format!("{n}.json")))).transpose()
+    revision
+        .map(|n| {
+            let pref = json(sys, &sys.kind().join(&folder, &format!("{n}.json")))?;
+            central::follow_preference(sys, name, pref)
+        })
+        .transpose()
 }
 
 fn find<'a>(sys: &dyn System, inv: &'a Inventory, selector: &str, destination: Option<&Root>) -> Result<&'a Found> {
@@ -191,8 +205,8 @@ fn find<'a>(sys: &dyn System, inv: &'a Inventory, selector: &str, destination: O
             .iter()
             .find(|f| {
                 f.name == selector
-                    && k.same(&f.folder, &pref.source)
-                    && sys.folder_id(&f.folder).ok().as_ref() == Some(&pref.source_id)
+                    && k.same(&f.real, &pref.source)
+                    && sys.folder_id(&f.real).ok().as_ref() == Some(&pref.source_id)
             })
             .ok_or_else(|| LOST.into());
     }
@@ -253,6 +267,53 @@ fn source(sys: &dyn System, dirs: &Dirs, f: &Found) -> Result<(Tree, String)> {
     Ok((tree, id))
 }
 
+fn write_stage(sys: &dyn System, p: &Plan, stage: &str) -> Result<()> {
+    let k = sys.kind();
+    let tree = Tree::read(sys, &p.source)?;
+    if tree.digest() != p.digest || tree.protected() {
+        return Err(CHANGED.into());
+    }
+    for dir in &tree.folders {
+        sys.create_private_folder(&k.join(stage, dir)).map_err(|e| e.to_string())?;
+    }
+    for (name, (bytes, x)) in &tree.files {
+        let dest = k.join(stage, name);
+        sys.write_new(&dest, bytes).map_err(|e| e.to_string())?;
+        if *x {
+            sys.make_executable(&dest).map_err(|e| e.to_string())?
+        }
+    }
+    if Tree::read(sys, stage)?.digest() != p.digest {
+        return Err("Staged copy differs. Nothing published.".into());
+    }
+    Ok(())
+}
+
+fn outside_search_paths(sys: &dyn System, inv: &Inventory, base: &str) -> Result<()> {
+    let k = sys.kind();
+    if inv.managed_roots.iter().any(|m| k.is_under(base, m) || k.is_under(m, base))
+        || inv.roots.iter().any(|r| {
+            let overlaps = |p: &str| k.is_under(base, p) || k.is_under(p, base);
+            overlaps(&r.folder)
+                || (!r.folder.starts_with(r"\\")
+                    && overlaps(&resolve(sys, &r.folder).map(|(p, _)| p).unwrap_or_else(|e| e.at)))
+        })
+    {
+        return Err("The recovery folder must be outside every skill search path.".into());
+    }
+    Ok(())
+}
+
+fn unique_id(sys: &dyn System, base: &str, destination: &str) -> Result<String> {
+    let k = sys.kind();
+    let stem = format!("{}-{}", sys.now(), &hash(destination.as_bytes())[..12]);
+    let id = (0..1024)
+        .map(|i| format!("{stem}-{i}"))
+        .find(|id| absent(sys, &k.join(base, id)) == Ok(true))
+        .ok_or(CHANGED)?;
+    Ok(id)
+}
+
 fn build(sys: &dyn System, selector: &str, keys: &[String], prefer: bool) -> Result<Plan> {
     let k = sys.kind();
     let dirs = Dirs::read(sys);
@@ -261,16 +322,7 @@ fn build(sys: &dyn System, selector: &str, keys: &[String], prefer: bool) -> Res
     let f = find(sys, &inv, selector, destination)?;
     let (tree, source_id) = source(sys, &dirs, f)?;
     let base = store(sys, &dirs)?;
-    if inv.managed_roots.iter().any(|m| k.is_under(&base, m) || k.is_under(m, &base))
-        || inv.roots.iter().any(|r| {
-            let overlaps = |p: &str| k.is_under(&base, p) || k.is_under(p, &base);
-            overlaps(&r.folder)
-                || (!r.folder.starts_with(r"\\")
-                    && overlaps(&resolve(sys, &r.folder).map(|(p, _)| p).unwrap_or_else(|e| e.at)))
-        })
-    {
-        return Err("The recovery folder must be outside every skill search path.".into());
-    }
+    outside_search_paths(sys, &inv, &base)?;
     let mut keys = keys.to_vec();
     keys.sort();
     keys.dedup();
@@ -377,11 +429,7 @@ fn build(sys: &dyn System, selector: &str, keys: &[String], prefer: bool) -> Res
             }
             Operation::Share
         };
-        let stem = format!("{}-{}", sys.now(), &hash(destination.as_bytes())[..12]);
-        let id = (0..1024)
-            .map(|i| format!("{stem}-{i}"))
-            .find(|id| absent(sys, &k.join(&base, id)) == Ok(true))
-            .ok_or(CHANGED)?;
+        let id = unique_id(sys, &base, &destination)?;
         (operation, destination, anchor, id)
     };
     Ok(Plan {
@@ -398,6 +446,7 @@ fn build(sys: &dyn System, selector: &str, keys: &[String], prefer: bool) -> Res
         anchor,
         digest,
         store: base,
+        central: None,
     })
 }
 
@@ -429,6 +478,9 @@ fn undo_plan(sys: &dyn System, id: &str, inv: &Inventory) -> Result<Plan> {
     let dirs = Dirs::read(sys);
     let k = sys.kind();
     let folder = receipt_dir(sys, &dirs, id)?;
+    if !absent(sys, &k.join(&folder, "migration.json"))? {
+        return central::recovery(sys, id, inv);
+    }
     let receipt: Receipt = json(sys, &k.join(&folder, "receipt.json"))?;
     let original = receipt.plan;
     if original.id != id
@@ -495,6 +547,11 @@ pub fn history(sys: &dyn System, name: Option<&str>) -> Result<Vec<Placement>> {
         if plan.environment != env(sys) || name.is_some_and(|n| n != plan.name) {
             continue;
         }
+        if plan.operation == Operation::Centralize {
+            let inv = inventory.get_or_insert_with(|| discover::inventory(sys, &dirs));
+            result.push(central::status(sys, &folder, &id, &plan, inv)?);
+            continue;
+        }
         let mut destination = plan.destination;
         let status = if !absent(sys, &k.join(&folder, "recovered"))? {
             destination = k.join(&folder, "recovered");
@@ -537,23 +594,7 @@ fn place(sys: &dyn System, dirs: &Dirs, p: &Plan) -> Result<()> {
     let stage = k.join(&folder, "stage");
     sys.create_private_folder(&stage).map_err(|e| e.to_string())?;
     let directory = sys.folder_id(&stage).map_err(|e| e.to_string())?;
-    let tree = Tree::read(sys, &p.source)?;
-    if tree.digest() != p.digest || tree.protected() {
-        return Err(CHANGED.into());
-    }
-    for dir in &tree.folders {
-        sys.create_private_folder(&k.join(&stage, dir)).map_err(|e| e.to_string())?;
-    }
-    for (name, (bytes, x)) in &tree.files {
-        let dest = k.join(&stage, name);
-        sys.write_new(&dest, bytes).map_err(|e| e.to_string())?;
-        if *x {
-            sys.make_executable(&dest).map_err(|e| e.to_string())?
-        }
-    }
-    if Tree::read(sys, &stage)?.digest() != p.digest {
-        return Err("Staged copy differs. Nothing published.".into());
-    }
+    write_stage(sys, p, &stage)?;
     let receipt = Receipt { plan: p.clone(), directory };
     save(sys, &k.join(&folder, "receipt.json"), &receipt)?;
     let target = k.parent(&p.destination).ok_or(CHANGED)?;
@@ -581,6 +622,8 @@ fn place(sys: &dyn System, dirs: &Dirs, p: &Plan) -> Result<()> {
 pub fn apply(sys: &dyn System, p: &Plan) -> Result<String> {
     let dirs = Dirs::read(sys);
     match p.operation {
+        Operation::Centralize => central::apply_migration(sys, p),
+        Operation::Restore => central::restore(sys, p),
         Operation::Unchanged => Ok(p.preview()),
         Operation::Prefer => {
             if prefer(sys, &p.source, &p.roots)? != *p {

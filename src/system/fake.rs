@@ -158,6 +158,7 @@ struct State {
     nodes: BTreeMap<String, Node>,
     folder_ids: BTreeMap<String, usize>,
     next_id: usize,
+    fail_publication: Option<String>,
     ran: Vec<String>,
     fetched: Vec<String>,
     unanswered: Vec<String>,
@@ -337,6 +338,11 @@ impl FakeSystem {
     pub fn add_link(&mut self, path: &str, target: &str) -> &mut Self {
         self.put(path, What::Link { target: target.to_string() });
         self
+    }
+
+    /// Simulate one filesystem failure at a particular no-replace rename.
+    pub fn fail_next_publication(&self, destination: &str) {
+        self.state().fail_publication = Some(self.kind.key(destination));
     }
 
     /// Removes a path and everything below it.
@@ -674,8 +680,21 @@ impl System for FakeSystem {
         self.create_folder(path)
     }
 
-    fn folder_id(&self, path: &str) -> io::Result<String> {
-        if self.info(path)?.kind != FileKind::Folder || !self.can_write(path) {
+    fn link_folder(&self, target: &str, link: &str) -> io::Result<()> {
+        if self.info(link).is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if !self.can_write(link) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let path = self.kind.clean(link);
+        self.state().nodes.insert(self.kind.key(&path), Node { path, what: What::Link { target: target.to_string() } });
+        Ok(())
+    }
+
+    fn directory_entry_id(&self, path: &str, link: bool) -> io::Result<String> {
+        let kind = if link { FileKind::Link } else { FileKind::Folder };
+        if self.info(path)?.kind != kind || !self.can_write(path) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mut state = self.state();
@@ -688,8 +707,17 @@ impl System for FakeSystem {
         if self.info(to).is_ok() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        self.folder_id(from)?;
+        self.directory_entry_id(from, self.info(from)?.kind == FileKind::Link)?;
         let mut state = self.state();
+        if state.fail_publication.as_ref() == Some(&self.kind.key(to)) {
+            state.fail_publication = None;
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        // Fixtures often describe a directory solely by its children.
+        state.nodes.entry(self.kind.key(from)).or_insert_with(|| Node { path: from.to_owned(), what: What::Folder });
+        if let Some(parent) = self.kind.parent(from) {
+            state.nodes.entry(self.kind.key(&parent)).or_insert(Node { path: parent, what: What::Folder });
+        }
         let keys: Vec<_> = state.nodes.keys().filter(|k| self.kind.is_under(k, from)).cloned().collect();
         for key in keys {
             let mut node = state.nodes.remove(&key).unwrap();

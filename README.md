@@ -56,11 +56,13 @@ Press <kbd>y</kbd> to proceed or <kbd>n</kbd> to cancel. If the updater asks a q
 
 Muster refreshes the inventory and shows the result. Press <kbd>d</kbd> for the command and output. If Muster saved a previous copy, press <kbd>r</kbd> to review recovery. Press <kbd>Enter</kbd> to close the summary.
 
-## Compare and share agent skills
+## Compare, centralize and share agent skills
 
 Select a skill in **Skills** and press <kbd>s</kbd> to compare its copies. Press <kbd>d</kbd> to see what changed, down to an edited instruction or a script. Windows can include the default WSL distro with `--wsl`.
 
-To share a skill, pick one missing destination and review who else might read it. Muster verifies the copy and leaves the original in place. Save different defaults on Windows and in WSL. [Compare, share and undo](docs/guide.md#compare-and-share).
+Want Claude and Codex to use the same files? Press <kbd>c</kbd> in the availability panel to [centralize a skill](docs/guide.md#centralize-a-skill). **Universal** keeps one master in `~/.agents/skills`. **Selective** keeps it in Muster’s data folder and links the personal folders you choose. Preview the readers and paths before confirming.
+
+For an [independent copy](docs/guide.md#compare-and-share), press <kbd>s</kbd> again. Edits stay local to each copy. Windows and WSL keep separate settings and recovery records.
 
 Looking for upstream updates? Press <kbd>Enter</kbd> to see the result of the separate read-only check against a known public repository. [Check a skill you copied](docs/guide.md#checking-a-skill-you-copied).
 

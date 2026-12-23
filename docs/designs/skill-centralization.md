@@ -2,11 +2,11 @@
 
 **Decision · 2026-12-23 · Based on Muster 0.4.1**
 
-**Keep the selected folder in place.** Save the preferred source and default
-destinations separately in each environment. A missing or replaced source
-requires an explicit choice. Other copies continue to work. Defaults suggest
-what to review and never authorize changes. See the [architecture review](#architecture-review--2026-12-23)
-for the alternatives and acceptance criteria. The original brief follows.
+**Keep existing folders until the user explicitly chooses to centralize.**
+Save preferences separately in each environment. Defaults suggest what to
+review and never authorize changes. [Independent sharing](#architecture-review--2026-12-23)
+preserves the original. [Centralization](#one-master-per-environment) gives
+multiple readers the same files. The original planning brief follows.
 
 ## The job
 
@@ -170,12 +170,11 @@ ownership decision before the user can even compare them.
    Test keyboard confirmation, narrow windows and compatibility with existing
    JSON consumers. Use temporary roots for end-to-end writes.
 
-**Later work.** Consider deduplication only after there is a trustworthy
-ownership history. Cross-system sync needs an explicit conflict and failure
+**Later work.** Cross-system sync needs an explicit conflict and failure
 model. Profiles can build on recurring sets of choices. Git portability
 needs separate review of secrets, history and what is safe to publish.
 
-### Implementation notes
+### Independent copy implementation
 
 The [walkthrough](../guide.md#compare-and-share) covers both interfaces.
 [Discovery](../../src/skills/discover.rs) describes the search folders and
@@ -207,3 +206,48 @@ use this same code. [Sharing tests](../../tests/sharing.rs) cover simulated
 machines and native filesystem operations in a temporary home. The
 [screen tests](../../tests/screen.rs) exercise the keyboard, scroll gate,
 cancellation, remote rows and managed copies.
+
+## One master per environment
+
+The follow-up design adds the explicit [Centralize action](../guide.md#centralize-a-skill)
+to the comparison panel. The first decision still applies to independent
+copies. A one-time share never turns into a link automatically.
+
+**Universal** uses the shared user search folder as the master. This keeps
+the files usable without Muster. Agents that discover that folder directly
+need no extra personal entry. Claude can use a directory link. The tradeoff
+is that future agents may see the skill automatically.
+
+**Selective** keeps the master under the local Muster data directory and
+uses directory links in the source and selected personal roots. A folder can
+have several readers. The preview names those readers and warns about
+overlap. A shared copy already visible to all readers blocks selective
+migration. Removing a selective master would break its links, so this
+directory must be retained across upgrades and cleanup.
+
+**Independent** keeps the existing layout. Separate Windows and WSL masters
+make intentional differences possible. The comparison protocol never accepts
+a write request.
+
+### Migration and recovery
+
+The [migration planner](../../src/actions/sharing/central.rs) checks personal
+roots, installer ownership, aliases, readers, directory identities and full
+tree digests. It reuses an identical master and refuses to merge different
+contents. After confirmation it prepares any new master and directory links
+in private storage, rechecks the plan and writes a journal before moving
+any originals. An existing preferred source follows its verified migration
+by identity. Its original preference record remains available for undo.
+
+Each rename refuses replacement. The whole operation spans several paths,
+so it can be interrupted. The journal records which entries existed and
+their identities. Muster verifies that links resolve before moving originals
+aside and checks discovery after publishing. On failure it attempts to
+reverse completed moves. Recovery reconstructs the remaining moves from
+the journal and the filesystem. It preserves an existing master, rejects
+replacements and later edits, and refuses to retire a master with additional
+discovered links. No promise is made about links outside the scanned roots.
+
+[Migration fixtures](../../tests/centralize.rs) cover both modes, conflicts,
+failed publication, replaced links and undo. [Native tests](../../tests/sharing.rs)
+exercise directory links, renames and recovery in a temporary home.

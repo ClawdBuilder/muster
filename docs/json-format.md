@@ -154,6 +154,9 @@ excerpts. The comparison report uses its own `format` number, currently 1.
 - `copies` lists the comparison base first. Each entry has an environment,
   a path, aliases, agents, an optional manager, a relation to the base and
   a bounded list of changes. These can include private lines from files.
+  `linked` and `readable` describe the installation. When known, `mode`
+  is `Universal` or `Selective` and `master` gives the resolved path. These
+  fields describe the folder layout. They do not prove agent invocation.
 - `locations` describes local search folders, their keys, possible readers,
   discovery status and whether each is a default. A missing result alone
   never grants permission to write.

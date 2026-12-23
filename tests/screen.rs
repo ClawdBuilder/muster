@@ -1888,3 +1888,44 @@ fn a_managed_skill_can_be_compared_without_offering_sharing() {
     press(&mut screen, KeyCode::Char('d'));
     assert!(text(&mut screen, 120, 32).contains(folder));
 }
+
+#[test]
+fn centralization_is_reviewed_and_obeys_the_scroll_gate() {
+    use muster::system::{FileKind, System};
+    let mut sys = fixture("windows");
+    let src = r"C:\Users\sam\.claude\skills\sample-helper";
+    sys.add_file(&format!(r"{src}\SKILL.md"), "---\nname: sample-helper\n---\nSample.\n");
+    let (sys, session, mut screen) = loaded_from(sys);
+    text(&mut screen, 160, 40);
+    let (x, y) = middle(group_click(&screen, "Skills").area);
+    assert!(click_at(&mut screen, x, y));
+    let key = KeyCode::Char;
+    let Some(Request::Skill(task)) = press(&mut screen, key('s')) else { panic!() };
+    screen.overlay = session.skill_task(task);
+    press(&mut screen, key('c'));
+    let options = text(&mut screen, 100, 30);
+    for word in ["Universal", "Selective", "Independent"] {
+        assert!(options.contains(word), "{options}");
+    }
+    press(&mut screen, key('i'));
+    assert_eq!(sys.info(src).unwrap().kind, FileKind::Folder);
+    press(&mut screen, key('c'));
+    press(&mut screen, key('u'));
+    let Some(Request::Skill(task)) = press(&mut screen, KeyCode::Enter) else { panic!() };
+    screen.overlay = session.skill_task(task);
+    let review = text(&mut screen, 130, 40);
+    assert!(
+        review.contains("Create master") && review.contains(".agents") && review.contains("Possible readers"),
+        "{review}"
+    );
+    text(&mut screen, 60, 12);
+    assert!(press(&mut screen, key('y')).is_none());
+    press(&mut screen, KeyCode::End);
+    text(&mut screen, 60, 12);
+    let Some(Request::Skill(confirm)) = press(&mut screen, key('y')) else { panic!() };
+    screen.overlay = session.skill_task(confirm);
+    let result = text(&mut screen, 120, 30);
+    assert!(result.contains("Verified one master"), "{result}");
+    assert_eq!(sys.info(src).unwrap().kind, FileKind::Link);
+    sys.assert_clean();
+}

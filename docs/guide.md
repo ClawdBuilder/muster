@@ -48,9 +48,10 @@ Select the copy you want to keep in **Skills** and press `s`. Muster compares fo
 | In the availability panel | What happens |
 | --- | --- |
 | `d` | See paths, aliases, changed files and short text excerpts. Line endings are reported separately. Press `d` again to return. |
+| `c` | [Centralize a skill](#centralize-a-skill) so several agents can use one master. |
 | `f` | Choose one or more default destinations by number. Press Enter to review saving the selected source and destinations. A star marks a default. |
 | `s` | Choose one destination by number and review the copy. Read the paths, possible readers and warnings before confirming with `y`. |
-| `r` | Review a previous placement. Confirm to move an unchanged copy into recovery storage. |
+| `r` | Review a previous placement. Undo a centralization or move an unchanged independent copy into recovery storage. |
 | Esc | Go back or cancel. |
 
 For example, imagine you keep a skill called `garden-check` in Claude Code and want a copy in Pi. Use the folder printed by `show` if the name is ambiguous. This example uses a Linux path.
@@ -68,11 +69,36 @@ Remove `--dry-run` to review and confirm the change. Defaults are suggestions. T
 
 **Check the readers.** A folder can serve several agents, even one you install later. For example, [Codex](https://developers.openai.com/codex/skills/), [Pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/skills.md) and [OpenCode](https://opencode.ai/docs/skills/) can discover skills in `~/.agents/skills`. OpenCode can also search the [Claude Code personal folder](https://code.claude.com/docs/en/skills). The panel lists possible readers for each folder. Agent settings, project skills and search order can change which copy loads. Muster never enables an agent, installs hooks or runs a skill.
 
-**Check the files.** Each placement copies one complete local folder into an empty slot under your home directory. Review scripts first. Muster refuses existing conflicts, links, incomplete scans and recognized managed installations. Repeating an identical placement changes nothing. The copy becomes independent, so edits do not propagate. Keep using the owning installer for plugins, synced skills and vendor integrations.
+**Check the files.** The `share` command copies one complete local folder into an empty slot under your home directory. Review scripts first. Muster refuses existing conflicts, links, incomplete scans and recognized managed installations. Repeating an identical placement changes nothing. The copy becomes independent, so edits do not propagate. Keep using the owning installer for plugins, synced skills and vendor integrations.
 
-**Compare across systems.** From Windows, run `muster --wsl skills show garden-check` with a build supporting comparisons on both sides. The default WSL distro returns a bounded file comparison including text previews. An older or unreachable peer leaves its result unknown. Run `prefer`, `share` and `undo` inside the environment you want to change. These commands work offline.
+**Compare across systems.** From Windows, run `muster --wsl skills show garden-check` with a build supporting comparisons on both sides. The default WSL distro returns a bounded file comparison including text previews. An older or unreachable peer leaves its result unknown. Run `prefer`, `share`, `centralize` and `undo` inside the environment you want to change. These commands work offline.
 
 **Recover a copy.** Use `muster skills history` to find the placement ID, including any interrupted work. Undo verifies the directory and contents before moving it aside. Edited or replaced copies stay put. The destination and Muster’s [data directory](#files) must be on the same filesystem. If staging is interrupted, inspect the path in history before retrying. Recovery cannot reverse work an agent already performed.
+
+### Centralize a skill
+
+Imagine Claude Code and Codex each have a copy of `garden-check`. You want both to see the next edit you make. Open **Skills**, select the Claude copy and press `s`, then `d` to compare the files. Press Esc to go back and `c` to choose how to keep them.
+
+| Key | Choice | Where the skill lives |
+| --- | --- | --- |
+| `u` | Universal (recommended for broadly shared skills) | One master in `~/.agents/skills/garden-check`. Current and future readers of that folder can discover it. |
+| `s` | Selective | One master under Muster’s data directory. The source and chosen personal folders link to it. Other agents may read those folders too. |
+| `i` | Independent | Leave the current folders unchanged. To reverse an earlier migration, use recovery. |
+
+Choose any extra folders by number and press Enter. Review the proposal, including who may gain access. Scroll to the end before pressing `y`. Esc cancels. From the CLI, preview either approach with a name or the full source path.
+
+```sh
+muster skills centralize garden-check --dry-run
+muster skills centralize "$HOME/.claude/skills/garden-check" --mode selective --to codex --dry-run
+```
+
+With Universal, Muster preserves the matching originals in recovery storage. Codex, Pi and OpenCode can use the shared folder directly. The [Claude Code personal skill](https://code.claude.com/docs/en/skills) becomes a directory link to that same master. If Claude has no copy yet, add `--to claude`. To add another personal folder later, run the same mode again with `--to` and review the new links.
+
+Only identical, top-level personal folders qualify for consolidation. A different script, a line-ending change or a conflicting installation can block it. Compare those copies and reconcile intentional differences yourself, or keep them independent. A matching master already on disk stays in place. Muster never edits the instructions to combine them.
+
+**Review before editing.** Editing through a link changes the master for every reader. Upstream checks stay read-only. To undo, press `r` in the availability panel or use `muster skills history` followed by `muster skills undo` with the ID. Undo newer links first. Muster verifies the master, links and preserved originals. It stops if they changed. A saved preference follows a verified migration and returns to its original folder on undo.
+
+Muster requires permission to create directory links for linked readers. On Windows, the system may restrict this. If staging fails, use independent copies. Keep all affected directories on the same filesystem. Apply changes inside the relevant environment, even when comparing Windows and WSL together.
 
 ### Checking a skill you copied
 
@@ -150,7 +176,7 @@ The sidebar appears at 132 columns. At 192 columns the preview moves beside the 
 | --- | --- |
 | `muster` | Open the interactive inventory. Redirecting standard output prints the list. |
 | `muster list` | Print the inventory. Use `--kind agents`, `programs`, `skills`, `scripts`, `leftovers` or `unknown` to select a group. |
-| `muster skills` | [Compare, save defaults, share a copy or review recovery](#compare-and-share). |
+| `muster skills` | [Compare, centralize, share a copy or review recovery](#compare-and-share). |
 | `muster list --json` | Print the [JSON report](json-format.md). |
 | `muster update <id>` | Review and run the appropriate updater. |
 | `muster remove <id>` | Review a manager uninstall, a move to the restore folder or a leftover deletion. |
@@ -236,6 +262,7 @@ Choose an entry from the list and run `muster restore <entry>`. This restores fi
 | --- | --- | --- |
 | Custom catalog | `%AppData%\muster\catalog\` | `~/.config/muster/catalog/` |
 | Skill sources | `%AppData%\muster\skills.toml` | `~/.config/muster/skills.toml` |
+| Selective skill masters | `%LocalAppData%\muster\skills\` | `~/.local/share/muster/skills/` |
 | Skill defaults, receipts and recovered copies | `%LocalAppData%\muster\skill-shares\` | `~/.local/share/muster/skill-shares/` |
 | Holds | `%AppData%\muster\holds.toml` | `~/.config/muster/holds.toml` |
 | Restore folder | `%LocalAppData%\muster\restore\` | `~/.local/share/muster/restore/` |

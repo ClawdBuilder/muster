@@ -140,7 +140,13 @@ pub trait System: Send + Sync {
     /// Same-volume rename with no replacement, including empty directories.
     fn publish_folder(&self, from: &str, to: &str) -> io::Result<()>;
     /// Stable across renames. Refuse another Unix user's directory.
-    fn folder_id(&self, path: &str) -> io::Result<String>;
+    fn folder_id(&self, path: &str) -> io::Result<String> {
+        self.directory_entry_id(path, false)
+    }
+    /// Identify the directory entry itself, never the target of a requested link.
+    fn directory_entry_id(&self, path: &str, link: bool) -> io::Result<String>;
+    /// Create a new directory link without replacing any existing entry.
+    fn link_folder(&self, target: &str, link: &str) -> io::Result<()>;
     fn move_file(&self, from: &str, to: &str) -> io::Result<()>;
     fn write(&self, path: &str, content: &[u8]) -> io::Result<()>;
     /// Exclusively creates a new file. Even a dangling link counts as existing.

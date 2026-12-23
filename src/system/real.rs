@@ -341,12 +341,29 @@ impl System for RealSystem {
         }
     }
 
-    fn folder_id(&self, path: &str) -> io::Result<String> {
+    fn link_folder(&self, target: &str, link: &str) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(target, link)
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link)
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    fn directory_entry_id(&self, path: &str, link: bool) -> io::Result<String> {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::MetadataExt;
             let meta = fs::symlink_metadata(path)?;
-            if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
+            if (if link { !meta.is_symlink() } else { !meta.is_dir() })
+                || meta.uid() != rustix::process::geteuid().as_raw()
+            {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             Ok(format!("{}-{}", meta.dev(), meta.ino()))
@@ -367,8 +384,8 @@ impl System for RealSystem {
             if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
                 return Err(io::Error::last_os_error());
             }
-            if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
-                != FILE_ATTRIBUTE_DIRECTORY
+            if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
+                || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0) != link
             {
                 return Err(io::ErrorKind::InvalidInput.into());
             }

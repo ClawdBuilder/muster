@@ -1557,7 +1557,7 @@ const HELP_KEYS: [(&str, &str); 20] = [
     ("/", "filter by any word"),
     ("enter", "open or close the detail"),
     ("J  K", "scroll the detail"),
-    ("s", "skill availability, differences, defaults and sharing"),
+    ("s", "skill availability, differences, centralization and sharing"),
     ("u", "update, after a yes"),
     ("v / p", "show Node.js versions / review global package migration"),
     ("d / r", "details / recovery on an action result"),
@@ -2095,7 +2095,18 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &mut Screen, theme: &Theme) {
             panel(
                 frame,
                 &mut screen.panel,
-                &format!("{} · Availability", sheet.report.name),
+                &format!(
+                    "{} · {}",
+                    sheet.report.name,
+                    match sheet.page {
+                        super::skills::Page::Centralize | super::skills::Page::Recipients(_) => "Centralize",
+                        super::skills::Page::Details => "Differences",
+                        super::skills::Page::Share => "Independent copy",
+                        super::skills::Page::Defaults => "Defaults",
+                        super::skills::Page::Recovery => "Recovery",
+                        super::skills::Page::Overview => "Availability",
+                    }
+                ),
                 lines,
                 Some(TextLine::styled(foot, theme.second())),
                 false,
