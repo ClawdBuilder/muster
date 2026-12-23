@@ -1593,14 +1593,14 @@ fn clicking_skills_shows_the_agent_and_a_read_only_record() {
     assert!(click_at(&mut screen, x, y));
     assert_eq!(selected_name(&screen), "sample-helper");
     let list = text(&mut screen, 160, 40);
-    assert!(list.contains("USED BY") && list.contains("no source"), "{list}");
+    assert!(list.contains("FOUND IN") && list.contains("no source"), "{list}");
     for action in ['u', 'x', 'a', 'h'] {
         assert!(press(&mut screen, KeyCode::Char(action)).is_none());
     }
     press(&mut screen, KeyCode::Enter);
     let details = text(&mut screen, 100, 24);
     assert!(
-        details.contains("Plan a calm migration.") && details.contains("Used by") && details.contains("codex"),
+        details.contains("Plan a calm migration.") && details.contains("Found in") && details.contains("codex"),
         "{details}"
     );
 }
@@ -1814,4 +1814,77 @@ fn the_mouse_regions_are_laid_out_anew_on_every_draw() {
     text(&mut screen, 130, 48);
     assert!(screen.mouse.clicks.is_empty(), "no rows, no clicks");
     assert!(screen.mouse.detail.is_none() && screen.mouse.list.is_none());
+}
+
+#[test]
+fn skills_use_a_scrollable_local_plan_and_require_visible_confirmation() {
+    use muster::system::System;
+    use muster::ui::skills::Task;
+    let mut sys = fixture("windows");
+    let source = r"C:\Users\sam\.codex\skills\sample-helper";
+    let copy = r"C:\Users\sam\.pi\agent\skills\sample-helper";
+    sys.add_file(&format!(r"{source}\SKILL.md"), "---\nname: sample-helper\n---\nSample.\n");
+    let (sys, session, mut screen) = loaded_from(sys);
+    text(&mut screen, 160, 40);
+    let (x, y) = middle(group_click(&screen, "Skills").area);
+    assert!(click_at(&mut screen, x, y));
+    fn run(session: &Session, screen: &mut Screen, key: KeyCode) {
+        let Some(Request::Skill(task)) = press(screen, key) else { panic!("missing task for {key:?}") };
+        screen.overlay = session.skill_task(task);
+    }
+    let key = KeyCode::Char;
+    run(&session, &mut screen, key('s'));
+    let overview = text(&mut screen, 110, 30);
+    assert!(overview.contains("Search folders") && overview.contains("s share"), "{overview}");
+    press(&mut screen, key('d'));
+    assert!(text(&mut screen, 110, 30).contains(source));
+    press(&mut screen, KeyCode::Esc);
+    press(&mut screen, key('f'));
+    press(&mut screen, key('3'));
+    run(&session, &mut screen, KeyCode::Enter);
+    assert!(text(&mut screen, 110, 30).contains("preferred source"));
+    press(&mut screen, key('n'));
+    for cancel in [true, false] {
+        run(&session, &mut screen, key('s'));
+        press(&mut screen, key('s'));
+        run(&session, &mut screen, key('3'));
+        let preview = text(&mut screen, 140, 35);
+        assert!(preview.contains(copy), "{preview}");
+        text(&mut screen, 55, 10);
+        assert!(press(&mut screen, key('y')).is_none());
+        text(&mut screen, 60, 12);
+        assert!(press(&mut screen, key('y')).is_none());
+        press(&mut screen, KeyCode::End);
+        assert!(text(&mut screen, 60, 12).contains("y yes"));
+        assert!(sys.info(copy).is_err());
+        if cancel {
+            press(&mut screen, key('n'));
+            assert!(sys.info(copy).is_err());
+        } else {
+            run(&session, &mut screen, key('y'));
+            assert!(sys.info(copy).is_ok());
+        }
+    }
+    screen.overlay = session.skill_task(Task::Show { selector: "sample-helper".into(), local: false });
+    let remote = text(&mut screen, 110, 30);
+    assert!(remote.contains("inside WSL") && !remote.contains("s share"), "{remote}");
+    for action in ['s', 'f', 'r', '3', 'y'] {
+        assert!(press(&mut screen, key(action)).is_none());
+        assert!(matches!(screen.overlay, Overlay::Skills(_)));
+    }
+    sys.assert_clean();
+}
+
+#[test]
+fn a_managed_skill_can_be_compared_without_offering_sharing() {
+    let mut sys = fixture("windows");
+    let folder = r"C:\Users\sam\.claude\skills\synced\sample";
+    sys.add_file(&format!(r"{folder}\SKILL.md"), "---\nname: sample\n---\nSample.\n");
+    let (_, session, mut screen) = loaded_from(sys);
+    screen.overlay = session.skill_task(muster::ui::skills::Task::Show { selector: folder.into(), local: true });
+    press(&mut screen, KeyCode::Char('s'));
+    let overview = text(&mut screen, 120, 32);
+    assert!(overview.contains("managed by claude") && !overview.contains("s share"), "{overview}");
+    press(&mut screen, KeyCode::Char('d'));
+    assert!(text(&mut screen, 120, 32).contains(folder));
 }

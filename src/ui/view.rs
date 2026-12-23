@@ -627,7 +627,7 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
         &[
             cell("NAME", widths.name, label),
             cell("SYSTEM", widths.system, label),
-            cell(if skills { "USED BY" } else { "INSTALLED" }, widths.installed, label),
+            cell(if skills { "FOUND IN" } else { "INSTALLED" }, widths.installed, label),
             cell(if skills { "" } else { "LATEST" }, widths.latest, label),
             cell("STATUS", widths.status, label),
             cell(
@@ -1064,7 +1064,7 @@ fn record_lines(item: &Item, theme: &Theme, width: usize, home: Option<&str>) ->
     let reason = item.status.reason.clone();
     if let Some(skill) = &item.skill {
         field("About", &[(skill.description.clone(), second)]);
-        field("Used by", &[(skill.agents.join(" · "), second)]);
+        field("Found in", &[(skill.agents.join(" · "), second)]);
         field("Status", &[(reason, theme.status(word))]);
         if let Some(source) = &skill.source {
             field("Source", &[(source.clone(), second)]);
@@ -1484,6 +1484,9 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
     // Higher ranks disappear first in a narrow window.
     let normal = (theme.strong(), theme.muted());
     let mut keys = Vec::with_capacity(9);
+    if item.is_some_and(|i| i.kind == Kind::Skill) {
+        keys.push(("s", "availability", 0, normal));
+    }
     if let Some(node) = item.filter(|i| screen.node_count(i) > 1) {
         keys.push(("v", "versions", 0, normal));
         if local
@@ -1544,7 +1547,7 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
 }
 
 /// The keys in the help, and what each does.
-const HELP_KEYS: [(&str, &str); 19] = [
+const HELP_KEYS: [(&str, &str); 20] = [
     ("↑ ↓  j k", "move, pgup pgdn g G go further"),
     ("tab  shift+tab", "next or previous group"),
     ("1–7", "jump to a group"),
@@ -1554,6 +1557,7 @@ const HELP_KEYS: [(&str, &str); 19] = [
     ("/", "filter by any word"),
     ("enter", "open or close the detail"),
     ("J  K", "scroll the detail"),
+    ("s", "skill availability, differences, defaults and sharing"),
     ("u", "update, after a yes"),
     ("v / p", "show Node.js versions / review global package migration"),
     ("d / r", "details / recovery on an action result"),
@@ -2085,6 +2089,35 @@ fn result_panel(
 fn overlay(frame: &mut Frame, area: Rect, screen: &mut Screen, theme: &Theme) {
     match &screen.overlay {
         Overlay::None => screen.panel = super::PanelScroll::default(),
+        Overlay::Skills(sheet) => {
+            let (body, foot) = sheet.content();
+            let lines = text_lines(&body, panel_inside(area));
+            panel(
+                frame,
+                &mut screen.panel,
+                &format!("{} · Availability", sheet.report.name),
+                lines,
+                Some(TextLine::styled(foot, theme.second())),
+                false,
+                theme,
+            );
+        }
+        Overlay::SkillConfirm(plan) => {
+            let lines = text_lines(&plan.preview(), panel_inside(area));
+            let footer = TextLine::styled(" Apply change?  y yes  n no ", theme.ask());
+            panel(frame, &mut screen.panel, "Review skill change", lines, Some(footer), true, theme);
+        }
+        Overlay::SavingSkill => {
+            panel(
+                frame,
+                &mut screen.panel,
+                "Skill change",
+                vec![TextLine::from("Applying and verifying…")],
+                None,
+                false,
+                theme,
+            );
+        }
         Overlay::Checking { title } => {
             let foot = TextLine::from(" esc cancel  q quit ");
             panel(

@@ -41,6 +41,39 @@ The skills-only command skips the search for executable programs. Linked folders
 | `no source` | There is no configured candidate for this skill. |
 | `not checked` | The check was offline, incomplete, too large or could not safely inspect every file. |
 
+### Compare and share
+
+Select the copy you want to keep in **Skills** and press `s`. Muster compares folders with the same skill name. The selected copy is the comparison base. A matching name alone tells you very little about the instructions inside.
+
+| In the availability panel | What happens |
+| --- | --- |
+| `d` | See paths, aliases, changed files and short text excerpts. Line endings are reported separately. Press `d` again to return. |
+| `f` | Choose one or more default destinations by number. Press Enter to review saving the selected source and destinations. A star marks a default. |
+| `s` | Choose one destination by number and review the copy. Read the paths, possible readers and warnings before confirming with `y`. |
+| `r` | Review a previous placement. Confirm to move an unchanged copy into recovery storage. |
+| Esc | Go back or cancel. |
+
+For example, imagine you keep a skill called `garden-check` in Claude Code and want a copy in Pi. Use the folder printed by `show` if the name is ambiguous. This example uses a Linux path.
+
+```sh
+muster skills show garden-check
+muster skills prefer "$HOME/.claude/skills/garden-check" --to pi,cursor
+muster skills share garden-check --to pi --dry-run
+muster skills share garden-check --to pi
+muster skills history
+muster skills undo 1796000000-abc012345678-0 --dry-run  # Replace with the ID from history
+```
+
+Remove `--dry-run` to review and confirm the change. Defaults are suggestions. They never copy files in the background. If the preferred source disappears, other copies stay in place. Choose another installation and press `f`, or run `prefer` with its full path. Each environment keeps its own choices.
+
+**Check the readers.** A folder can serve several agents, even one you install later. For example, [Codex](https://developers.openai.com/codex/skills/), [Pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/skills.md) and [OpenCode](https://opencode.ai/docs/skills/) can discover skills in `~/.agents/skills`. OpenCode can also search the [Claude Code personal folder](https://code.claude.com/docs/en/skills). The panel lists possible readers for each folder. Agent settings, project skills and search order can change which copy loads. Muster never enables an agent, installs hooks or runs a skill.
+
+**Check the files.** Each placement copies one complete local folder into an empty slot under your home directory. Review scripts first. Muster refuses existing conflicts, links, incomplete scans and recognized managed installations. Repeating an identical placement changes nothing. The copy becomes independent, so edits do not propagate. Keep using the owning installer for plugins, synced skills and vendor integrations.
+
+**Compare across systems.** From Windows, run `muster --wsl skills show garden-check` with a build supporting comparisons on both sides. The default WSL distro returns a bounded file comparison including text previews. An older or unreachable peer leaves its result unknown. Run `prefer`, `share` and `undo` inside the environment you want to change. These commands work offline.
+
+**Recover a copy.** Use `muster skills history` to find the placement ID, including any interrupted work. Undo verifies the directory and contents before moving it aside. Edited or replaced copies stay put. The destination and Muster’s [data directory](#files) must be on the same filesystem. If staging is interrupted, inspect the path in history before retrying. Recovery cannot reverse work an agent already performed.
+
 ### Checking a skill you copied
 
 The [built-in list](../catalog/skills.toml) maps known names to **public GitHub repositories**. For another source, create `skills.toml` in `%APPDATA%\muster` on Windows or `$XDG_CONFIG_HOME/muster` (normally `~/.config/muster`) on Linux. Map the installed folder name to `owner/repository/folder`. Omit the folder if `SKILL.md` is in the repository root. An empty value skips the check for that name.
@@ -68,6 +101,7 @@ Checks cover the current folder and up to four earlier changes. Each scan has a 
 | `]` / `[` | Jump to the next or previous row that needs attention. |
 | `/` | Filter by name, status, owner, system or path. Enter keeps the filter. Esc clears it. |
 | `Enter` | Open or close the selected row's details. |
+| `s` on a skill | [Compare copies and review sharing](#compare-and-share). |
 | `J` / `K` | Open the details and scroll down or up. |
 | `u` / `x` | Review an update or removal. If a manual installation has no direct updater, press `a` when offered to review adoption. |
 | `v` / `p` | Expand or collapse nvm versions. On an inactive Linux or WSL version, review global package migration. |
@@ -116,6 +150,7 @@ The sidebar appears at 132 columns. At 192 columns the preview moves beside the 
 | --- | --- |
 | `muster` | Open the interactive inventory. Redirecting standard output prints the list. |
 | `muster list` | Print the inventory. Use `--kind agents`, `programs`, `skills`, `scripts`, `leftovers` or `unknown` to select a group. |
+| `muster skills` | [Compare, save defaults, share a copy or review recovery](#compare-and-share). |
 | `muster list --json` | Print the [JSON report](json-format.md). |
 | `muster update <id>` | Review and run the appropriate updater. |
 | `muster remove <id>` | Review a manager uninstall, a move to the restore folder or a leftover deletion. |
@@ -201,6 +236,7 @@ Choose an entry from the list and run `muster restore <entry>`. This restores fi
 | --- | --- | --- |
 | Custom catalog | `%AppData%\muster\catalog\` | `~/.config/muster/catalog/` |
 | Skill sources | `%AppData%\muster\skills.toml` | `~/.config/muster/skills.toml` |
+| Skill defaults, receipts and recovered copies | `%LocalAppData%\muster\skill-shares\` | `~/.local/share/muster/skill-shares/` |
 | Holds | `%AppData%\muster\holds.toml` | `~/.config/muster/holds.toml` |
 | Restore folder | `%LocalAppData%\muster\restore\` | `~/.local/share/muster/restore/` |
 | Action log | `%LocalAppData%\muster\log.jsonl` | `~/.local/share/muster/log.jsonl` |

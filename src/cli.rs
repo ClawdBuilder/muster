@@ -99,6 +99,11 @@ pub enum Command {
     Holds,
     /// Update muster itself to the newest release.
     SelfUpdate,
+    /// Compare installed skills, choose defaults and review one local placement.
+    Skills {
+        #[command(subcommand)]
+        command: crate::skills::command::Command,
+    },
     /// Show where the catalog files are and check them.
     Catalog,
 }
@@ -195,6 +200,9 @@ pub fn run(
         Some(Command::SelfUpdate) => {
             actions::check_offline(options, Verb::Update)?;
             self_update(sys.as_ref(), out, prompter).map(|()| 0)
+        }
+        Some(Command::Skills { command }) => {
+            crate::skills::command::run(command, sys.as_ref(), cli.wsl, out, prompter).map(|()| 0)
         }
         Some(Command::Catalog) => {
             let (text, passed) = catalog_report(&catalog, &dirs);

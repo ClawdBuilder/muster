@@ -135,6 +135,12 @@ pub trait System: Send + Sync {
 
     // Changes. Only `actions` uses these.
     fn create_folder(&self, path: &str) -> io::Result<()>;
+    /// Exclusively create one directory, private to the user on Linux.
+    fn create_private_folder(&self, path: &str) -> io::Result<()>;
+    /// Same-volume rename with no replacement, including empty directories.
+    fn publish_folder(&self, from: &str, to: &str) -> io::Result<()>;
+    /// Stable across renames. Refuse another Unix user's directory.
+    fn folder_id(&self, path: &str) -> io::Result<String>;
     fn move_file(&self, from: &str, to: &str) -> io::Result<()>;
     fn write(&self, path: &str, content: &[u8]) -> io::Result<()>;
     /// Exclusively creates a new file. Even a dangling link counts as existing.

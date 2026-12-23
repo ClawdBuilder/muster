@@ -143,3 +143,23 @@ The full output for both test machines is in `tests/golden/`.
 ## Exit code
 
 0 unless muster itself failed. Finding updates is not a failure.
+
+## Skill comparison report
+
+`muster skills show <name-or-path> --json` prints a separate report. The
+format 1 inventory above keeps skill actions empty and contains no diff
+excerpts. The comparison report uses its own `format` number, currently 1.
+
+- `name` and `local` identify the selected skill and environment.
+- `copies` lists the comparison base first. Each entry has an environment,
+  a path, aliases, agents, an optional manager, a relation to the base and
+  a bounded list of changes. These can include private lines from files.
+- `locations` describes local search folders, their keys, possible readers,
+  discovery status and whether each is a default. A missing result alone
+  never grants permission to write.
+- `preferred` holds the saved local choice, or null. `placements` contains
+  local receipts. `notes` explains uncertainty such as an unavailable WSL
+  comparison or a missing preferred source.
+
+Treat the report as private. Use [the skills commands](guide.md#compare-and-share)
+to create and confirm a fresh plan for each change.

@@ -229,7 +229,7 @@ pub fn render(report: &Report, options: &TableOptions) -> String {
                     Some((cells, Some(item.status.word), None))
                 })
                 .collect();
-            Grid { rows }.render(&["NAME", "SYSTEM", "USED BY", "STATUS", "SOURCE"], Some(3), colour, &mut out);
+            Grid { rows }.render(&["NAME", "SYSTEM", "FOUND IN", "STATUS", "SOURCE"], Some(3), colour, &mut out);
             continue;
         }
         let versioned = matches!(kind, Kind::Agent | Kind::Program);

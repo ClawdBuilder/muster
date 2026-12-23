@@ -41,6 +41,12 @@ vt100 = "0.18.1"
 [profile.dev]
 debug = "line-tables-only"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+
 [profile.release]
 opt-level = "s"
 lto = true

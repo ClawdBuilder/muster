@@ -56,11 +56,13 @@ Press <kbd>y</kbd> to proceed or <kbd>n</kbd> to cancel. If the updater asks a q
 
 Muster refreshes the inventory and shows the result. Press <kbd>d</kbd> for the command and output. If Muster saved a previous copy, press <kbd>r</kbd> to review recovery. Press <kbd>Enter</kbd> to close the summary.
 
-## Check agent skills
+## Compare and share agent skills
 
-Copied a skill from GitHub months ago? Click **Skills** in the sidebar or press <kbd>Tab</kbd> to reach the group. Press <kbd>Enter</kbd> to see which agents share the folder and which files changed, including scripts and templates.
+Select a skill in **Skills** and press <kbd>s</kbd> to compare its copies. Press <kbd>d</kbd> to see what changed, down to an edited instruction or a script. Windows can include the default WSL distro with `--wsl`.
 
-Muster compares the whole folder with a known public source. **Update** means your copy matches an earlier published version. **Differs** means a recent match was missing, so check for local edits. Skill checks are read-only. [See supported agents and add a source](docs/guide.md#skills).
+To share a skill, pick one missing destination and review who else might read it. Muster verifies the copy and leaves the original in place. Save different defaults on Windows and in WSL. [Compare, share and undo](docs/guide.md#compare-and-share).
+
+Looking for upstream updates? Press <kbd>Enter</kbd> to see the result of the separate read-only check against a known public repository. [Check a skill you copied](docs/guide.md#checking-a-skill-you-copied).
 
 ## What else can I do?
 

@@ -140,7 +140,7 @@ pub fn clean_reason(reason: Option<&str>) -> Result<Option<String>, String> {
 /// Returns the hold as written.
 pub fn add(sys: &dyn System, dirs: &Dirs, item: &Item, reason: Option<&str>) -> Result<HoldEntry, String> {
     if item.kind == crate::model::Kind::Skill {
-        return Err("Skills are read-only. There is no version to hold.".into());
+        return Err("Skills have no program version to hold.".into());
     }
     if item.status.word == StatusWord::NoVersion {
         return Err(format!("{} has no version, so there is nothing to hold.", item.name));

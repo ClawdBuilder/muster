@@ -156,6 +156,8 @@ struct WebFile {
 #[derive(Default)]
 struct State {
     nodes: BTreeMap<String, Node>,
+    folder_ids: BTreeMap<String, usize>,
+    next_id: usize,
     ran: Vec<String>,
     fetched: Vec<String>,
     unanswered: Vec<String>,
@@ -341,6 +343,7 @@ impl FakeSystem {
     pub fn delete(&mut self, path: &str) -> &mut Self {
         let kind = self.kind;
         self.state().nodes.retain(|_, node| !kind.is_under(&node.path, path));
+        self.state().folder_ids.retain(|key, _| !kind.is_under(key, path));
         self
     }
 
@@ -658,6 +661,45 @@ impl System for FakeSystem {
         let path = self.kind.clean(path);
         let mut state = self.state();
         state.nodes.entry(self.kind.key(&path)).or_insert(Node { path, what: What::Folder });
+        Ok(())
+    }
+
+    fn create_private_folder(&self, path: &str) -> io::Result<()> {
+        if self.info(path).is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if !self.can_write(path) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.create_folder(path)
+    }
+
+    fn folder_id(&self, path: &str) -> io::Result<String> {
+        if self.info(path)?.kind != FileKind::Folder || !self.can_write(path) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mut state = self.state();
+        state.next_id += 1;
+        let next = state.next_id;
+        Ok(state.folder_ids.entry(self.kind.key(path)).or_insert(next).to_string())
+    }
+
+    fn publish_folder(&self, from: &str, to: &str) -> io::Result<()> {
+        if self.info(to).is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        self.folder_id(from)?;
+        let mut state = self.state();
+        let keys: Vec<_> = state.nodes.keys().filter(|k| self.kind.is_under(k, from)).cloned().collect();
+        for key in keys {
+            let mut node = state.nodes.remove(&key).unwrap();
+            node.path = format!("{to}{}", &node.path[from.len()..]);
+            let new_key = self.kind.key(&node.path);
+            if let Some(id) = state.folder_ids.remove(&key) {
+                state.folder_ids.insert(new_key.clone(), id);
+            }
+            state.nodes.insert(new_key, node);
+        }
         Ok(())
     }
 
