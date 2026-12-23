@@ -1,6 +1,6 @@
 [package]
 name = "muster"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.100"
 description = "Inspect and update command-line tools, compare agent skills and manage shared copies on Windows, Linux and WSL."

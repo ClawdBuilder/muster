@@ -2,7 +2,7 @@
 
 Released versions link to downloads and checksums. See [installation and upgrades](docs/installation.md) for setup instructions.
 
-## Unreleased
+## [0.5.0](https://github.com/ClawdBuilder/muster/releases/tag/v0.5.0) · 2026-12-24
 
 - Compare local copies from **Skills** with `s`, then `d`. The comparison separates text edits from line endings and can include the default WSL distribution. Run changes inside the environment that holds the files.
 - Press `c` in that panel to [centralize matching copies](docs/guide.md#centralize-a-skill). Universal uses `~/.agents/skills`. Selective links personal folders to a master in Muster’s data directory. Independent leaves the current layout alone.

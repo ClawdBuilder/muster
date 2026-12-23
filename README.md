@@ -58,7 +58,7 @@ Muster refreshes the inventory and shows the result. Press <kbd>d</kbd> for the 
 
 ## Compare, centralize and share agent skills
 
-**Available in this source branch.** The 0.4.1 release includes the read-only Skills inventory. For local comparison and sharing, [build this checkout](docs/installation.md#building-from-source) and run its executable. Use matching builds for Windows and WSL comparisons.
+**New in [0.5.0](https://github.com/ClawdBuilder/muster/releases/tag/v0.5.0).** You can compare and share skills locally. If you use Windows and WSL together, run `muster self-update` in both environments. Apply changes on the system that holds the files.
 
 Select a skill in **Skills** and press <kbd>s</kbd> to compare its copies. Press <kbd>d</kbd> to see what changed, down to an edited instruction or a script. Windows can include the default WSL distro with `--wsl`.
 
