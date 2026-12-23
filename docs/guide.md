@@ -30,7 +30,9 @@ muster list --kind skills
 muster --offline list --kind skills --json
 ```
 
-The skills-only command skips the search for executable programs. Linked folders that resolve to the same installation share a row. Separate copies keep separate rows, since one agent's copy may have local changes.
+The skills-only command skips the search for executable programs. It reports each installation separately, combining links that resolve to the same folder.
+
+In the interactive list, `garden-check (3)` groups three installations with the same name, system, owner, source and displayed status. The counts follow the grouped rows. Press `v` to see each installation and choose one. Grouping alone does not tell you whether the files match. Press `s` to compare them.
 
 | Status | Meaning |
 | --- | --- |
@@ -49,8 +51,8 @@ Select the copy you want to keep in **Skills** and press `s`. Muster compares fo
 | --- | --- |
 | `d` | See paths, aliases, changed files and short text excerpts. Line endings are reported separately. Press `d` again to return. |
 | `c` | [Centralize a skill](#centralize-a-skill) so several agents can use one master. |
-| `f` | Choose one or more default destinations by number. Press Enter to review saving the selected source and destinations. A star marks a default. |
-| `s` | Choose one destination by number and review the copy. Read the paths, possible readers and warnings before confirming with `y`. |
+| `f` | Use Space to toggle default destinations and Enter to review them. A star marks a default when choosing where to copy. |
+| `s` | Select a destination with ↑ or ↓, then Enter to review the copy. Press `d` for paths. Return to the review before confirming with `y`. |
 | `r` | Review a previous placement. Undo a centralization or move an unchanged independent copy into recovery storage. |
 | Esc | Go back or cancel. |
 
@@ -85,7 +87,13 @@ Imagine Claude Code and Codex each have a copy of `garden-check`. You want both 
 | `s` | Selective | One master under Muster’s data directory. The source and chosen personal folders link to it. Other agents may read those folders too. |
 | `i` | Independent | Leave the current folders unchanged. To reverse an earlier migration, use recovery. |
 
-Choose any extra folders by number and press Enter. Review the proposal, including who may gain access. Scroll to the end before pressing `y`. Esc cancels. From the CLI, preview either approach with a name or the full source path.
+You can also select a mode with ↑ or ↓ and Enter. **Included** lists agents already covered. Use Space to toggle extra folders, then press Enter to review. Number keys still work. Check which folders will link to the master, which remain separate and who else might read the skill.
+
+![Selective sharing links Claude and Codex, leaves Pi separate and flags OpenCode as another possible reader.](ui-review.png)
+
+Press `d` for paths and recovery commands. Return with Esc. Scroll to the end of the review before pressing `y`, or cancel with `n`. Centralizing uses your local version. An available upstream update stays available.
+
+From the CLI, preview either approach with a name or the full source path.
 
 ```sh
 muster skills centralize garden-check --dry-run
@@ -127,6 +135,7 @@ Checks cover the current folder and up to four earlier changes. Each scan has a 
 | `]` / `[` | Jump to the next or previous row that needs attention. |
 | `/` | Filter by name, status, owner, system or path. Enter keeps the filter. Esc clears it. |
 | `Enter` | Open or close the selected row's details. |
+| `v` on a skill | Expand or collapse matching installations. |
 | `s` on a skill | [Compare copies and review sharing](#compare-and-share). |
 | `J` / `K` | Open the details and scroll down or up. |
 | `u` / `x` | Review an update or removal. If a manual installation has no direct updater, press `a` when offered to review adoption. |
@@ -136,9 +145,10 @@ Checks cover the current folder and up to four earlier changes. Each scan has a 
 | `r` | Scan again. |
 | `m` | Show or hide commands managed by another program. |
 | `n` | Read scan notes. |
+| `t` | [Preview and save colours](#layout-and-colours). |
 | `?` / `q` | Open help or quit. |
 
-Press Esc to cancel while Muster prepares an action. In a long confirmation, help panel or notice, use the arrows, Page Up, Page Down, Home or End. Scroll to the end of a plan before confirming. Below 60 × 12, enlarge the terminal to resume.
+Press Esc to cancel while Muster prepares an action. The review shows the command, changes and warnings. Press `d` for technical details such as the executable path. Press `d` again or Esc to return to the review. In a long confirmation, help panel or notice, use the arrows, Page Up, Page Down, Home or End. Scroll to the end of a plan before confirming. Below 60 × 12, enlarge the terminal to resume.
 
 ### While an update runs
 
@@ -166,9 +176,22 @@ The migration skips bundled npm and Corepack, existing destination packages, lin
 
 ### Layout and colours
 
-Mint marks the selection. Amber marks decisions, available updates and unfinished checks. Coral marks errors. Set `MUSTER_THEME=light` or `MUSTER_THEME=dark` to choose a background, or set `NO_COLOR=1` to turn off colours.
+The sidebar appears at 132 columns. An exclamation mark flags groups that need attention. At 150 columns the preview moves beside the list. Short terminals give the space to the list. Press Enter for the full record.
 
-The sidebar appears at 132 columns. At 192 columns the preview moves beside the list. Short terminals use the available height for the list. See the [design reference](design-reference.md) for the palettes.
+Press `t` to try colours on the live screen. Choose a row with ↑ or ↓. Use ← or → to cycle through options. **Black** pairs a near-black background with lime highlights. Pick **Accent**, **Warning** or **Error** and type `#` followed by six hex digits for a custom colour. Press Enter to preview that value, then Enter to save. Esc cancels the current edit. Press `r` to preview the defaults.
+
+![Colour picker with a black background, lime accent and samples for the selection, updates and errors.](ui-colours.png)
+
+You can also edit [`theme.toml`](#files) directly. Each environment has its own preferences.
+
+```toml
+base = "black"
+accent = "#B9ED78"
+warning = "#FFCF81"
+error = "#FF9F99"
+```
+
+The background accepts `auto`, `dark`, `black` and `light`. Omit a colour to keep its default. In `auto`, `MUSTER_THEME=light` or `MUSTER_THEME=dark` overrides terminal detection. Muster adjusts low-contrast text for readability. Terminals with 256 colours approximate the palette. Basic terminals use their own colours. Set `NO_COLOR=1` to disable colour. See the [design reference](design-reference.md) for the default palettes.
 
 ## Commands
 
@@ -261,6 +284,7 @@ Choose an entry from the list and run `muster restore <entry>`. This restores fi
 | Contents | Windows | Linux and WSL |
 | --- | --- | --- |
 | Custom catalog | `%AppData%\muster\catalog\` | `~/.config/muster/catalog/` |
+| Colours | `%AppData%\muster\theme.toml` | `~/.config/muster/theme.toml` |
 | Skill sources | `%AppData%\muster\skills.toml` | `~/.config/muster/skills.toml` |
 | Selective skill masters | `%LocalAppData%\muster\skills\` | `~/.local/share/muster/skills/` |
 | Skill defaults, receipts and recovered copies | `%LocalAppData%\muster\skill-shares\` | `~/.local/share/muster/skill-shares/` |

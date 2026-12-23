@@ -69,14 +69,9 @@ pub const SIDEBAR_FROM: u16 = 132;
 const SIDEBAR: u16 = 28;
 /// From this width of the list the record of the selected row is beside the
 /// list. In a narrower window it is under the list.
-const RECORD_FROM: u16 = 164;
+const RECORD_FROM: u16 = 122;
 /// What the list keeps when the record is beside it.
-const LIST_KEEPS: u16 = 104;
-
-/// The states that are counted under a group in the sidebar. A held row is
-/// not counted: the user chose its version.
-const NEEDS_YOU: [StatusWord; 4] =
-    [StatusWord::UpdateAvailable, StatusWord::Broken, StatusWord::NotChecked, StatusWord::CannotTell];
+const LIST_KEEPS: u16 = 82;
 
 /// The mark of the selected row and of its group.
 fn marker(theme: &Theme) -> &'static str {
@@ -156,6 +151,11 @@ pub fn tilde(text: &str, home: Option<&str>) -> String {
 
 /// Draws everything.
 pub fn draw(frame: &mut Frame, screen: &mut Screen, theme: &Theme) {
+    let settings = match &screen.overlay {
+        Overlay::Colours(picker) => &picker.draft,
+        _ => &screen.colours,
+    };
+    let theme = &settings.apply(theme);
     let area = frame.area();
     screen.too_small = area.width < MIN_WIDTH || area.height < MIN_HEIGHT;
     // What the mouse can reach is laid out anew on every draw; anything not
@@ -207,14 +207,18 @@ pub fn draw(frame: &mut Frame, screen: &mut Screen, theme: &Theme) {
     // Whether the main view has a rule on its second line, which the
     // sidebar's rule meets.
     let (ruled, place);
+    // Inventory counts stay independent of search and reflect the same
+    // collapsed copies as the list, including in mixed Windows/WSL views.
+    let hidden = screen.hidden_skills(false);
+    let inventory: Vec<_> = (0..screen.items.len()).filter(|i| !hidden.contains(i)).collect();
     let item = screen.selected().cloned();
     if screen.expanded && item.is_some() {
         record(frame, main, item.as_ref(), screen, theme, false);
         (ruled, place) = (main.height >= 2, None);
     } else {
         screen.expanded = false;
-        if main.width >= RECORD_FROM && main.height >= 8 {
-            let wide = (main.width - LIST_KEEPS).clamp(60, 78);
+        if side > 0 && main.width >= RECORD_FROM && main.height >= 8 {
+            let wide = (main.width / 3).min(main.width - LIST_KEEPS).min(68);
             let [rows, beside] = Layout::horizontal([Constraint::Min(1), Constraint::Length(wide)]).areas(main);
             let listed = list(frame.buffer_mut(), rows, screen, theme);
             (ruled, place) = (listed.ruled, listed.place);
@@ -238,7 +242,7 @@ pub fn draw(frame: &mut Frame, screen: &mut Screen, theme: &Theme) {
     }
     let buf = frame.buffer_mut();
     if side > 0 {
-        sidebar(buf, left, screen, theme, ruled);
+        sidebar(buf, left, screen, theme, ruled, &inventory);
     }
     header(buf, head, screen, theme, place.as_deref());
     if let Some(rule) = foot_rule {
@@ -250,7 +254,7 @@ pub fn draw(frame: &mut Frame, screen: &mut Screen, theme: &Theme) {
             put(buf, x, rule.y, 1, "┴", theme.line_strong());
         }
     }
-    status_bar(buf, status, screen, theme);
+    status_bar(buf, status, screen, theme, &inventory);
     keys_line(frame, keys, screen, theme);
     overlay(frame, area, screen, theme);
 }
@@ -307,11 +311,9 @@ fn header(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme, place: O
     put(buf, area.x, area.y + 1, area.width, &"─".repeat(usize::from(area.width)), theme.line_strong());
 }
 
-/// The groups with their counts, and under a group what needs the user in
-/// it. The group of the selected row is marked. Below them the views and the
-/// notes, where there is room. `ruled`: the main view has a rule on its
-/// second line, which the rule under `GROUPS` meets.
-fn sidebar(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme, ruled: bool) {
+/// One clickable line per group. An exclamation mark flags any rows
+/// needing attention. The count always describes the whole group.
+fn sidebar(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme, ruled: bool, inventory: &[usize]) {
     let panel = theme.panel();
     buf.set_style(area, panel);
     if area.width < 8 {
@@ -360,34 +362,22 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme, rul
         } else {
             panel.patch(theme.muted())
         };
-        entry(buf, y, name, group.rows.len(), style, theme.count());
-        // The group is one clickable block: its row and its hints, as drawn.
-        let top = y;
-        y += 1;
-        for word in NEEDS_YOU {
-            let count = group
-                .rows
-                .iter()
-                .map(|&index| &screen.items[index])
-                .filter(|item| item.status.word == word && screen.requires_attention(item))
-                .count();
-            if count > 0 && y < inner.bottom() {
-                let text = format!("{count} {}", word.as_str());
-                put(buf, inner.x + 4, y, inner.width.saturating_sub(5), &text, panel.patch(theme.status(word)));
-                y += 1;
+        entry(buf, y, name, group.rows.len(), style, style.patch(theme.muted()));
+        if group.rows.iter().any(|&index| screen.requires_attention(&screen.items[index])) {
+            let x = inner.right().saturating_sub(group.rows.len().to_string().len() as u16 + 5);
+            if x > inner.x + 2 + name.width() as u16 {
+                put(buf, x, y, 1, "!", style.patch(theme.ask()));
             }
         }
         if mouse_on {
-            screen.mouse.clicks.push(Click {
-                area: Rect { x: inner.x, y: top, width: inner.width, height: y - top },
-                what: ClickWhat::Group(place),
-            });
+            screen.mouse.clicks.push(Click { area: Rect { y, height: 1, ..inner }, what: ClickWhat::Group(place) });
         }
+        y += 1;
     }
     // With two systems on the screen: how many rows each has.
     let mut systems: Vec<(String, usize)> = Vec::new();
-    for item in &screen.items {
-        let label = item.system.label();
+    for &i in inventory {
+        let label = screen.items[i].system.label();
         match systems.iter_mut().find(|(name, _)| *name == label) {
             Some((_, count)) => *count += 1,
             None => systems.push((label, 1)),
@@ -413,7 +403,7 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme, rul
         put(buf, inner.x + 2, y, inner.width.saturating_sub(3), "VIEWS", panel.patch(theme.label()));
         y += 1;
         let all = if screen.attention_only { panel.patch(theme.muted()) } else { panel.patch(theme.strong()) };
-        entry(buf, y, "All", screen.items.len(), all, theme.count());
+        entry(buf, y, "All", inventory.len(), all, theme.count());
         if mouse_on {
             screen
                 .mouse
@@ -421,7 +411,7 @@ fn sidebar(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme, rul
                 .push(Click { area: Rect { x: inner.x, y, width: inner.width, height: 1 }, what: ClickWhat::All });
         }
         y += 1;
-        let needing = screen.items.iter().filter(|item| screen.requires_attention(item)).count();
+        let needing = inventory.iter().filter(|&&i| screen.requires_attention(&screen.items[i])).count();
         let name = if inner.width >= 24 { "! Needs attention" } else { "! Attention" };
         if screen.attention_only {
             let style = theme.selected();
@@ -595,11 +585,42 @@ struct Listed {
 
 fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Listed {
     let lines = screen.lines();
-    let visible = screen.visible();
-    let position = screen.position();
-    let selected = screen.selected_index();
+    let visible: Vec<_> = lines
+        .iter()
+        .filter_map(|line| match line {
+            Line::Row(index) => Some(*index),
+            _ => None,
+        })
+        .collect();
+    let position = screen.position_in(&visible);
+    let selected = position.map(|i| visible[i]);
     let widths = columns(screen, &visible, area.width);
-    let skills = selected.is_some_and(|index| screen.items[index].kind == Kind::Skill);
+    let ruled = area.height >= 10;
+    let skip = 1 + u16::from(ruled);
+    let rows = Rect { y: area.y + skip, height: area.height.saturating_sub(skip), ..area };
+    let height = usize::from(rows.height);
+    screen.page = height.saturating_sub(2).max(1);
+    // The top heading describes the first visible section, even if the
+    // cursor has entered a different section further down the list.
+    let at = lines.iter().position(|line| matches!(line, Line::Row(index) if Some(*index) == selected));
+    let mut top = screen.top.min(lines.len().saturating_sub(height));
+    if let Some(at) = at {
+        if at <= top {
+            top = at.saturating_sub(1);
+        }
+        if at >= top + height {
+            top = at + 1 - height;
+        }
+    }
+    screen.top = top;
+    let mut skills = lines[top..]
+        .iter()
+        .find_map(|line| match line {
+            Line::Row(i) => Some(screen.items[*i].kind == Kind::Skill),
+            _ => None,
+        })
+        .unwrap_or(false);
+    let sets = screen.skill_sets(true);
 
     let top_line = Rect { height: 1, ..area };
     let label = theme.label();
@@ -646,16 +667,12 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
     if place_fits {
         put(buf, place_at, area.y, place.len() as u16, &place, theme.muted());
     }
-    let listed = Listed { ruled: area.height >= 10, place: (!place_fits && !place.is_empty()).then_some(place) };
+    let listed = Listed { ruled, place: (!place_fits && !place.is_empty()).then_some(place) };
     // A rule sets the names of the columns apart from the first heading.
     if listed.ruled {
         put(buf, area.x, area.y + 1, area.width, &"─".repeat(usize::from(area.width)), theme.line());
     }
 
-    let skip = 1 + u16::from(listed.ruled);
-    let rows = Rect { y: area.y + skip, height: area.height.saturating_sub(skip), ..area };
-    let height = usize::from(rows.height);
-    screen.page = height.saturating_sub(2).max(1);
     if height == 0 {
         return listed;
     }
@@ -681,18 +698,6 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
         return listed;
     }
 
-    // Keep the selected row in sight, with its heading when it is the first of its group.
-    let at = lines.iter().position(|line| matches!(line, Line::Row(index) if Some(*index) == selected));
-    let mut top = screen.top.min(lines.len().saturating_sub(height));
-    if let Some(at) = at {
-        if at <= top {
-            top = at.saturating_sub(1);
-        }
-        if at >= top + height {
-            top = at + 1 - height;
-        }
-    }
-    screen.top = top;
     // The mouse reaches the rows only while nothing is over the screen and
     // the filter is not being typed.
     let mouse_on = matches!(screen.overlay, Overlay::None) && !screen.typing;
@@ -711,20 +716,42 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
         match line {
             Line::Gap => {}
             Line::Heading { title, count } => {
-                // A label names the group below it, with its count, then a
-                // hairline to the edge.
-                let room = |x: u16| here.right().saturating_sub(x);
-                let mut x = here.x + 2;
-                x += put(buf, x, here.y, room(x), &title.to_uppercase(), label) + 2;
-                x += put(buf, x, here.y, room(x), &count.to_string(), theme.muted()) + 2;
-                if title == MANAGED && !screen.managed_listed() {
-                    x += put(buf, x, here.y, room(x), "m lists them", theme.muted()) + 2;
+                let heading = format!("{}  {count}", title.to_uppercase());
+                let next_skills = title == Kind::Skill.heading();
+                if next_skills && !skills && heading.width() <= usize::from(widths.name) {
+                    // Changing column meanings mid-list needs a local label.
+                    cells(
+                        buf,
+                        here,
+                        &[
+                            cell(heading, widths.name, label),
+                            cell("", widths.system, label),
+                            cell("FOUND IN", widths.installed, label),
+                            cell("", widths.latest, label),
+                            cell("", widths.status, label),
+                            cell("SOURCE", 1, label),
+                        ],
+                    );
+                } else {
+                    let x = here.x + 2;
+                    let used = put(buf, x, here.y, here.width.saturating_sub(2), &heading, label);
+                    if (title == Kind::Leftover.heading() || title == Kind::Unknown.heading())
+                        && here.right() >= last + 4
+                    {
+                        put(buf, last, here.y, 4, "SIZE", label);
+                    }
+                    if title == MANAGED && !screen.managed_listed() {
+                        put(
+                            buf,
+                            x + used + 2,
+                            here.y,
+                            here.width.saturating_sub(used + 4),
+                            "m lists them",
+                            theme.muted(),
+                        );
+                    }
                 }
-                let end = here.right().saturating_sub(1);
-                if end.saturating_sub(x) >= 4 {
-                    let wide = end - x;
-                    put(buf, x, here.y, wide, &"─".repeat(usize::from(wide)), theme.line());
-                }
+                skills = next_skills;
             }
             Line::Row(index) => {
                 if mouse_on {
@@ -742,11 +769,27 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
                 let quiet = if word == StatusWord::NoVersion { theme.muted() } else { theme.second() };
                 // The selected row keeps its bold ink.
                 let plain = if chosen { base } else { base.patch(theme.second()) };
-                let installed = item
-                    .skill
-                    .as_ref()
-                    .map(|skill| skill.agents.join(" · "))
-                    .unwrap_or_else(|| table::installed_cell(item));
+                let bundle = sets.get(index).filter(|_| screen.skill_group.as_ref() != Some(&item.id));
+                let unversioned =
+                    matches!(item.kind, Kind::Script | Kind::Leftover | Kind::Unknown) && word == StatusWord::NoVersion;
+                let installed = if unversioned {
+                    String::new()
+                } else if let Some(rows) = bundle {
+                    let agents = rows
+                        .iter()
+                        .filter_map(|&i| screen.items[i].skill.as_ref())
+                        .flat_map(|s| &s.agents)
+                        .map(|name| super::skills::agent(name))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let space = widths.installed + if widths.latest > 0 { widths.latest + 2 } else { 0 };
+                    if agents.width() > usize::from(space) { format!("{} copies", rows.len()) } else { agents }
+                } else {
+                    item.skill
+                        .as_ref()
+                        .map(|skill| super::skills::names(&skill.agents))
+                        .unwrap_or_else(|| table::installed_cell(item))
+                };
                 let installed_style = if installed == "-" {
                     base.patch(theme.muted())
                 } else if installed == "?" && word == StatusWord::Broken {
@@ -755,15 +798,12 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
                     plain
                 };
                 let inactive = screen.inactive_node(item);
-                let latest = if item.skill.is_some() || inactive { String::new() } else { table::latest_cell(item) };
-                // The version an update would bring stands out beside the installed one.
-                let latest_style = if latest == "-" {
-                    base.patch(theme.muted())
-                } else if word == StatusWord::UpdateAvailable && !item.is_held() {
-                    base.patch(theme.ask())
+                let latest = if item.skill.is_some() || inactive || unversioned {
+                    String::new()
                 } else {
-                    plain
+                    table::latest_cell(item)
                 };
+                let latest_style = if latest == "-" { base.patch(theme.muted()) } else { plain };
                 // A held row is quiet whatever its versions say.
                 let status = if inactive && !item.is_held() { "inactive" } else { tui_status(item) };
                 let (status_style, chip) = if item.is_held() || inactive || status.is_empty() {
@@ -776,7 +816,9 @@ fn list(buf: &mut Buffer, area: Rect, screen: &mut Screen, theme: &Theme) -> Lis
                     here,
                     &[
                         cell(
-                            if screen.node_parent(item).is_some() {
+                            if let Some(rows) = bundle {
+                                format!("{} ({})", item.name, rows.len())
+                            } else if screen.node_parent(item).is_some() {
                                 "  ↳ Node.js".to_owned()
                             } else if screen.node_count(item) > 1 {
                                 format!("Node.js ({})", screen.node_count(item))
@@ -968,12 +1010,38 @@ fn heading(name: &str, theme: &Theme, width: usize) -> TextLine<'static> {
 
 /// A short preview tells the user what to do next. Technical details
 /// and the sources for each reading are available with Enter.
-fn preview(item: &Item, theme: &Theme, width: usize, screen: &Screen) -> Vec<TextLine<'static>> {
+fn preview(item: &Item, theme: &Theme, width: usize, screen: &Screen, beside: bool) -> Vec<TextLine<'static>> {
     if let Some(skill) = &item.skill {
-        return vec![
-            TextLine::from(Span::styled(fit(&skill.description, width), theme.second())),
-            TextLine::from(Span::styled(fit(&item.status.reason, width), theme.status(item.status.word))),
-        ];
+        let state = match item.status.word {
+            StatusWord::UpdateAvailable => "Newer version available upstream.",
+            StatusWord::Current => "Matches the latest version.",
+            StatusWord::CannotTell => "Local files differ from the source.",
+            _ => &item.status.reason,
+        };
+        let status = theme.status(item.status.word);
+        if !beside {
+            return vec![
+                TextLine::styled(fit(&skill.description, width), theme.second()),
+                TextLine::styled(fit(state, width), status),
+            ];
+        }
+        let mut lines = Vec::new();
+        let description = wrap(&skill.description, width);
+        for (i, part) in description.iter().take(3).enumerate() {
+            let part = if i == 2 && description.len() > 3 { fit(&format!("{part} …"), width) } else { part.clone() };
+            lines.push(TextLine::styled(part, theme.second()));
+        }
+        lines.push(TextLine::default());
+        if let Some(source) = &skill.source {
+            lines.push(TextLine::styled(fit(source, width), theme.muted()));
+        }
+        lines.extend(wrap(state, width).into_iter().take(3).map(|line| TextLine::styled(line, status)));
+        lines.push(TextLine::default());
+        lines.push(TextLine::from(vec![
+            Span::styled("s  ", theme.strong()),
+            Span::styled("Compare and share", theme.second()),
+        ]));
+        return lines;
     }
     let (installed, latest) = (table::installed_cell(item), table::latest_cell(item));
     let word = item.status.word;
@@ -1007,11 +1075,21 @@ fn preview(item: &Item, theme: &Theme, width: usize, screen: &Screen) -> Vec<Tex
         crate::model::Owner::Unknown => String::new(),
         _ => format!("Managed by {}", item.owner.label()),
     };
-    let mut line = vec![Span::styled(summary, style)];
-    if !owner.is_empty() {
-        line.push(Span::styled(format!("   {owner}"), theme.second()));
+    let mut result = Vec::new();
+    if beside {
+        result.extend(
+            wrap(&summary, width).into_iter().map(|line| TextLine::styled(line, style.add_modifier(Modifier::BOLD))),
+        );
+        if !owner.is_empty() {
+            result.extend(wrap(&owner, width).into_iter().map(|line| TextLine::styled(line, theme.second())));
+        }
+    } else {
+        let mut line = vec![Span::styled(summary, style)];
+        if !owner.is_empty() {
+            line.push(Span::styled(format!("   {owner}"), theme.second()));
+        }
+        result.push(TextLine::from(line));
     }
-    let mut result = vec![TextLine::from(line)];
     let hint = if screen.system.as_ref().is_some_and(|system| system.kind != item.system.kind) {
         "Read-only here · open muster in WSL to make changes"
     } else if item.is_held() {
@@ -1041,7 +1119,12 @@ fn preview(item: &Item, theme: &Theme, width: usize, screen: &Screen) -> Vec<Tex
         ""
     };
     if !hint.is_empty() {
-        result.push(TextLine::from(Span::styled(fit(hint, width), theme.muted())));
+        if beside {
+            result.push(TextLine::default());
+            result.extend(wrap(hint, width).into_iter().map(|line| TextLine::styled(line, theme.second())));
+        } else {
+            result.push(TextLine::styled(fit(hint, width), theme.muted()));
+        }
     }
     result
 }
@@ -1320,7 +1403,7 @@ fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Scree
     } else if screen.expanded {
         record_lines(item, theme, usize::from(text.width), screen.home.as_deref())
     } else {
-        preview(item, theme, usize::from(text.width), screen)
+        preview(item, theme, usize::from(text.width), screen, beside)
     };
     // The last line of the record can be brought up to the last line of the window, and no further.
     screen.detail_top = screen.detail_top.min(lines.len().saturating_sub(shown));
@@ -1365,8 +1448,8 @@ fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Scree
     let kind = format!("{} on {}", item.kind.as_str(), item.system.label());
     let mut room = inner.right().saturating_sub(x + 3);
     let kind_wide = UnicodeWidthStr::width(kind.as_str()) as u16;
-    // The cue goes at the right edge. What the row is gives way to it, down
-    // to a few letters.
+    // Keep the action hint legible. The system is already in the header
+    // or list, so omit it here when the full label would be clipped.
     if let Some(cue) =
         cues.iter().find(|cue| UnicodeWidthStr::width(cue.as_str()) as u16 + 2 + kind_wide.min(8) <= room)
     {
@@ -1374,7 +1457,10 @@ fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Scree
         put(buf, inner.right() - 1 - wide, inner.y, wide, cue, ground.patch(theme.muted()));
         room -= wide + 2;
     }
-    put(buf, x + 2, inner.y, room, &kind, ground.patch(theme.muted()));
+    let kind = if kind_wide <= room { &kind } else { item.kind.as_str() };
+    if kind.width() <= usize::from(room) {
+        put(buf, x + 2, inner.y, room, kind, ground.patch(theme.muted()));
+    }
     if inner.height < 2 {
         return;
     }
@@ -1388,7 +1474,7 @@ fn record(frame: &mut Frame, area: Rect, item: Option<&Item>, screen: &mut Scree
 
 /// The state of the reading as a square and a word, then the counts. A
 /// count is coloured only when rows need the user or failed.
-fn status_bar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme) {
+fn status_bar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme, inventory: &[usize]) {
     let loading = screen.loading();
     let (dot, word) = match (&loading, screen.offline) {
         _ if matches!(screen.overlay, Overlay::Running { .. }) => (theme.ask(), "Running"),
@@ -1412,9 +1498,14 @@ fn status_bar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme) {
             x += put(buf, x, area.y, right - x, &text, style) + 3;
         }
     };
-    count(summary.items, if summary.items == 1 { "item" } else { "items" }, theme.second());
-    let active =
-        |word| screen.items.iter().filter(|item| item.status.word == word && screen.requires_attention(item)).count();
+    count(inventory.len(), if inventory.len() == 1 { "item" } else { "items" }, theme.second());
+    let active = |word| {
+        inventory
+            .iter()
+            .map(|&i| &screen.items[i])
+            .filter(|item| item.status.word == word && screen.requires_attention(item))
+            .count()
+    };
     let updates = active(StatusWord::UpdateAvailable);
     if updates > 0 {
         count(updates, if updates == 1 { "update" } else { "updates" }, theme.ask());
@@ -1439,7 +1530,7 @@ fn status_bar(buf: &mut Buffer, area: Rect, screen: &Screen, theme: &Theme) {
 }
 
 fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
-    if matches!(screen.overlay, Overlay::Running { .. }) {
+    if !matches!(screen.overlay, Overlay::None) {
         return;
     }
     let buf = frame.buffer_mut();
@@ -1485,7 +1576,10 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
     let normal = (theme.strong(), theme.muted());
     let mut keys = Vec::with_capacity(9);
     if item.is_some_and(|i| i.kind == Kind::Skill) {
-        keys.push(("s", "availability", 0, normal));
+        keys.push(("s", "compare", 0, normal));
+        if screen.selected_index().is_some_and(|i| screen.skill_sets(true).values().any(|set| set.contains(&i))) {
+            keys.push(("v", "copies", 0, normal));
+        }
     }
     if let Some(node) = item.filter(|i| screen.node_count(i) > 1) {
         keys.push(("v", "versions", 0, normal));
@@ -1524,6 +1618,7 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
         }
         keys.push(("enter", "detail", 1, normal));
     }
+    keys.push(("t", "colours", 3, normal));
     keys.push(("?", "help", 0, normal));
     keys.push(("q", "quit", 0, normal));
 
@@ -1547,7 +1642,7 @@ fn keys_line(frame: &mut Frame, area: Rect, screen: &Screen, theme: &Theme) {
 }
 
 /// The keys in the help, and what each does.
-const HELP_KEYS: [(&str, &str); 20] = [
+const HELP_KEYS: [(&str, &str); 21] = [
     ("↑ ↓  j k", "move, pgup pgdn g G go further"),
     ("tab  shift+tab", "next or previous group"),
     ("1–7", "jump to a group"),
@@ -1557,16 +1652,17 @@ const HELP_KEYS: [(&str, &str); 20] = [
     ("/", "filter by any word"),
     ("enter", "open or close the detail"),
     ("J  K", "scroll the detail"),
-    ("s", "skill availability, differences, centralization and sharing"),
+    ("s", "compare and share skills"),
     ("u", "update, after a yes"),
-    ("v / p", "show Node.js versions / review global package migration"),
-    ("d / r", "details / recovery on an action result"),
+    ("v / p", "skill copies or Node.js versions / packages"),
+    ("d / r", "action details / recovery"),
     ("x", "remove, after a yes"),
     ("a", "adopt into winget or mise"),
     ("h", "hold or unhold the version"),
     ("r", "read everything again"),
     ("m", "list managed programs"),
     ("n", "show the notes"),
+    ("t", "preview and save colours"),
     ("q", "quit"),
 ];
 
@@ -1677,7 +1773,13 @@ fn adopted_package(plan: &Plan) -> Option<String> {
 
 /// The confirmation: a few lines, each a name and its value. The command
 /// stands out; a warning is amber. Paths in the home folder start with `~`.
-pub fn confirm_lines(plan: &Plan, home: Option<&str>, inside: usize, theme: &Theme) -> Vec<TextLine<'static>> {
+fn confirm_lines(
+    plan: &Plan,
+    home: Option<&str>,
+    inside: usize,
+    theme: &Theme,
+    details: bool,
+) -> Vec<TextLine<'static>> {
     let mut lines: Vec<TextLine<'static>> = Vec::new();
     let mut field = |name: &str, name_style: Style, value: String, value_style: Style| {
         for (index, spans) in
@@ -1693,11 +1795,16 @@ pub fn confirm_lines(plan: &Plan, home: Option<&str>, inside: usize, theme: &The
     let item = &plan.item;
     let short = |path: &str| short_path(path, home);
     let command = plan.action.short_command().unwrap_or_default();
+    if details {
+        field("System", muted, item.system.label(), second);
+        field("Target", muted, short(&item.paths.found), second);
+    }
     match plan.action.how {
         How::Run => {
             field("Command", muted, command.clone(), theme.strong());
             // A command run through a shell shows what it runs, not the shell.
-            if let Some(program) = plan.action.command.first()
+            if details
+                && let Some(program) = plan.action.command.first()
                 && plan.action.display.is_none()
                 && command.split_whitespace().next() != Some(program.as_str())
             {
@@ -1709,7 +1816,7 @@ pub fn confirm_lines(plan: &Plan, home: Option<&str>, inside: usize, theme: &The
                 // What the catalog says about this program's update.
                 field("Note", muted, tilde(note, home), second);
             }
-            if plan.is_own() {
+            if details && plan.is_own() {
                 field(
                     "Checks",
                     muted,
@@ -1950,9 +2057,9 @@ fn panel(
     let mut block = if gate {
         Block::bordered()
             .border_set(DASHED)
-            .title(Span::styled(format!(" {title} "), theme.ask().add_modifier(Modifier::BOLD)))
+            .title(Span::styled(format!(" {title} "), theme.strong()))
             .border_style(theme.gate_line())
-            .style(theme.gate())
+            .style(theme.panel())
     } else {
         Block::bordered()
             .title(Span::styled(format!(" {title} "), theme.strong()))
@@ -1966,12 +2073,20 @@ fn panel(
     scroll.top = scroll.top.min(scroll.last);
     if scroll.last > 0 {
         let progress = format!(" ↑↓ scroll {}/{} ", scroll.top + page, lines.len());
-        let mut footer = vec![Span::styled(progress, theme.second())];
+        let mut footer = Vec::new();
         if gate {
             let hint = if scroll.top < scroll.last { " more below · esc cancel " } else { " y yes  n no " };
             footer.push(Span::styled(hint, theme.strong()));
         } else if let Some(foot) = foot {
             footer.extend(foot.spans);
+        }
+        let room = usize::from(width).saturating_sub(2 + footer.iter().map(Span::width).sum::<usize>());
+        if room >= progress.width() {
+            footer.insert(0, Span::styled(progress, theme.second()));
+        } else if room >= 4 {
+            footer.insert(0, Span::styled(" ↑↓ ", theme.second()));
+        } else {
+            block = block.title_top(TextLine::styled(" ↑↓ ", theme.second()).right_aligned());
         }
         block = block.title_bottom(TextLine::from(footer));
     } else if let Some(foot) = foot {
@@ -2086,37 +2201,118 @@ fn result_panel(
     panel(frame, scroll, &format!("{}{suffix}", result.title), lines, Some(footer), gate, theme);
 }
 
+/// A short, neutral sheet. Only warnings need attention colour. A selected
+/// option follows the cursor even when the terminal has just been resized.
+fn sheet(frame: &mut Frame, scroll: &mut super::PanelScroll, page: super::sheet::Sheet, review: bool, theme: &Theme) {
+    use super::sheet::Row;
+    let area = frame.area();
+    let width = panel_inside(area);
+    let label = page
+        .rows
+        .iter()
+        .filter_map(|r| match r {
+            Row::Pair(key, _) => Some(key.width()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+        .min(width / 3)
+        + 2;
+    let mut lines = Vec::new();
+    let mut focus = None;
+    for row in page.rows {
+        match row {
+            Row::Text(s) => lines.extend(text_lines(&s, width)),
+            Row::Risk(s) => {
+                for (i, line) in wrap(&s, width - 2).into_iter().enumerate() {
+                    lines.push(TextLine::from(vec![
+                        Span::styled(if i == 0 { "! " } else { "  " }, theme.ask()),
+                        Span::styled(line, theme.second()),
+                    ]));
+                }
+            }
+            Row::Pair(key, value) => {
+                let (key, indent) = if key.width() + 2 > label {
+                    for line in wrap(&key, width) {
+                        lines.push(TextLine::styled(line, theme.muted()));
+                    }
+                    (String::new(), 2)
+                } else {
+                    (key, label)
+                };
+                for (i, part) in wrap(&value, width - indent).into_iter().enumerate() {
+                    let head = if i == 0 { key.as_str() } else { "" };
+                    let pad = " ".repeat(indent.saturating_sub(head.width()));
+                    lines.push(TextLine::from(vec![
+                        Span::styled(format!("{head}{pad}"), theme.muted()),
+                        Span::styled(part, theme.strong()),
+                    ]));
+                }
+            }
+            Row::Swatches => lines.push(TextLine::from(vec![
+                Span::styled(" Selected ", theme.tab()),
+                Span::styled("   ! Update", theme.ask()),
+                Span::styled("   × Error", theme.deny()),
+            ])),
+            Row::Choice(option, active) => {
+                if active {
+                    focus = Some(lines.len());
+                }
+                let style = if active { theme.selected() } else { theme.second() };
+                let mark = if active { "› " } else { "  " };
+                lines.push(TextLine::styled(format!("{mark}{option}"), style));
+            }
+        }
+    }
+    let height = usize::from(area.height.saturating_sub(4));
+    if let Some(row) = focus {
+        scroll.top = scroll.top.min(row).max((row + 1).saturating_sub(height));
+    }
+    let more = lines.len() > height && scroll.top < lines.len() - height;
+    let keys = if review && more { " end review  n cancel  d details " } else { page.keys };
+    let footer = TextLine::from(
+        keys.split_whitespace()
+            .enumerate()
+            .map(|(i, word)| {
+                let style = if i % 2 == 0 { theme.strong() } else { theme.muted() };
+                let text = if i % 2 == 0 { format!(" {word}") } else { format!(" {word} ") };
+                Span::styled(text, style)
+            })
+            .collect::<Vec<_>>(),
+    );
+    let title = fit(&page.title, width);
+    panel(frame, scroll, &title, lines, Some(footer), false, theme);
+    scroll.reviewed = review && scroll.top == scroll.last;
+}
+
 fn overlay(frame: &mut Frame, area: Rect, screen: &mut Screen, theme: &Theme) {
+    if theme.fills() && !matches!(screen.overlay, Overlay::None | Overlay::Colours(_)) {
+        let quiet = theme.base().patch(theme.line_strong()).remove_modifier(Modifier::BOLD | Modifier::REVERSED);
+        frame.buffer_mut().set_style(area, quiet);
+    }
     match &screen.overlay {
         Overlay::None => screen.panel = super::PanelScroll::default(),
-        Overlay::Skills(sheet) => {
-            let (body, foot) = sheet.content();
-            let lines = text_lines(&body, panel_inside(area));
+        Overlay::Colours(picker) => sheet(frame, &mut screen.panel, picker.content(theme), false, theme),
+        Overlay::Skills(panel) => {
+            let update = screen.selected().is_some_and(|i| i.status.word == StatusWord::UpdateAvailable);
+            sheet(frame, &mut screen.panel, panel.content(update), false, theme);
+        }
+        Overlay::SkillConfirm { plan, details } => {
+            let content = super::sheet::Sheet::review(plan, *details, screen.selected());
+            sheet(frame, &mut screen.panel, content, !details, theme);
+        }
+        Overlay::SkillDone { name, result, text, details } => {
+            let (body, foot) =
+                if *details { (text.as_str(), " d back  esc back ") } else { (*result, " d details  esc close ") };
             panel(
                 frame,
                 &mut screen.panel,
-                &format!(
-                    "{} · {}",
-                    sheet.report.name,
-                    match sheet.page {
-                        super::skills::Page::Centralize | super::skills::Page::Recipients(_) => "Centralize",
-                        super::skills::Page::Details => "Differences",
-                        super::skills::Page::Share => "Independent copy",
-                        super::skills::Page::Defaults => "Defaults",
-                        super::skills::Page::Recovery => "Recovery",
-                        super::skills::Page::Overview => "Availability",
-                    }
-                ),
-                lines,
+                &format!("{name} · Done"),
+                text_lines(body, panel_inside(area)),
                 Some(TextLine::styled(foot, theme.second())),
                 false,
                 theme,
             );
-        }
-        Overlay::SkillConfirm(plan) => {
-            let lines = text_lines(&plan.preview(), panel_inside(area));
-            let footer = TextLine::styled(" Apply change?  y yes  n no ", theme.ask());
-            panel(frame, &mut screen.panel, "Review skill change", lines, Some(footer), true, theme);
         }
         Overlay::SavingSkill => {
             panel(
@@ -2142,6 +2338,12 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &mut Screen, theme: &Theme) {
             );
         }
         Overlay::Confirm(plan) => {
+            let details = screen.panel.program_details;
+            let mut lines = confirm_lines(plan, screen.home.as_deref(), panel_inside(area), theme, details);
+            if details {
+                let foot = TextLine::styled(" d back  esc back ", theme.second());
+                return panel(frame, &mut screen.panel, "Action details", lines, Some(foot), false, theme);
+            }
             // The question starts one column in from the corner.
             let foot = TextLine::from(vec![
                 Span::styled("╌", theme.gate_line()),
@@ -2149,9 +2351,10 @@ fn overlay(frame: &mut Frame, area: Rect, screen: &mut Screen, theme: &Theme) {
                 Span::styled(" y", theme.strong()),
                 Span::styled(" yes  ", theme.muted()),
                 Span::styled("n", theme.strong()),
-                Span::styled(" no ", theme.muted()),
+                Span::styled(" no  ", theme.muted()),
+                Span::styled("d", theme.strong()),
+                Span::styled(" details ", theme.muted()),
             ]);
-            let mut lines = confirm_lines(plan, screen.home.as_deref(), panel_inside(area), theme);
             if plan.can_review_globals() && !screen.offline {
                 lines.push(TextLine::styled("p  Review global packages first", theme.strong()));
             }

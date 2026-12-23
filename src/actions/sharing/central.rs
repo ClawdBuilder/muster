@@ -26,6 +26,9 @@ pub(super) struct Layout {
     requested: Vec<String>,
     existing: Option<String>,
     sites: Vec<Site>,
+    // Keep agent names and paths separate so a UI need not parse CLI warnings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    independent: Vec<(String, Vec<String>)>,
     // Filled only in a recovery preview. Each move must still be present
     // when the user confirms.
     #[serde(default)]
@@ -45,6 +48,35 @@ struct Journal {
     plan: Plan,
     master: String,
     link_ids: Vec<Option<String>>,
+}
+
+pub(crate) struct Migration<'a> {
+    pub mode: Mode,
+    pub existing: bool,
+    pub links: Vec<&'a str>,
+    pub direct: Vec<&'a str>,
+    pub separate: Vec<&'a str>,
+    pub originals: usize,
+    pub moves: usize,
+}
+
+impl Plan {
+    pub(crate) fn migration(&self) -> Option<Migration<'_>> {
+        let l = self.central.as_ref()?;
+        Some(Migration {
+            mode: l.mode,
+            existing: l.existing.is_some(),
+            links: l.sites.iter().filter(|s| s.link).map(|s| s.key.as_str()).collect(),
+            direct: l.sites.iter().filter(|s| !s.link).map(|s| s.key.as_str()).collect(),
+            separate: l.independent.iter().flat_map(|(_, names)| names.iter().map(String::as_str)).collect(),
+            originals: l.sites.iter().filter(|s| s.original.is_some()).count(),
+            moves: l.reverse.len(),
+        })
+    }
+
+    pub(crate) fn environment(&self) -> &str {
+        &self.environment
+    }
 }
 
 impl Layout {
@@ -84,6 +116,10 @@ impl Layout {
             lines.push(format!("Undo before editing with muster skills undo {}", p.id));
         }
         lines.push(format!("Possible readers   {}. Custom settings can add others.", p.readers.join(", ")));
+        lines.extend(self.independent.iter().map(|(path, _)| format!("Keep independent   {path}")));
+        if self.mode == Mode::Selective && p.readers.iter().any(|r| !p.roots.contains(r)) {
+            lines.push("Another agent may read a selected folder. Selective cannot enforce exclusions.".into());
+        }
         lines.extend(p.warnings.clone());
         lines.join("\n")
     }
@@ -172,7 +208,14 @@ pub fn centralize(sys: &dyn System, selector: &str, mode: Mode, keys: &[String])
     let mut requested = keys.to_vec();
     requested.sort();
     requested.dedup();
-    let mut layout = Layout { mode, requested: requested.clone(), existing: None, sites: vec![], reverse: vec![] };
+    let mut layout = Layout {
+        mode,
+        requested: requested.clone(),
+        existing: None,
+        sites: vec![],
+        independent: vec![],
+        reverse: vec![],
+    };
     let mut p = Plan {
         operation: Operation::Unchanged,
         id: String::new(),
@@ -323,7 +366,7 @@ pub fn centralize(sys: &dyn System, selector: &str, mode: Mode, keys: &[String])
         if other.agents.iter().any(|agent| readers.contains(agent)) {
             return Err(format!("Conflicting installation in {}. Compare the copies first.", other.folder));
         }
-        p.warnings.push(format!("Keep independent   {}", other.folder));
+        layout.independent.push((other.folder.clone(), other.agents.clone()));
     }
     if let Some(pref) = preference(sys, &f.name)? {
         if layout.sites.iter().any(|s| k.same(&s.path, &pref.source) && s.original.as_ref() == Some(&pref.source_id)) {
@@ -332,9 +375,6 @@ pub fn centralize(sys: &dyn System, selector: &str, mode: Mode, keys: &[String])
         if pref.digest != p.digest {
             p.warnings.push("The selected contents differ from the saved preference. Compare them first.".into());
         }
-    }
-    if mode == Mode::Selective && readers.iter().any(|r| !selected.contains(r)) {
-        p.warnings.push("Another agent may read a selected folder. Selective cannot enforce exclusions.".into());
     }
     if layout.existing.is_none() || !layout.sites.is_empty() {
         p.operation = Operation::Centralize;

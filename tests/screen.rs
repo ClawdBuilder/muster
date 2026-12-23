@@ -150,8 +150,8 @@ fn the_list_the_detail_and_the_summary_are_drawn() {
     // and the table keep their words.
     let rows = |seen: &str| seen.lines().filter(|line| !line.starts_with(" ■ ")).collect::<Vec<_>>().join("\n");
     assert!(!rows(&seen).contains("no version"), "only the summary counts them:\n{seen}");
-    let notes = seen.lines().find(|line| line.contains("  notes ")).expect("the script row");
-    assert_eq!(notes.split_whitespace().collect::<Vec<_>>(), ["notes", "-", "-"], "a script says nothing more");
+    let notes = seen.lines().find(|line| line.trim_start().starts_with("notes")).expect("the script row");
+    assert_eq!(notes.trim(), "notes", "a script needs no version placeholders");
     // One system only: it is in the header, not in a column.
     assert!(!seen.contains("SYSTEM"), "{seen}");
     assert!(seen.lines().next().is_some_and(|line| line.ends_with("windows")), "{seen}");
@@ -365,17 +365,23 @@ fn an_update_shows_the_exact_command_and_waits_for_yes() {
     for part in [
         " Update Codex CLI  0.166.0 → 0.173.0 ",
         "Command   npm install -g @openai/codex@latest",
-        r"Program   C:\Program Files\nodejs\npm.cmd",
+        "d details",
         "Run update?",
         "y yes",
         "n no",
     ] {
         assert!(seen.contains(part), "{part:?} is not in the confirmation:\n{seen}");
     }
-    // The command, executable and affected installation.
+    // The command and affected installation stay visible. Paths are optional.
     let inside = seen.lines().filter(|line| line.contains('╎') && !line.trim_matches([' ', '╎']).is_empty()).count();
-    assert_eq!(inside, 3, "{seen}");
+    assert_eq!(inside, 2, "{seen}");
     assert!(seen.contains("npm replaces the package @openai/codex"), "{seen}");
+    assert!(!seen.contains("npm.cmd"));
+    press(&mut screen, KeyCode::Char('d'));
+    let details = text(&mut screen, 120, 40);
+    assert!(details.contains(r"Program   C:\Program Files\nodejs\npm.cmd"), "{details}");
+    assert!(press(&mut screen, KeyCode::Char('y')).is_none());
+    press(&mut screen, KeyCode::Esc);
     // In a small window the command and the question are both still in sight.
     let small = text(&mut screen, 62, 12);
     assert!(small.contains("npm install -g @openai/codex@latest") && small.contains("Run update?"), "{small}");
@@ -518,8 +524,12 @@ fn muster_s_own_update_runs_inside_the_screen() {
     session.open_plan(&mut screen, Verb::Update);
     let seen = text(&mut screen, 120, 40);
     assert!(seen.contains("muster self-update"), "{seen}");
+    press(&mut screen, KeyCode::Char('d'));
+    let seen = text(&mut screen, 120, 40);
     assert!(seen.contains("Checks    Verifies SHA256SUMS and tests the new file before replacing."), "{seen}");
     assert!(seen.contains(r"Program   ~\.local\bin\muster.exe"), "{seen}");
+    press(&mut screen, KeyCode::Char('d'));
+    assert!(text(&mut screen, 120, 40).contains("Run update?"));
     let Some(Request::Run(plan)) = press(&mut screen, KeyCode::Char('y')) else {
         panic!("yes hands the plan to the loop")
     };
@@ -530,7 +540,8 @@ fn muster_s_own_update_runs_inside_the_screen() {
     let seen = text(&mut screen, 120, 40);
     assert!(seen.contains(" Update muster "), "{seen}");
     assert!(seen.contains("0:03 · ") && seen.contains("d details"), "{seen}");
-    assert!(seen.contains('━'), "{seen}");
+    // The fake download can finish before the first frame.
+    assert!(seen.contains('━') || seen.contains("100%"), "{seen}");
 
     let result = done.recv_timeout(Duration::from_secs(60)).expect("the action reports");
     session.complete(&mut screen, &plan, result, Duration::from_secs(4));
@@ -850,14 +861,13 @@ fn normal_states_are_quiet_and_only_what_needs_the_user_is_coloured() {
     let buffer = drawn(&mut screen, &dark, 130, 44);
     let (ink, second, muted) =
         (Color::Rgb(0xee, 0xf5, 0xf6), Color::Rgb(0xcf, 0xde, 0xe2), Color::Rgb(0xa0, 0xb4, 0xbd));
-    let (mint, ask, ask_fill) =
-        (Color::Rgb(0x79, 0xdf, 0xca), Color::Rgb(0xff, 0xcf, 0x81), Color::Rgb(0x38, 0x2c, 0x1c));
-    // "current" is plain text. "update" is an amber chip. A row with no
+    let (mint, ask, base) = (Color::Rgb(0x79, 0xdf, 0xca), Color::Rgb(0xff, 0xcf, 0x81), Color::Rgb(0x10, 0x17, 0x1c));
+    // Update text stands out without a block of extra colour. A row with no
     // version says nothing at all.
     let current = cell_at(&buffer, "current      itself");
     assert_eq!(current.fg, second);
     let behind = cell_at(&buffer, "update       npm");
-    assert_eq!((behind.fg, behind.bg), (ask, ask_fill));
+    assert_eq!((behind.fg, behind.bg), (ask, base));
     let rows: String = (0..40).flat_map(|y| (0..130).map(move |x| (x, y))).map(|at| buffer[at].symbol()).collect();
     assert!(!rows.contains("no version"), "only the summary on the last lines counts them");
     assert_eq!(cell_at(&buffer, "16 MB").fg, muted);
@@ -901,7 +911,7 @@ fn a_wide_window_lists_the_groups_and_puts_the_record_beside_the_list() {
     assert!(lines[1].matches('┬').count() == 2 && lines[37].matches('┴').count() == 2, "{seen}");
     let side: String = lines[4].chars().take(27).collect();
     assert!(side.starts_with("> Agents") && side.trim_end().ends_with('6'), "{seen}");
-    assert!(lines[5].trim_start().starts_with("4 update available"), "{seen}");
+    assert!(side.contains('!') && lines[5].trim_start().starts_with("Programs"), "{seen}");
     // The views and the notes are under the groups.
     assert!(seen.contains("  VIEWS") && seen.contains("  All                  23"), "{seen}");
     assert!(seen.contains("! Needs attention     8"), "{seen}");
@@ -963,7 +973,7 @@ fn a_reading_that_stopped_is_a_bar_on_the_rows_line_and_the_question_is_a_dashed
     session.open_plan(&mut screen, Verb::Update);
     let seen = text(&mut screen, 120, 40);
     assert!(seen.contains("┌ Update Codex CLI  0.166.0 → 0.173.0 ╌╌"), "{seen}");
-    assert!(seen.contains("└╌ Run update?  y yes  n no ╌"), "{seen}");
+    assert!(seen.contains("└╌ Run update?  y yes  n no  d details ╌"), "{seen}");
     // A notice does not wait: its edge is solid.
     assert!(press(&mut screen, KeyCode::Char('n')).is_none());
     find(&mut screen, "helm");
@@ -1022,14 +1032,11 @@ fn each_colour_depth_uses_only_its_own_colours() {
         // 24-bit: the palette of the design reference.
         let full = colours(screen, Theme { depth: Depth::Full, ground: Ground::Dark });
         assert!(full.iter().all(|colour| matches!(colour, Color::Rgb(..) | Color::Reset)));
-        for wanted in [
-            Color::Rgb(0x10, 0x17, 0x1c),
-            Color::Rgb(0xee, 0xf5, 0xf6),
-            Color::Rgb(0x79, 0xdf, 0xca),
-            Color::Rgb(0xff, 0xcf, 0x81),
-        ] {
+        for wanted in [Color::Rgb(0x10, 0x17, 0x1c), Color::Rgb(0xee, 0xf5, 0xf6), Color::Rgb(0xff, 0xcf, 0x81)] {
             assert!(full.contains(&wanted), "{wanted:?} is not used");
         }
+        // A modal dims the previous selection to keep focus on the decision.
+        assert_eq!(full.contains(&Color::Rgb(0x79, 0xdf, 0xca)), matches!(screen.overlay, Overlay::None));
         let light = colours(screen, Theme { depth: Depth::Full, ground: Ground::Light });
         assert!(light.contains(&Color::Rgb(0xf4, 0xf8, 0xf8)) && light.contains(&Color::Rgb(0x10, 0x17, 0x1c)));
         assert!(!light.contains(&Color::Rgb(0xee, 0xf5, 0xf6)), "no near-white text on the light background");
@@ -1321,7 +1328,7 @@ fn the_help_is_a_key_to_the_colours() {
     let dark = Theme { depth: Depth::Full, ground: Ground::Dark };
     let buffer = drawn(&mut screen, &dark, 120, 44);
     let word = cell_at(&buffer, "update            a newer");
-    assert_eq!((word.fg, word.bg), (Color::Rgb(0xff, 0xcf, 0x81), Color::Rgb(0x38, 0x2c, 0x1c)));
+    assert_eq!((word.fg, word.bg), (Color::Rgb(0xff, 0xcf, 0x81), Color::Rgb(0x15, 0x20, 0x27)));
     assert_eq!(cell_at(&buffer, "current           matches").fg, Color::Rgb(0xcf, 0xde, 0xe2));
     // The panel is only as wide as its text needs.
     let top = seen.lines().find(|line| line.contains(" Help ")).expect("the top edge");
@@ -1753,12 +1760,10 @@ fn the_recorded_regions_match_the_drawn_sidebar_and_the_list() {
     }
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "the groups follow one another");
 
-    // The hints join their group's region.
+    // An attention mark is part of the group rather than another row.
     let agents = group_click(&screen, "Agents");
-    assert!(agents.area.height >= 2, "the hints are part of the group's block");
-    let hints: String =
-        (0..agents.area.width).map(|w| buffer[(agents.area.x + w, agents.area.y + 1)].symbol()).collect();
-    assert!(hints.contains("update available"), "{hints:?}");
+    assert_eq!(agents.area.height, 1);
+    assert!((0..agents.area.width).any(|w| buffer[(agents.area.x + w, agents.area.y)].symbol() == "!"));
 
     // The views follow the groups, inside the sidebar, without overlap.
     let views: Vec<Click> = screen
@@ -1835,27 +1840,30 @@ fn skills_use_a_scrollable_local_plan_and_require_visible_confirmation() {
     let key = KeyCode::Char;
     run(&session, &mut screen, key('s'));
     let overview = text(&mut screen, 110, 30);
-    assert!(overview.contains("Search folders") && overview.contains("s share"), "{overview}");
+    assert!(!overview.contains("Search folders") && overview.contains("s copy"), "{overview}");
+    assert!(!overview.contains(source));
     press(&mut screen, key('d'));
     assert!(text(&mut screen, 110, 30).contains(source));
     press(&mut screen, KeyCode::Esc);
     press(&mut screen, key('f'));
     press(&mut screen, key('3'));
     run(&session, &mut screen, KeyCode::Enter);
-    assert!(text(&mut screen, 110, 30).contains("preferred source"));
+    assert!(text(&mut screen, 110, 30).contains("No files are copied"));
     press(&mut screen, key('n'));
     for cancel in [true, false] {
         run(&session, &mut screen, key('s'));
         press(&mut screen, key('s'));
         run(&session, &mut screen, key('3'));
         let preview = text(&mut screen, 140, 35);
-        assert!(preview.contains(copy), "{preview}");
+        assert!(!preview.contains(copy) && preview.contains("Independent copy"), "{preview}");
+        press(&mut screen, key('d'));
+        let details = text(&mut screen, 140, 35);
+        assert!(details.contains(copy) && details.contains("muster skills undo"), "{details}");
+        assert!(press(&mut screen, key('y')).is_none());
+        press(&mut screen, KeyCode::Esc);
         text(&mut screen, 55, 10);
         assert!(press(&mut screen, key('y')).is_none());
-        text(&mut screen, 60, 12);
-        assert!(press(&mut screen, key('y')).is_none());
-        press(&mut screen, KeyCode::End);
-        assert!(text(&mut screen, 60, 12).contains("y yes"));
+        assert!(text(&mut screen, 60, 12).contains("y apply"));
         assert!(sys.info(copy).is_err());
         if cancel {
             press(&mut screen, key('n'));
@@ -1914,18 +1922,112 @@ fn centralization_is_reviewed_and_obeys_the_scroll_gate() {
     let Some(Request::Skill(task)) = press(&mut screen, KeyCode::Enter) else { panic!() };
     screen.overlay = session.skill_task(task);
     let review = text(&mut screen, 130, 40);
-    assert!(
-        review.contains("Create master") && review.contains(".agents") && review.contains("Possible readers"),
-        "{review}"
-    );
-    text(&mut screen, 60, 12);
+    for visible in ["New master", ".agents", "May also be read", "Future agents", "Undo before editing"] {
+        assert!(review.contains(visible), "{review}");
+    }
+    assert!(!review.contains("muster skills undo"));
+    press(&mut screen, key('d'));
+    assert!(text(&mut screen, 130, 40).contains("muster skills undo"));
+    press(&mut screen, key('d'));
+    // Exercise the scroll gate even when a typical plan fits in eight lines.
+    let Overlay::SkillConfirm { plan, .. } = &mut screen.overlay else { panic!() };
+    let warning_count = plan.warnings.len();
+    plan.warnings.extend((0..10).map(|n| format!("Reader warning {n}")));
+    assert!(!text(&mut screen, 60, 12).contains("y apply"));
     assert!(press(&mut screen, key('y')).is_none());
     press(&mut screen, KeyCode::End);
-    text(&mut screen, 60, 12);
+    assert!(text(&mut screen, 60, 12).contains("Reader warning 9"));
+    let Overlay::SkillConfirm { plan, .. } = &mut screen.overlay else { panic!() };
+    plan.warnings.truncate(warning_count);
+    assert!(text(&mut screen, 60, 12).contains("y apply"));
     let Some(Request::Skill(confirm)) = press(&mut screen, key('y')) else { panic!() };
     screen.overlay = session.skill_task(confirm);
     let result = text(&mut screen, 120, 30);
     assert!(result.contains("Verified one master"), "{result}");
     assert_eq!(sys.info(src).unwrap().kind, FileKind::Link);
     sys.assert_clean();
+}
+
+#[test]
+fn matching_skill_rows_expand_and_selective_preview_names_every_reader() {
+    use muster::ui::skills::Task;
+    let mut sys = fixture("windows");
+    for dir in [".claude", ".codex", r".pi\agent"] {
+        sys.add_file(
+            &format!(r"C:\Users\sam\{dir}\skills\sample-helper\SKILL.md"),
+            "---\nname: sample-helper\n---\nSample.\n",
+        );
+    }
+    let (sys, session, mut screen) = loaded_from(sys);
+    text(&mut screen, 160, 40);
+    let (x, y) = middle(group_click(&screen, "Skills").area);
+    assert!(click_at(&mut screen, x, y));
+    let key = KeyCode::Char;
+    let count = |s: &Screen| s.visible().iter().filter(|&&i| s.items[i].name == "sample-helper").count();
+    assert_eq!(count(&screen), 1);
+    let list = text(&mut screen, 160, 40);
+    assert!(list.contains("sample-helper (3)") && list.contains("v copies"), "{list}");
+    assert!(list.contains("FOUND IN") && list.contains("Claude, Codex, Pi"), "{list}");
+    assert!(list.contains(&format!("{} items", screen.items.len() - 2)), "{list}");
+    press(&mut screen, key('v'));
+    assert_eq!(count(&screen), 3);
+    assert!(text(&mut screen, 160, 40).contains(&format!("{} items", screen.items.len())));
+    press(&mut screen, KeyCode::Down);
+    assert_eq!(screen.selected().unwrap().skill.as_ref().unwrap().agents, ["codex"]);
+    press(&mut screen, key('v'));
+    assert_eq!(count(&screen), 1);
+    let Some(Request::Skill(task)) = press(&mut screen, key('s')) else { panic!() };
+    screen.overlay = session.skill_task(task);
+    let overview = text(&mut screen, 60, 12);
+    assert!(overview.contains("3 identical copies"), "{overview}");
+    assert!(!overview.contains("Search folders"));
+    press(&mut screen, key('c'));
+    press(&mut screen, KeyCode::Down);
+    press(&mut screen, KeyCode::Enter);
+    let options = text(&mut screen, 60, 12);
+    assert!(options.contains("Included") && options.contains("Claude"), "{options}");
+    press(&mut screen, key(' '));
+    let Some(Request::Skill(task @ Task::Centralize(..))) = press(&mut screen, KeyCode::Enter) else { panic!() };
+    screen.overlay = session.skill_task(task);
+    let preview = text(&mut screen, 60, 12);
+    for s in ["Claude, Codex", "Pi", "Keep separate", "Muster data", "OpenCode", "y apply", "d details"] {
+        assert!(preview.contains(s), "{s}\n{preview}");
+    }
+    assert!(!preview.contains("Users") && !preview.contains("Recovery"));
+    press(&mut screen, key('d'));
+    assert!(text(&mut screen, 130, 40).contains("Preserve original"));
+    assert!(press(&mut screen, key('y')).is_none());
+    press(&mut screen, key('n'));
+    assert!(matches!(screen.overlay, Overlay::None));
+    let index = screen.items.iter().position(|i| i.name == "sample-helper").unwrap();
+    screen.items[index].status.word = StatusWord::UpdateAvailable;
+    assert_eq!(count(&screen), 2, "different statuses cannot be hidden");
+    sys.assert_clean();
+}
+
+#[test]
+fn colours_preview_live_cancel_and_support_hex_at_minimum_size() {
+    let (_, _, mut screen) = loaded("windows");
+    let dark = Theme { depth: Depth::Full, ground: Ground::Dark };
+    let key = KeyCode::Char;
+    let before = drawn(&mut screen, &dark, 60, 12);
+    press(&mut screen, key('t'));
+    assert!(text(&mut screen, 60, 12).contains("enter save"));
+    press(&mut screen, KeyCode::Right);
+    press(&mut screen, KeyCode::Right);
+    let black = drawn(&mut screen, &dark, 60, 12);
+    assert_eq!(black[(0, 0)].bg, Color::Rgb(9, 9, 9));
+    press(&mut screen, KeyCode::Down);
+    for c in "#70bbee".chars() {
+        press(&mut screen, key(c));
+    }
+    assert!(press(&mut screen, KeyCode::Enter).is_none());
+    assert!(text(&mut screen, 60, 12).contains("#70BBEE"));
+    let preview = drawn(&mut screen, &dark, 60, 12);
+    assert!(preview.content.iter().any(|c| c.fg == Color::Rgb(112, 187, 238) || c.bg == Color::Rgb(112, 187, 238)));
+    press(&mut screen, KeyCode::Esc);
+    assert_eq!(drawn(&mut screen, &dark, 60, 12), before);
+    press(&mut screen, key('t'));
+    press(&mut screen, key('r'));
+    assert!(matches!(press(&mut screen, KeyCode::Enter), Some(Request::SaveColours(_))));
 }

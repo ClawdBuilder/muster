@@ -2,6 +2,12 @@
 
 Released versions link to downloads and checksums. See [installation and upgrades](docs/installation.md) for setup instructions.
 
+## Unreleased
+
+- Preview a tool beside the list from 150 columns. Each sidebar group now takes one line. Reviews keep commands and warnings in view, with technical details under `d`.
+- Group matching skill installations. Press `v` to expand, `s` to compare and `c` to choose a shared layout. The review names the linked folders, separate copies and other possible readers.
+- Press `t` for a live colour preview. Save a background and custom accent, warning and error colours per environment.
+
 ## [0.5.0](https://github.com/ClawdBuilder/muster/releases/tag/v0.5.0) · 2026-12-24
 
 - Compare local copies from **Skills** with `s`, then `d`. The comparison separates text edits from line endings and can include the default WSL distribution. Run changes inside the environment that holds the files.

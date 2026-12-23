@@ -18,6 +18,8 @@
   <img src="docs/muster-tui.png" width="100%" alt="Muster's Windows inventory groups coding agents and programs. GitHub CLI is selected, with 2.106.1 installed and 2.108.0 available.">
 </picture>
 
+*The screenshots use sample data from this branch. Grouped skill rows and the colour picker are [unreleased](CHANGELOG.md#unreleased).*
+
 You installed Codex with npm, downloaded Helm by hand, and set up Pi with its own installer. Months later, which command updates each one?
 
 **Muster reads your existing PATH and installation records.** It groups coding agents, programs, skills and scripts in one terminal view, checks for updates, and shows the command it would run. You can keep using the tools and managers you already have.
@@ -47,10 +49,10 @@ The installers verify the release checksum and put the x86-64 executable in your
 Select **GitHub CLI** and press <kbd>u</kbd>. On this sample Windows machine, winget can install version 2.108.0. Muster checks what winget actually offers, so a newer upstream release alone won't trigger an update.
 
 <p align="center">
-  <img src="docs/review-update.png" width="660" alt="Review GitHub CLI 2.106.1 to 2.108.0. The confirmation shows the exact winget command, the executable path and an administrator prompt notice.">
+  <img src="docs/review-update.png" width="660" alt="Review GitHub CLI 2.106.1 to 2.108.0. The confirmation shows the winget command and warns about the administrator prompt.">
 </p>
 
-Press <kbd>y</kbd> to proceed or <kbd>n</kbd> to cancel. If the updater asks a question, answer it in the popup. For quieter updates, press <kbd>d</kbd> to see the output.
+Press <kbd>d</kbd> for paths and technical details. Back in the review, press <kbd>y</kbd> to proceed or <kbd>n</kbd> to cancel. If the updater asks a question, answer it in the popup. For quieter updates, press <kbd>d</kbd> to see the output.
 
 ![Live winget output in Muster shows the download, installer verification and elapsed time. The footer lists keys for history and hiding the popup.](docs/live-update.png)
 
@@ -58,11 +60,11 @@ Muster refreshes the inventory and shows the result. Press <kbd>d</kbd> for the 
 
 ## Compare, centralize and share agent skills
 
-**New in [0.5.0](https://github.com/ClawdBuilder/muster/releases/tag/v0.5.0).** You can compare and share skills locally. If you use Windows and WSL together, run `muster self-update` in both environments. Apply changes on the system that holds the files.
+**Using the same skill in Claude, Codex and Pi?** Muster groups installations with matching labels. Press <kbd>v</kbd> to see each copy, <kbd>s</kbd> to compare their files and <kbd>d</kbd> for the differences. Run changes on the system that holds the files.
 
-Select a skill in **Skills** and press <kbd>s</kbd> to compare its copies. Press <kbd>d</kbd> to see what changed, down to an edited instruction or a script. Windows can include the default WSL distro with `--wsl`.
+![Muster compares three identical copies of garden-check. Claude is selected and an upstream update is available.](docs/ui-compare.png)
 
-Want Claude and Codex to use the same files? Press <kbd>c</kbd> in the availability panel to [centralize a skill](docs/guide.md#centralize-a-skill). **Universal** keeps one master in `~/.agents/skills`. **Selective** keeps it in Muster’s data folder and links the personal folders you choose. Preview the readers and paths before confirming.
+Press <kbd>c</kbd> in the comparison to [centralize a skill](docs/guide.md#centralize-a-skill). **Universal** keeps one master in `~/.agents/skills`. **Selective** keeps it in Muster’s data folder. Choose folders with <kbd>Space</kbd>, then press <kbd>Enter</kbd> to review who may read the skill. Press <kbd>d</kbd> for exact paths and recovery instructions.
 
 For an [independent copy](docs/guide.md#compare-and-share), press <kbd>s</kbd> again. Edits stay local to each copy. Windows and WSL keep separate settings and recovery records.
 
@@ -72,6 +74,7 @@ Looking for upstream updates? Press <kbd>Enter</kbd> to see the result of the se
 
 | I want to… | In Muster |
 | --- | --- |
+| Change the colours | Press <kbd>t</kbd> to [try a background and custom colours](docs/guide.md#layout-and-colours). Enter saves the preview. Esc cancels. |
 | Find out which copy runs | Press <kbd>Enter</kbd> for paths, ownership and the evidence behind a version check. |
 | Keep a tool at its current version | Press <kbd>h</kbd> to [hold it](docs/guide.md#holds). Press again to release it. |
 | Review older Node.js versions | Press <kbd>v</kbd> on a grouped nvm row. On Linux or WSL, select an inactive version and press <kbd>p</kbd> to [review its global packages](docs/guide.md#nodejs-versions). |
