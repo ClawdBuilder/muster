@@ -1,11 +1,11 @@
 <h1 align="center">muster</h1>
 
-<p align="center"><strong>See which command-line tools you have, who installed them, and what needs an update.</strong></p>
+<p align="center"><strong>Find your command-line tools, check for updates and manage agent skills.</strong></p>
 
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#update-a-tool">Walkthrough</a> ·
-  <a href="#check-agent-skills">Skills</a> ·
+  <a href="#compare-centralize-and-share-agent-skills">Skills</a> ·
   <a href="docs/guide.md#keys">Keys</a> ·
   <a href="docs/guide.md#commands">Commands</a> ·
   <a href="#contributing">Contribute</a> ·
@@ -56,11 +56,17 @@ Press <kbd>y</kbd> to proceed or <kbd>n</kbd> to cancel. If the updater asks a q
 
 Muster refreshes the inventory and shows the result. Press <kbd>d</kbd> for the command and output. If Muster saved a previous copy, press <kbd>r</kbd> to review recovery. Press <kbd>Enter</kbd> to close the summary.
 
-## Check agent skills
+## Compare, centralize and share agent skills
 
-Copied a skill from GitHub months ago? Click **Skills** in the sidebar or press <kbd>Tab</kbd> to reach the group. Press <kbd>Enter</kbd> to see which agents share the folder and which files changed, including scripts and templates.
+**New in [0.5.0](https://github.com/ClawdBuilder/muster/releases/tag/v0.5.0).** You can compare and share skills locally. If you use Windows and WSL together, run `muster self-update` in both environments. Apply changes on the system that holds the files.
 
-Muster compares the whole folder with a known public source. **Update** means your copy matches an earlier published version. **Differs** means a recent match was missing, so check for local edits. Skill checks are read-only. [See supported agents and add a source](docs/guide.md#skills).
+Select a skill in **Skills** and press <kbd>s</kbd> to compare its copies. Press <kbd>d</kbd> to see what changed, down to an edited instruction or a script. Windows can include the default WSL distro with `--wsl`.
+
+Want Claude and Codex to use the same files? Press <kbd>c</kbd> in the availability panel to [centralize a skill](docs/guide.md#centralize-a-skill). **Universal** keeps one master in `~/.agents/skills`. **Selective** keeps it in Muster’s data folder and links the personal folders you choose. Preview the readers and paths before confirming.
+
+For an [independent copy](docs/guide.md#compare-and-share), press <kbd>s</kbd> again. Edits stay local to each copy. Windows and WSL keep separate settings and recovery records.
+
+Looking for upstream updates? Press <kbd>Enter</kbd> to see the result of the separate read-only check against a known public repository. [Check a skill you copied](docs/guide.md#checking-a-skill-you-copied).
 
 ## What else can I do?
 
@@ -89,6 +95,8 @@ The [catalog](docs/catalog.md) identifies tools such as Claude Code, Codex CLI, 
 ```sh
 muster list --kind agents         # Show coding agents
 muster list --kind skills         # Check installed skills
+muster skills show garden-check   # Compare copies of an example skill
+muster skills centralize garden-check --dry-run  # Preview the shared layout
 muster --offline list --json      # Read local information without online checks
 muster update gh                  # Review an update before running it
 muster hold fly --reason "Matches the Concourse server"
@@ -110,4 +118,4 @@ Found a tool that Muster missed? [Request tool support](https://github.com/Clawd
 
 For setup questions and bug reports, start with [Support](SUPPORT.md). Please [report security and privacy issues privately](SECURITY.md).
 
-[Changelog](CHANGELOG.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Design notes](docs/designs/scalable-cli-management.md) · [Jig design reference](docs/design-reference.md) · [MIT licence](LICENSE)
+[Changelog](CHANGELOG.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Design notes](docs/designs/scalable-cli-management.md) · [Skill design](docs/designs/skill-centralization.md) · [Jig design reference](docs/design-reference.md) · [MIT licence](LICENSE)

@@ -305,6 +305,98 @@ impl System for RealSystem {
         fs::create_dir_all(path)
     }
 
+    fn create_private_folder(&self, path: &str) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(path)
+        }
+        #[cfg(not(unix))]
+        fs::create_dir(path)
+    }
+
+    fn publish_folder(&self, from: &str, to: &str) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::fs::{CWD, RenameFlags, renameat_with};
+            Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+            if from.contains('\0') || to.contains('\0') {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+            let (from, to) = (wide(from), wide(to));
+            // SAFETY: both zero-terminated buffers live through this synchronous call.
+            if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    fn link_folder(&self, target: &str, link: &str) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(target, link)
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link)
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    fn directory_entry_id(&self, path: &str, link: bool) -> io::Result<String> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = fs::symlink_metadata(path)?;
+            if (if link { !meta.is_symlink() } else { !meta.is_dir() })
+                || meta.uid() != rustix::process::geteuid().as_raw()
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(format!("{}-{}", meta.dev(), meta.ino()))
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+            use windows_sys::Win32::Storage::FileSystem::{
+                BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
+            };
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)?;
+            let mut info = BY_HANDLE_FILE_INFORMATION::default();
+            // SAFETY: the open file owns the handle and info is writable for this call.
+            if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
+                || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0) != link
+            {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Ok(format!("{}-{}-{}", info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
     fn move_file(&self, from: &str, to: &str) -> io::Result<()> {
         let renamed = fs::rename(from, to);
         if renamed.is_ok() {

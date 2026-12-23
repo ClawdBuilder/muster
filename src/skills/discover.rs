@@ -16,7 +16,7 @@ use crate::system::{FileKind, System, resolve};
 /// How deep below a skills root categories may nest.
 const MAX_DEPTH: usize = 3;
 /// The entries of one folder looked at; more are ignored.
-const MAX_ENTRIES: usize = 128;
+pub(crate) const MAX_ENTRIES: usize = 128;
 /// Bound the walk even when a root holds only empty category trees.
 const MAX_CATEGORIES: usize = 512;
 /// The skills recorded in one scan; more are ignored.
@@ -33,7 +33,7 @@ const DESCRIPTION_LIMIT: usize = 400;
 
 /// One physical skill folder and the agents that offer it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Found {
+pub(crate) struct Found {
     /// The skill's name, from SKILL.md or the folder name.
     pub name: String,
     /// One display line about what the skill does.
@@ -76,13 +76,32 @@ struct Ctx<'a> {
     /// The real folders already walked, to stop loops and repeated walks.
     visited: HashSet<String>,
     raws: Vec<Raw>,
+    incomplete: bool,
 }
 
 /// Finds the skills in the user's own locations, in a fixed order.
 pub(super) fn scan(sys: &dyn System, dirs: &Dirs) -> Vec<Found> {
+    inventory(sys, dirs).found
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Root {
+    pub key: String,
+    pub folder: String,
+    pub readers: Vec<String>,
+    pub incomplete: bool,
+}
+
+pub(crate) struct Inventory {
+    pub found: Vec<Found>,
+    pub roots: Vec<Root>,
+    pub managed_roots: Vec<String>,
+}
+
+pub(crate) fn inventory(sys: &dyn System, dirs: &Dirs) -> Inventory {
     let kind = sys.kind();
     let home = dirs.home.as_deref();
-    let mut ctx = Ctx { sys, kind, visited: HashSet::new(), raws: Vec::new() };
+    let mut ctx = Ctx { sys, kind, visited: HashSet::new(), raws: Vec::new(), incomplete: false };
 
     // The user's own skill folders, in a fixed order.
     let mut sources: Vec<Source> = Vec::new();
@@ -105,13 +124,13 @@ pub(super) fn scan(sys: &dyn System, dirs: &Dirs) -> Vec<Found> {
         });
         plugin_jsons.push((kind.join(&base, "plugins/installed_plugins.json"), "claude"));
     }
+    if let Some(base) = agent_base(sys, kind, "PI_CODING_AGENT_DIR", home, ".pi/agent") {
+        sources.push(Source { root: kind.join(&base, "skills"), agent: "pi", managed: None, specials: &[] });
+    }
     if let Some(home) = home {
-        for (folder, agent) in [
-            (".pi/agent/skills", "pi"),
-            (".agents/skills", "Shared"),
-            (".hermes/skills", "hermes"),
-            (".cursor/skills", "cursor"),
-        ] {
+        for (folder, agent) in
+            [(".agents/skills", "Shared"), (".hermes/skills", "hermes"), (".cursor/skills", "cursor")]
+        {
             sources.push(Source { root: kind.join(home, folder), agent, managed: None, specials: &[] });
         }
     }
@@ -124,33 +143,107 @@ pub(super) fn scan(sys: &dyn System, dirs: &Dirs) -> Vec<Found> {
         });
     }
 
+    let mut roots = Vec::new();
     for source in &sources {
+        ctx.incomplete = false;
         walk_root(&mut ctx, source);
+        let key = source.agent.to_ascii_lowercase();
+        // These are possible readers, never proof of invocation. A root
+        // may have further readers via local configuration or a new agent.
+        let readers = match source.agent {
+            "Shared" => vec!["codex", "pi", "opencode", "antigravity"],
+            "claude" if home.is_some_and(|p| kind.same(&source.root, &kind.join(p, ".claude/skills"))) => {
+                vec!["claude", "opencode"]
+            }
+            other => vec![other],
+        };
+        roots.push(Root {
+            key,
+            folder: source.root.clone(),
+            readers: readers.into_iter().map(String::from).collect(),
+            incomplete: ctx.incomplete,
+        });
     }
+    let physical: Vec<_> = roots
+        .iter()
+        .map(|r| {
+            if !remote_unc(kind, &r.folder)
+                && let Ok((real, _)) = resolve(sys, &r.folder)
+            {
+                return kind.key(&real);
+            }
+            kind.key(&r.folder)
+        })
+        .collect();
+    for i in 0..roots.len() {
+        let readers: Vec<_> = roots
+            .iter()
+            .zip(&physical)
+            .filter(|(_, id)| **id == physical[i])
+            .flat_map(|(r, _)| r.readers.clone())
+            .collect();
+        for reader in readers {
+            if !roots[i].readers.contains(&reader) {
+                roots[i].readers.push(reader);
+            }
+        }
+    }
+    let mut managed_roots: Vec<_> =
+        sources.iter().flat_map(|s| s.specials.iter().map(|special| kind.join(&s.root, special))).collect();
     for (json, agent) in &plugin_jsons {
+        if let Some(plugins) = kind.parent(json) {
+            managed_roots.push(plugins);
+        }
         for root in plugin_skill_roots(sys, kind, json) {
+            managed_roots.push(root.clone());
             walk_root(&mut ctx, &Source { root, agent, managed: Some(agent), specials: &[] });
         }
     }
 
-    group(ctx.raws, kind)
+    let mut found = group(ctx.raws, kind);
+    for f in &mut found {
+        if f.managed_by.is_none() && managed_roots.iter().any(|managed| kind.is_under(&f.real, managed)) {
+            f.managed_by = Some("installer".into());
+        }
+    }
+    Inventory { found, roots, managed_roots }
 }
 
 /// The agent's own base folder: its env override, or the given home folder.
 fn agent_base(sys: &dyn System, kind: SystemKind, env_name: &str, home: Option<&str>, in_home: &str) -> Option<String> {
-    sys.env(env_name)
-        .filter(|value| kind.is_absolute(value))
-        .map(|value| kind.clean(&value))
-        .or_else(|| home.map(|home| kind.join(home, in_home)))
+    match sys.env(env_name).filter(|s| !s.is_empty()) {
+        Some(value) => {
+            (kind.is_absolute(&value) && !kind.components(&value).1.any(|p| p == "..")).then(|| kind.clean(&value))
+        }
+        None => home.map(|home| kind.join(home, in_home)),
+    }
 }
 
 /// Walks one skills root: the entries themselves and the categories below.
 fn walk_root(ctx: &mut Ctx<'_>, source: &Source) {
     if !ctx.kind.is_absolute(&source.root) || remote_unc(ctx.kind, &source.root) {
+        ctx.incomplete = true;
         return;
     }
-    let Ok((real_root, root_info)) = resolve(ctx.sys, &source.root) else { return };
+    let Ok((real_root, root_info)) = resolve(ctx.sys, &source.root) else {
+        // Absence must be distinguishable from a broken or inaccessible parent.
+        let (mut current, parts) = ctx.kind.components(&source.root);
+        ctx.incomplete = true;
+        for part in parts {
+            current = ctx.kind.join(&current, part);
+            match ctx.sys.info(&current) {
+                Ok(i) if i.kind == FileKind::Folder => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    ctx.incomplete = false;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        return;
+    };
     if root_info.kind != FileKind::Folder || remote_unc(ctx.kind, &real_root) {
+        ctx.incomplete = true;
         return;
     }
     // A second agent can be configured to read the same physical root.
@@ -172,18 +265,27 @@ fn walk_entries(
     specials: &'static [&'static str],
 ) {
     if depth > MAX_DEPTH || ctx.raws.len() >= MAX_SKILLS || ctx.visited.len() >= MAX_CATEGORIES {
+        ctx.incomplete = true;
         return;
     }
     let kind = ctx.kind;
-    let Ok((real, info)) = resolve(ctx.sys, folder) else { return };
+    let Ok((real, info)) = resolve(ctx.sys, folder) else {
+        ctx.incomplete = true;
+        return;
+    };
     if info.kind != FileKind::Folder || remote_unc(kind, &real) || !ctx.visited.insert(kind.key(&real)) {
         return;
     }
-    let Ok(mut names) = ctx.sys.list(folder) else { return };
+    let Ok(mut names) = ctx.sys.list(folder) else {
+        ctx.incomplete = true;
+        return;
+    };
+    ctx.incomplete |= names.len() > MAX_ENTRIES;
     names.sort();
     names.truncate(MAX_ENTRIES);
     for name in names {
         if ctx.raws.len() >= MAX_SKILLS {
+            ctx.incomplete = true;
             return;
         }
         let is_special = depth == 0 && specials.iter().any(|special| kind.name_key(special) == kind.name_key(&name));
@@ -192,25 +294,42 @@ fn walk_entries(
         }
         let managed = if is_special { Some(agent) } else { managed };
         let path = kind.join(folder, &name);
-        let Ok(info) = ctx.sys.info(&path) else { continue };
+        let Ok(info) = ctx.sys.info(&path) else {
+            ctx.incomplete = true;
+            continue;
+        };
         match info.kind {
             FileKind::Link => {
-                let Ok((real, real_info)) = resolve(ctx.sys, &path) else { continue };
-                if real_info.kind != FileKind::Folder || remote_unc(kind, &real) {
+                let Ok((real, real_info)) = resolve(ctx.sys, &path) else {
+                    ctx.incomplete = true;
+                    continue;
+                };
+                if remote_unc(kind, &real) {
+                    ctx.incomplete = true;
                     continue;
                 }
-                if has_skill_md(ctx.sys, kind, &real) {
+                if real_info.kind != FileKind::Folder {
+                    continue;
+                }
+                if has_skill_md(ctx, &real) {
                     record(ctx, &path, &real, agent, managed);
                 } else if depth < MAX_DEPTH && kind.is_under(&real, real_root) {
                     walk_entries(ctx, &path, real_root, depth + 1, managed, agent, specials);
+                } else {
+                    ctx.incomplete = true;
                 }
             }
             FileKind::Folder => {
-                if has_skill_md(ctx.sys, kind, &path) {
-                    let Ok((real, _)) = resolve(ctx.sys, &path) else { continue };
+                if has_skill_md(ctx, &path) {
+                    let Ok((real, _)) = resolve(ctx.sys, &path) else {
+                        ctx.incomplete = true;
+                        continue;
+                    };
                     record(ctx, &path, &real, agent, managed);
                 } else if depth < MAX_DEPTH {
                     walk_entries(ctx, &path, real_root, depth + 1, managed, agent, specials);
+                } else {
+                    ctx.incomplete = true;
                 }
             }
             _ => {}
@@ -220,21 +339,31 @@ fn walk_entries(
 
 /// Records one path to a skill and reads its SKILL.md.
 fn record(ctx: &mut Ctx<'_>, folder: &str, real: &str, agent: &'static str, managed: Option<&'static str>) {
-    let (name, description) = read_skill(ctx.sys, ctx.kind, folder);
+    let (name, description) = read_skill(ctx.sys, ctx.kind, folder).unwrap_or_else(|| {
+        ctx.incomplete = true;
+        (display_name(&ctx.kind.file_name(folder)), String::new())
+    });
     ctx.raws.push(Raw { folder: folder.to_string(), real: real.to_string(), agent, managed, name, description });
 }
 
 /// Read only a plain skill manifest. A linked folder is resolved separately.
-fn has_skill_md(sys: &dyn System, kind: SystemKind, folder: &str) -> bool {
-    sys.info(&kind.join(folder, "SKILL.md")).is_ok_and(|info| info.kind == FileKind::File)
+fn has_skill_md(ctx: &mut Ctx<'_>, folder: &str) -> bool {
+    match ctx.sys.info(&ctx.kind.join(folder, "SKILL.md")) {
+        Ok(info) if info.kind == FileKind::File => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        _ => {
+            ctx.incomplete = true;
+            false
+        }
+    }
 }
 
 /// A skill's name and description: the YAML frontmatter of its SKILL.md, or
 /// a fallback when there is none or it does not parse.
-fn read_skill(sys: &dyn System, kind: SystemKind, folder: &str) -> (String, String) {
+fn read_skill(sys: &dyn System, kind: SystemKind, folder: &str) -> Option<(String, String)> {
     let fallback = display_name(&kind.file_name(folder));
     let path = kind.join(folder, "SKILL.md");
-    let Some(bytes) = sys.read(&path, READ_LIMIT).ok() else { return (fallback, String::new()) };
+    let bytes = sys.read(&path, READ_LIMIT).ok()?;
     let text = String::from_utf8_lossy(&bytes);
     let (mut name, mut description, mut body) = (None, None, None);
     if let Some((yaml, rest)) = split_frontmatter(&text) {
@@ -252,7 +381,7 @@ fn read_skill(sys: &dyn System, kind: SystemKind, folder: &str) -> (String, Stri
         name.unwrap_or_else(|| first_heading(body).map(|line| clean_text(&line, NAME_LIMIT)).unwrap_or(fallback));
     let description = description
         .unwrap_or_else(|| first_body_line(body).map(|line| clean_text(&line, DESCRIPTION_LIMIT)).unwrap_or_default());
-    (name, description)
+    Some((name, description))
 }
 
 /// Splits the YAML frontmatter between the opening `---` and a closing `---`

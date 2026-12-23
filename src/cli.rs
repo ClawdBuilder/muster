@@ -20,14 +20,13 @@ use crate::wsl;
 #[command(
     name = "muster",
     version,
-    about = "Shows what is installed, what has an update, and lets you update or remove it.",
-    long_about = "Shows what is installed on this machine, what has an update, and lets you update or remove it.\n\n\
-                  With no command, muster opens its screen. When the output is not a terminal it prints the list.\n\
-                  It updates and removes through each item's own command or the manager that installed it (mise, npm,\n\
-                  uv tool, cargo install, winget on Windows). It can hand a program copied by hand to winget (Windows)\n\
-                  or mise (adopt), hold a row at its version (hold, unhold, holds), put back what it moved aside\n\
-                  (restore), and update itself (self-update).\n\n\
-                  muster reads what already exists. It runs only programs it has identified, and it asks before every action."
+    about = env!("CARGO_PKG_DESCRIPTION"),
+    long_about = "Inspect and update command-line tools and manage agent skills.\n\n\
+                  Run muster in a terminal for the interactive inventory. Redirect output or use list to print it.\n\
+                  Review the owner and proposed command before updating, removing or adopting a tool.\n\
+                  Use skills show to compare copies, skills share for an independent copy, or skills centralize\n\
+                  to keep a single master. Run changes inside the environment that owns the files.\n\n\
+                  Use restore for programs and skills history for skill recovery."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -99,6 +98,11 @@ pub enum Command {
     Holds,
     /// Update muster itself to the newest release.
     SelfUpdate,
+    /// Compare, share, centralize and recover local agent skills.
+    Skills {
+        #[command(subcommand)]
+        command: crate::skills::command::Command,
+    },
     /// Show where the catalog files are and check them.
     Catalog,
 }
@@ -195,6 +199,9 @@ pub fn run(
         Some(Command::SelfUpdate) => {
             actions::check_offline(options, Verb::Update)?;
             self_update(sys.as_ref(), out, prompter).map(|()| 0)
+        }
+        Some(Command::Skills { command }) => {
+            crate::skills::command::run(command, sys.as_ref(), cli.wsl, out, prompter).map(|()| 0)
         }
         Some(Command::Catalog) => {
             let (text, passed) = catalog_report(&catalog, &dirs);

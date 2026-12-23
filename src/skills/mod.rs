@@ -1,8 +1,11 @@
 //! Read-only skill inventory. A name chooses a candidate, never a verdict.
 //! Network requests use only the built-in public catalog or explicit settings.
 
+pub mod command;
 mod compare;
-mod discover;
+pub mod coverage;
+pub(crate) mod discover;
+pub(crate) mod tree;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

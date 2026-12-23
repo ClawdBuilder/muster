@@ -9,13 +9,12 @@ use serde::Deserialize;
 use sha1::{Digest, Sha1};
 
 use super::Job;
+use super::tree::{self, MAX_FILES};
 use crate::checks::Event;
 use crate::model::{Status, StatusWord};
-use crate::system::{FileKind, System};
+use crate::system::System;
 
 type Snapshot = BTreeMap<String, String>;
-const MAX_FILES: usize = 512;
-const MAX_BYTES: usize = 32 * 1024 * 1024;
 const INCOMPLETE: &str = "Could not read a complete GitHub tree. Try again later.";
 
 fn blob(bytes: &[u8]) -> String {
@@ -27,50 +26,15 @@ fn blob(bytes: &[u8]) -> String {
 
 /// Keep the original digest too. Normalize CRLF only for text files.
 fn local(sys: &dyn System, root: &str) -> Option<Local> {
-    let kind = sys.kind();
     let mut result = BTreeMap::new();
-    let mut stack = vec![(root.to_owned(), String::new())];
-    let mut entries = 0;
-    let mut remaining = MAX_BYTES;
-    while let Some((folder, prefix)) = stack.pop() {
-        if sys.info(&folder).ok()?.kind != FileKind::Folder {
-            return None;
+    tree::walk(sys, root, |name, bytes, _| {
+        if let Some(bytes) = bytes {
+            let lf = tree::lf_text(bytes).map(|text| blob(text.as_bytes()));
+            result.insert(name, (blob(bytes), lf));
         }
-        for name in sys.list(&folder).ok()? {
-            entries += 1;
-            if entries > MAX_FILES
-                || matches!(name.as_str(), "" | "." | "..")
-                || name.contains(['/', '\\', ':'])
-                || name.chars().any(char::is_control)
-            {
-                return None;
-            }
-            let absolute = kind.join(&folder, &name);
-            let relative = format!("{prefix}{name}");
-            let info = sys.info(&absolute).ok()?;
-            match info.kind {
-                FileKind::Folder if relative.matches('/').count() < 12 => {
-                    stack.push((absolute, format!("{relative}/")));
-                }
-                FileKind::File if info.size <= remaining as u64 => {
-                    let bytes = sys.read(&absolute, info.size as usize + 1).ok()?;
-                    if bytes.len() as u64 != info.size {
-                        return None;
-                    }
-                    remaining -= bytes.len();
-                    let lf = if !bytes.contains(&0) && bytes.windows(2).any(|p| p == b"\r\n") {
-                        std::str::from_utf8(&bytes).ok().map(|s| blob(s.replace("\r\n", "\n").as_bytes()))
-                    } else {
-                        None
-                    };
-                    result.insert(relative, (blob(&bytes), lf));
-                }
-                // Never follow a nested link or treat an omitted file as a match.
-                _ => return None,
-            }
-        }
-    }
-    result.contains_key("SKILL.md").then_some(result)
+    })
+    .ok()?;
+    Some(result)
 }
 
 type Local = BTreeMap<String, (String, Option<String>)>;

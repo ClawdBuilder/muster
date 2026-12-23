@@ -7,6 +7,7 @@
 mod popup;
 pub mod result;
 use result::{ActionResult, Page};
+pub mod skills;
 pub mod theme;
 pub mod view;
 
@@ -104,6 +105,9 @@ pub struct Group {
 pub enum Overlay {
     #[default]
     None,
+    Skills(Box<skills::Panel>),
+    SkillConfirm(Box<actions::sharing::Plan>),
+    SavingSkill,
     Checking {
         title: String,
     },
@@ -184,6 +188,7 @@ pub struct Mouse {
 /// What a key asks of the loop.
 #[derive(Clone, Debug)]
 pub enum Request {
+    Skill(skills::Task),
     Quit,
     Refresh,
     /// Work out the action for the selected row and show it.
@@ -601,6 +606,9 @@ impl Screen {
     /// Acts on one key. Returns what the loop has to do, when the key asks
     /// for more than a change of the screen.
     pub fn on_key(&mut self, key: KeyEvent) -> Option<Request> {
+        if matches!(self.overlay, Overlay::SavingSkill) {
+            return None;
+        }
         // While an updater owns the keyboard, none of its keystrokes may
         // trigger a second action or close Muster.
         if let Overlay::Running { console, details, has_command, .. } = &mut self.overlay {
@@ -631,7 +639,7 @@ impl Screen {
                 scroll.top = top.min(scroll.last);
                 return None;
             }
-            if (matches!(self.overlay, Overlay::Confirm(_))
+            if (matches!(self.overlay, Overlay::Confirm(_) | Overlay::SkillConfirm(_))
                 || matches!(&self.overlay, Overlay::Result(r) if r.page == Page::ConfirmRestore))
                 && matches!(key.code, KeyCode::Char('y' | 'Y'))
                 && scroll.top < scroll.last
@@ -640,6 +648,16 @@ impl Screen {
             }
         }
         match std::mem::take(&mut self.overlay) {
+            Overlay::Skills(panel) => return panel.key(self, key.code),
+            Overlay::SavingSkill => unreachable!(),
+            Overlay::SkillConfirm(plan) => {
+                match key.code {
+                    KeyCode::Char('y' | 'Y') => return Some(Request::Skill(skills::Task::Apply(plan))),
+                    KeyCode::Esc | KeyCode::Char('n' | 'N') => {}
+                    _ => self.overlay = Overlay::SkillConfirm(plan),
+                }
+                return None;
+            }
             Overlay::Checking { title } => match key.code {
                 KeyCode::Char('q') => return Some(Request::Quit),
                 KeyCode::Esc => return None,
@@ -788,10 +806,16 @@ impl Screen {
                 self.expanded = !self.expanded && self.selected().is_some();
                 self.detail_top = 0;
             }
+            KeyCode::Char('s') if self.selected().is_some_and(|i| i.kind == Kind::Skill) => {
+                let item = self.selected()?;
+                let local = self.system.as_ref() == Some(&item.system);
+                let selector = if local { item.paths.found.clone() } else { item.name.clone() };
+                return Some(Request::Skill(skills::Task::Show { selector, local }));
+            }
             KeyCode::Char('u' | 'x' | 'a' | 'h') | KeyCode::Delete
                 if self.selected().is_some_and(|item| item.kind == Kind::Skill) =>
             {
-                self.message = Some("Skills are read-only. Press Enter to review details.".into());
+                self.message = Some("Press s for skill availability, differences and sharing.".into());
             }
             KeyCode::Char('v') => self.toggle_versions(),
             KeyCode::Char('p') if self.selected().and_then(|i| self.node_parent(i)).is_some() => {
@@ -1314,10 +1338,15 @@ fn event_loop(
             stale = true;
         }
         if let Some(rx) = preparation.take()
-            && matches!(screen.overlay, Overlay::Checking { .. })
+            && matches!(screen.overlay, Overlay::Checking { .. } | Overlay::SavingSkill)
         {
             match rx.try_recv() {
                 Ok(overlay) => {
+                    if matches!(screen.overlay, Overlay::SavingSkill) {
+                        screen.scanning = true;
+                        screen.wsl_pending = session.with_wsl;
+                        inbox = session.load();
+                    }
                     screen.overlay = overlay;
                     stale = true;
                 }
@@ -1388,6 +1417,20 @@ fn event_loop(
                 inbox = session.load();
             }
             Some(Request::Plan(verb)) => preparation = session.begin_plan(screen, verb),
+            Some(Request::Skill(task)) => {
+                let worker = session.clone();
+                let (tx, rx) = mpsc::channel();
+                screen.panel = PanelScroll::default();
+                screen.overlay = if matches!(task, skills::Task::Apply(_)) {
+                    Overlay::SavingSkill
+                } else {
+                    Overlay::Checking { title: "Checking skill folders".into() }
+                };
+                thread::spawn(move || {
+                    let _ = tx.send(worker.skill_task(task));
+                });
+                preparation = Some(rx);
+            }
             Some(Request::Hold) => session.toggle_hold(screen),
             Some(Request::Restore(entry)) => {
                 screen.overlay = Overlay::Result(Box::new(session.restore(&entry)));

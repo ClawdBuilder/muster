@@ -26,6 +26,7 @@ pub mod log;
 mod npm_globals;
 pub mod own;
 pub mod restore;
+pub mod sharing;
 
 /// What the probe knows about an identified file when it offers actions.
 pub struct Offer<'a> {
@@ -468,7 +469,7 @@ fn running_from(sys: &dyn System, item: &Item) -> Vec<u32> {
 /// the program is running.
 pub fn plan(sys: &dyn System, catalog: &Catalog, dirs: &Dirs, item: &Item, verb: Verb) -> Result<Plan, String> {
     if item.kind == Kind::Skill {
-        return Err("Skills are read-only. Open the skill details to review its source.".into());
+        return Err("Use muster skills show to compare copies. Program actions do not apply to skills.".into());
     }
     if verb == Verb::Adopt {
         return adopt::plan(sys, catalog, dirs, item, None);

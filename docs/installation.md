@@ -49,14 +49,16 @@ Set these environment variables before running the installer.
 | Variable | Effect |
 | --- | --- |
 | `MUSTER_INSTALL_DIR` | Choose a different installation directory. |
-| `MUSTER_VERSION` | Choose a specific tag, such as `v0.4.0`. The default is the latest published release. |
+| `MUSTER_VERSION` | Choose a specific tag, such as `v0.5.0`. The default is the latest published release. |
 | `MUSTER_NO_MODIFY_PATH` | On Windows, set to `1` to leave your PATH unchanged. |
 
 ## Updating and uninstalling
 
 Run `muster self-update` or press `u` on the Muster row. After you confirm, Muster checks the release, verifies the downloaded file against `SHA256SUMS` and runs the new executable to check its version before replacing the old one. Reopen Muster to use the new version. For a version older than 0.1.3, run the install script again.
 
-To uninstall, run `muster restore` first and recover any moved files you want to keep. Delete the executable from the installation directory. You can also remove the [settings and data directories](guide.md#files) when you no longer need the restore folder or action history.
+Before uninstalling, use `muster restore` to recover any programs you want back. If you used [skill centralization](guide.md#centralize-a-skill), check `muster skills history` and undo any migrations you want to reverse **before** deleting the executable.
+
+**Keep your skill files.** Universal masters live under `~/.agents/skills`. Selective masters live in the [Muster data directory](guide.md#files), alongside a separate `skill-shares` folder containing recovery records and preserved originals. Deleting the data directory can break links, destroy the only active copy or remove your recovery options. Removing the executable alone leaves those folders intact.
 
 ## Building from source
 
@@ -76,5 +78,7 @@ cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
+
+The [skill migration tests](../tests/centralize.rs) simulate interruptions. The [native sharing tests](../tests/sharing.rs) create temporary homes and exercise real directory links. Run the checks in a location that permits directory links.
 
 The inventory tests use [sample machines](../tests/fixtures). The [terminal tests](../tests/terminal.rs) also launch real child processes in a pseudoterminal to check prompts, resizing and exit codes without updating any installed tools.

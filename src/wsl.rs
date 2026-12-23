@@ -140,3 +140,33 @@ pub(crate) fn read_list(sys: &dyn System, offline: bool, kind: Option<Kind>) -> 
         }
     }
 }
+
+/// A separate protocol keeps tree contents out of list --json and normal scans.
+pub(crate) const SKILL_MARKER: &str = "muster-skill-snapshot 1";
+pub(crate) const SKILL_LIMIT: usize = 4 * 1024 * 1024;
+
+pub(crate) fn valid_key(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub(crate) fn skill_snapshot(sys: &dyn System, key: &str) -> Result<Vec<crate::skills::coverage::Candidate>, String> {
+    const UNKNOWN: &str = "WSL comparison unavailable. Check the distro and its Muster version. No changes requested.";
+    if sys.kind() != SystemKind::Windows || !valid_key(key) {
+        return Err(UNKNOWN.into());
+    }
+    let program = Dirs::read(sys).expand("{systemroot}/System32/wsl.exe").filter(|p| exists(sys, p)).ok_or(UNKNOWN)?;
+    let args =
+        ["-e".into(), "sh".into(), "-c".into(), format!("{LOGIN_SHELL}'muster --offline skills snapshot {key}'")];
+    let output = sys
+        .run(&RunRequest { program: &program, args: &args, time_limit: TIME_LIMIT, output_cap: SKILL_LIMIT + 1024 })
+        .map_err(|_| UNKNOWN)?;
+    if output.timed_out || output.code != Some(0) || output.stdout.len() >= SKILL_LIMIT + 1024 {
+        return Err(UNKNOWN.into());
+    }
+    let text = std::str::from_utf8(&output.stdout).map_err(|_| UNKNOWN)?;
+    let mut lines = text.lines();
+    if !lines.any(|l| l.trim() == SKILL_MARKER) {
+        return Err(UNKNOWN.into());
+    }
+    serde_json::from_str(lines.next().ok_or(UNKNOWN)?).map_err(|_| UNKNOWN.into())
+}

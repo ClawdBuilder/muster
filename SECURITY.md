@@ -26,3 +26,9 @@ For ordinary installation errors or feature requests, use [Support](SUPPORT.md).
 Start with the [latest stable release](https://github.com/ClawdBuilder/muster/releases/latest) when it is safe to reproduce an issue. Reports about older versions or the development branch are welcome. Include the affected version even if you cannot retest it. This project does not promise backports to older releases.
 
 Muster can run version probes and, after confirmation, invoke external managers and updaters. Review local catalog entries and the proposed command before trusting them. The [installation guide](docs/installation.md) explains how to check release files against `SHA256SUMS`. The Windows binary is unsigned.
+
+## Skill sharing
+
+Report unexpected writes, replaced links or unapproved exposure to other agents privately. Use invented names and text to demonstrate a problem. Skill comparisons can include private file excerpts. Avoid posting their full output or recovery records.
+
+A shared master is writable through its links. Confirm who may read the folder and review scripts before sharing. See [skill centralization](docs/guide.md#centralize-a-skill) for the difference between shared discovery and selective links.

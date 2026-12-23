@@ -1,9 +1,9 @@
 [package]
 name = "muster"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.100"
-description = "Shows what is installed on a machine, what has an update, and lets you update or remove it."
+description = "Inspect and update command-line tools, compare agent skills and manage shared copies on Windows, Linux and WSL."
 readme = "README.md"
 license = "MIT"
 repository = "https://github.com/ClawdBuilder/muster"
@@ -40,6 +40,12 @@ vt100 = "0.18.1"
 # about 100 MB, and each rebuild left another copy in target/.
 [profile.dev]
 debug = "line-tables-only"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
 
 [profile.release]
 opt-level = "s"
