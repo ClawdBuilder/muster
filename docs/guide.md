@@ -21,7 +21,7 @@ A package's latest applicable version can differ from the newest release on its 
 
 ## Skills
 
-Use **Skills** to see what your agents can use and which copies have changed upstream. Press **Enter** for the description, agents, folder, verified source and names of changed files. Search with `/` to find a skill by purpose or agent. The inventory is read-only. Muster never runs a skill's scripts or updates its files.
+Use **Skills** to see what your agents can use and which copies have changed upstream. Press **Enter** for the description, agents, folder, verified source and names of changed files. Search with `/` to find a skill by purpose or agent. Scanning and upstream checks are read-only. Muster never runs a skill's scripts. Press `s` to [compare copies and preview changes](#compare-and-share).
 
 Muster looks for `SKILL.md` in the user skill directories for Codex, Claude Code, Pi, OpenCode, Hermes and Cursor, in `~/.agents/skills` and in plugins listed in Codex and Claude installation records. It skips project directories. A **Shared** label means the skill lives in the shared directory. It does not establish which agents have loaded it.
 

@@ -46,6 +46,7 @@ fn universal_centralizes_into_agents_and_undo_restores_both_copies() {
     assert_eq!(sys.text_of(&format!("{SOURCE}/SKILL.md")).as_deref(), Some(DOC));
     assert!(sys.info(SOURCE).unwrap().link_target.is_some());
     assert!(sys.info(CODEX).is_err());
+    assert!(centralize(&sys, CODEX, Mode::Universal, &[]).unwrap().unchanged());
     let revert = undo(&sys, &p.id).unwrap();
     apply(&sys, &revert).unwrap();
     assert!(sys.info(MASTER).is_err());
@@ -53,6 +54,21 @@ fn universal_centralizes_into_agents_and_undo_restores_both_copies() {
     assert_eq!(sys.text_of(&format!("{SOURCE}/SKILL.md")).as_deref(), Some(DOC));
     assert_eq!(sys.text_of(&format!("{CODEX}/SKILL.md")).as_deref(), Some(DOC));
     assert!(undo(&sys, &p.id).is_err());
+    sys.assert_clean();
+}
+
+#[test]
+fn retired_path_never_selects_a_replacement_master_with_identical_files() {
+    let mut sys = machine(Linux);
+    sys.add_file(&format!("{CODEX}/SKILL.md"), DOC);
+    let plan = centralize(&sys, SOURCE, Mode::Universal, &[]).unwrap();
+    apply(&sys, &plan).unwrap();
+    let original = sys.folder_id(MASTER).unwrap();
+    sys.delete(MASTER);
+    sys.add_file(&format!("{MASTER}/SKILL.md"), DOC);
+    assert_ne!(sys.folder_id(MASTER).unwrap(), original);
+    assert!(centralize(&sys, CODEX, Mode::Universal, &[]).is_err());
+    assert!(sys.info(CODEX).is_err());
     sys.assert_clean();
 }
 
@@ -195,6 +211,7 @@ fn windows_universal_migration_round_trips() {
     assert_eq!(sys.text_of(&Windows.join(&source, "SKILL.md")).as_deref(), Some(DOC));
     assert!(sys.info(&source).unwrap().link_target.is_some());
     assert!(sys.info(&codex).is_err());
+    assert!(centralize(&sys, &codex, Mode::Universal, &[]).unwrap().unchanged());
     let revert = undo(&sys, &p.id).unwrap();
     apply(&sys, &revert).unwrap();
     assert!(sys.info(&p.destination).is_err());

@@ -133,8 +133,18 @@ fn locate<'a>(sys: &dyn System, inv: &'a Inventory, selector: &str, mode: Mode) 
     {
         return Ok(f);
     }
-    if let Ok(f) = find(sys, inv, selector, None) {
-        return Ok(f);
+    let result = find(sys, inv, selector, None);
+    if result.is_ok() {
+        return result;
+    }
+    // A personal copy that now uses shared discovery has no link at its old
+    // path. Resolve a repeat request only via its completed local journal.
+    if mode == Mode::Universal
+        && k.is_absolute(selector)
+        && absent(sys, selector)?
+        && let Some((master, _)) = migrated_master(sys, selector, None)?
+    {
+        return inv.found.iter().find(|f| k.same(&f.real, &master)).ok_or_else(|| LOST.into());
     }
     // Universal may start from identical copies. Never resolve an ambiguous
     // choice this way for a selective placement or a lost preferred source.
@@ -147,7 +157,7 @@ fn locate<'a>(sys: &dyn System, inv: &'a Inventory, selector: &str, mode: Mode) 
             }
         }
     }
-    find(sys, inv, selector, None)
+    result
 }
 
 /// Universal consolidates matching personal copies into the shared search
@@ -199,7 +209,8 @@ pub fn centralize(sys: &dyn System, selector: &str, mode: Mode, keys: &[String])
     let shared = root(&inv, "shared")?;
     let master = master_path(sys, &dirs, &inv, mode, &leaf)?;
     let already = k.same(&f.real, &master);
-    if !dirs.in_home(&f.real) || !k.same(&guard(sys, &dirs, &f.real, false)?.0, &f.real) {
+    let (source_path, source_id) = guard(sys, &dirs, &f.real, false)?;
+    if !k.same(&source_path, &f.real) {
         return Err(MANAGED.into());
     }
     let tree = Tree::read(sys, &f.real)?;
@@ -207,7 +218,7 @@ pub fn centralize(sys: &dyn System, selector: &str, mode: Mode, keys: &[String])
         return Err(MANAGED.into());
     }
     p.digest = tree.digest();
-    p.source_id = guard(sys, &dirs, &f.real, false)?.1;
+    p.source_id = source_id;
     p.destination = master.clone();
     p.anchor = guard(sys, &dirs, &k.parent(&master).ok_or(CHANGED)?, false)?;
     if !absent(sys, &master)? {
@@ -674,10 +685,25 @@ pub(super) fn status(sys: &dyn System, folder: &str, id: &str, p: &Plan, inv: &I
 /// Keep the original preference record immutable. Resolve it only through
 /// a completed migration of that exact folder, so undo restores it too.
 pub(super) fn follow_preference(sys: &dyn System, name: &str, mut pref: Preference) -> Result<Preference> {
-    let k = sys.kind();
-    let dirs = Dirs::read(sys);
     if sys.folder_id(&pref.source).ok().as_ref() == Some(&pref.source_id) {
         return Ok(pref);
+    }
+    if let Some((master, id)) = migrated_master(sys, &pref.source, Some((name, &pref.source_id)))? {
+        pref.source = master;
+        pref.source_id = id;
+    }
+    Ok(pref)
+}
+
+fn migrated_master(
+    sys: &dyn System,
+    source: &str,
+    preferred: Option<(&str, &str)>,
+) -> Result<Option<(String, String)>> {
+    let k = sys.kind();
+    let dirs = Dirs::read(sys);
+    if !dirs.in_home(source) {
+        return Ok(None);
     }
     let base = store(sys, &dirs)?;
     for id in entries(sys, &base)?.into_iter().rev().filter(|v| v.starts_with(|c: char| c.is_ascii_digit())) {
@@ -691,17 +717,22 @@ pub(super) fn follow_preference(sys: &dyn System, name: &str, mut pref: Preferen
         let Some(l) = j.plan.central.as_ref() else {
             continue;
         };
-        if j.plan.name == name
+        let matches = l.sites.iter().any(|s| {
+            k.same(&s.path, source)
+                && match preferred {
+                    Some((name, original)) => j.plan.name == name && s.original.as_deref() == Some(original),
+                    None => l.mode == Mode::Universal && !s.link && s.original.is_some(),
+                }
+        });
+        if matches
+            && j.plan.operation == Operation::Centralize
             && j.plan.environment == env(sys)
             && j.plan.id == id
-            && l.sites.iter().any(|s| k.same(&s.path, &pref.source) && s.original.as_ref() == Some(&pref.source_id))
-            && dirs.in_home(&j.plan.destination)
-            && sys.folder_id(&j.plan.destination).is_ok_and(|v| v == j.master)
+            && guard(sys, &dirs, &j.plan.destination, false)
+                .is_ok_and(|(path, id)| k.same(&path, &j.plan.destination) && id == j.master)
         {
-            pref.source = j.plan.destination;
-            pref.source_id = j.master;
-            break;
+            return Ok(Some((j.plan.destination, j.master)));
         }
     }
-    Ok(pref)
+    Ok(None)
 }

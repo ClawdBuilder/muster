@@ -28,6 +28,7 @@ To preview the interface on your own machine, run `cargo run --locked -- --offli
 | Add a coding agent or program | [Catalog guide](docs/catalog.md#a-first-example), [built-in entries](catalog/) | `cargo test --test catalog --test probe` |
 | Identify a file or resolve a link | [Discovery and classification](src/probe/) | `cargo test --test probe` |
 | Read installation records or check versions | [Managers](src/managers/), [version sources](src/latest.rs) | `cargo test --test managers --test latest` |
+| Change skill comparison, sharing or recovery | [Skills](src/skills/), [planner](src/actions/sharing.rs), [migrations](src/actions/sharing/central.rs) | `cargo test --test skills --test sharing --test centralize` |
 | Change a confirmation, update or removal | [Actions](src/actions/) | `cargo test --test actions --test adopt --test own` |
 | Change the terminal interface | [UI](src/ui/), [design reference](docs/design-reference.md) | `cargo test --test screen --test terminal` |
 | Change command output | [Output](src/output/), [JSON format](docs/json-format.md) | `cargo test --test output` |
@@ -48,6 +49,7 @@ When a change touches these behaviours, test the corresponding failure case too.
 - **Identification and ownership.** Preserve the package manager's record when a catalog name also matches. Check links, duplicate commands and the selected installation root.
 - **Privacy.** Use `ran()` and `fetched()` to check what the scan actually did. Keep local and private package names out of public registries. Check offline behaviour and use `assert_clean()` to catch unexpected calls.
 - **Changes to files.** Show the command and its effects before confirmation. Respect holds. Recheck files before permanent deletion and verify an independent replacement before moving a manual copy.
+- **Agent skills.** Use invented skills and isolated homes for migrations. Test cancellation, failed publication, recovery and later edits. Never include real skill text or comparison excerpts in fixtures or screenshots.
 - **Terminal behaviour.** Keep slow work off the input loop. Check small windows, keyboard navigation, cancellation and failures. A hidden confirmation must never accept input.
 
 ## Before opening a pull request

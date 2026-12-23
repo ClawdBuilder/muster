@@ -1,11 +1,11 @@
 <h1 align="center">muster</h1>
 
-<p align="center"><strong>See which command-line tools you have, who installed them, and what needs an update.</strong></p>
+<p align="center"><strong>Find your command-line tools, check for updates and manage agent skills.</strong></p>
 
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#update-a-tool">Walkthrough</a> ·
-  <a href="#check-agent-skills">Skills</a> ·
+  <a href="#compare-centralize-and-share-agent-skills">Skills</a> ·
   <a href="docs/guide.md#keys">Keys</a> ·
   <a href="docs/guide.md#commands">Commands</a> ·
   <a href="#contributing">Contribute</a> ·
@@ -58,6 +58,8 @@ Muster refreshes the inventory and shows the result. Press <kbd>d</kbd> for the 
 
 ## Compare, centralize and share agent skills
 
+**Available in this source branch.** The 0.4.1 release includes the read-only Skills inventory. For local comparison and sharing, [build this checkout](docs/installation.md#building-from-source) and run its executable. Use matching builds for Windows and WSL comparisons.
+
 Select a skill in **Skills** and press <kbd>s</kbd> to compare its copies. Press <kbd>d</kbd> to see what changed, down to an edited instruction or a script. Windows can include the default WSL distro with `--wsl`.
 
 Want Claude and Codex to use the same files? Press <kbd>c</kbd> in the availability panel to [centralize a skill](docs/guide.md#centralize-a-skill). **Universal** keeps one master in `~/.agents/skills`. **Selective** keeps it in Muster’s data folder and links the personal folders you choose. Preview the readers and paths before confirming.
@@ -93,6 +95,8 @@ The [catalog](docs/catalog.md) identifies tools such as Claude Code, Codex CLI, 
 ```sh
 muster list --kind agents         # Show coding agents
 muster list --kind skills         # Check installed skills
+muster skills show garden-check   # Compare copies of an example skill
+muster skills centralize garden-check --dry-run  # Preview the shared layout
 muster --offline list --json      # Read local information without online checks
 muster update gh                  # Review an update before running it
 muster hold fly --reason "Matches the Concourse server"
@@ -114,4 +118,4 @@ Found a tool that Muster missed? [Request tool support](https://github.com/Clawd
 
 For setup questions and bug reports, start with [Support](SUPPORT.md). Please [report security and privacy issues privately](SECURITY.md).
 
-[Changelog](CHANGELOG.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Design notes](docs/designs/scalable-cli-management.md) · [Jig design reference](docs/design-reference.md) · [MIT licence](LICENSE)
+[Changelog](CHANGELOG.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Design notes](docs/designs/scalable-cli-management.md) · [Skill design](docs/designs/skill-centralization.md) · [Jig design reference](docs/design-reference.md) · [MIT licence](LICENSE)

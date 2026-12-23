@@ -1,4 +1,4 @@
-//! Skill comparisons and placement use an independent local command.
+//! Skill comparisons, independent copies and reversible migrations.
 //! list --kind skills --json remains inventory format 1.
 use super::coverage;
 use crate::actions::{
@@ -12,35 +12,42 @@ use std::io::Write;
 pub enum Command {
     /// Compare copies with this name or installation path. Add --wsl on Windows.
     Show {
+        /// Skill name or full installation folder path.
         skill: String,
         #[arg(long)]
         json: bool,
     },
     /// Copy only into a missing local destination after confirmation.
     Share {
+        /// Skill name or full installation folder path.
         source: String,
         #[arg(long)]
         to: String,
+        /// Print the plan without prompting or changing files.
         #[arg(long)]
         dry_run: bool,
     },
     /// Save this local source and a comma-separated set of preferred search folders.
     Prefer {
+        /// Skill name or full installation folder path.
         source: String,
         #[arg(long, value_delimiter = ',', required = true)]
         to: Vec<String>,
+        /// Print the plan without prompting or changing files.
         #[arg(long)]
         dry_run: bool,
     },
     /// Consolidate identical copies into a single local master after review.
     Centralize {
+        /// Skill name or full installation folder path.
         source: String,
-        /// Universal uses ~/.agents/skills. Selective uses Muster's data folder.
+        /// Universal uses ~/.agents/skills. Selective uses Muster's data folder. Independent leaves the current layout alone.
         #[arg(long, value_enum, default_value = "universal")]
         mode: sharing::Mode,
         /// Additional personal roots, separated by commas. The source stays available.
         #[arg(long, value_delimiter = ',')]
         to: Vec<String>,
+        /// Print the plan without prompting or changing files.
         #[arg(long)]
         dry_run: bool,
     },
@@ -48,7 +55,9 @@ pub enum Command {
     History,
     /// Restore the original layout or move an unchanged independent copy aside.
     Undo {
+        /// Placement ID from muster skills history.
         id: String,
+        /// Print the plan without prompting or changing files.
         #[arg(long)]
         dry_run: bool,
     },
