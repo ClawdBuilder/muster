@@ -18,7 +18,7 @@
   <img src="docs/muster-tui.png" width="100%" alt="Muster's Windows inventory groups coding agents and programs. GitHub CLI is selected, with 2.106.1 installed and 2.108.0 available.">
 </picture>
 
-*The screenshots use sample data from this branch. Grouped skill rows and the colour picker are [unreleased](CHANGELOG.md#unreleased).*
+**New in [0.6.0](https://github.com/ClawdBuilder/muster/releases/tag/v0.6.0)** · Press <kbd>v</kbd> to expand grouped skills, <kbd>d</kbd> for details during a review and <kbd>t</kbd> to [customize colours](docs/guide.md#layout-and-colours).
 
 You installed Codex with npm, downloaded Helm by hand, and set up Pi with its own installer. Months later, which command updates each one?
 

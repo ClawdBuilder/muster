@@ -2,7 +2,7 @@
 
 Released versions link to downloads and checksums. See [installation and upgrades](docs/installation.md) for setup instructions.
 
-## Unreleased
+## [0.6.0](https://github.com/ClawdBuilder/muster/releases/tag/v0.6.0) · 2026-12-24
 
 - Preview a tool beside the list from 150 columns. Each sidebar group now takes one line. Reviews keep commands and warnings in view, with technical details under `d`.
 - Group matching skill installations. Press `v` to expand, `s` to compare and `c` to choose a shared layout. The review names the linked folders, separate copies and other possible readers.
