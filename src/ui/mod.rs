@@ -4,8 +4,10 @@
 //! touch the terminal, so the tests drive them with a made-up machine. Only
 //! [`run`] reads keys and draws.
 
+mod appearance;
 mod popup;
 pub mod result;
+mod sheet;
 use result::{ActionResult, Page};
 pub mod skills;
 pub mod theme;
@@ -106,7 +108,17 @@ pub enum Overlay {
     #[default]
     None,
     Skills(Box<skills::Panel>),
-    SkillConfirm(Box<actions::sharing::Plan>),
+    Colours(Box<appearance::Picker>),
+    SkillConfirm {
+        plan: Box<actions::sharing::Plan>,
+        details: bool,
+    },
+    SkillDone {
+        name: String,
+        result: &'static str,
+        text: String,
+        details: bool,
+    },
     SavingSkill,
     Checking {
         title: String,
@@ -189,6 +201,7 @@ pub struct Mouse {
 #[derive(Clone, Debug)]
 pub enum Request {
     Skill(skills::Task),
+    SaveColours(appearance::Settings),
     Quit,
     Refresh,
     /// Work out the action for the selected row and show it.
@@ -205,6 +218,8 @@ struct PanelScroll {
     top: usize,
     page: usize,
     last: usize,
+    reviewed: bool,
+    program_details: bool,
 }
 
 /// Everything the screen shows.
@@ -228,11 +243,13 @@ pub struct Screen {
     pub show_managed: bool,
     /// An expanded nvm group is keyed by the active item, including its system.
     node_group: Option<String>,
+    skill_group: Option<String>,
     /// The detail of the selected row fills the screen.
     pub expanded: bool,
     /// Only the rows that need the user are listed.
     pub attention_only: bool,
     pub overlay: Overlay,
+    colours: appearance::Settings,
     /// What the last drawn frame laid out for the mouse.
     pub mouse: Mouse,
     panel: PanelScroll,
@@ -271,9 +288,11 @@ impl Screen {
             typing: false,
             show_managed: false,
             node_group: None,
+            skill_group: None,
             expanded: false,
             attention_only: false,
             overlay: Overlay::None,
+            colours: appearance::Settings::default(),
             mouse: Mouse::default(),
             panel: PanelScroll::default(),
             too_small: false,
@@ -373,7 +392,49 @@ impl Screen {
             .count()
     }
 
+    // Group only rows with the same visible evidence. File equality is
+    // checked on demand in Skills, never inferred from a matching name.
+    fn skill_sets(&self, filtered: bool) -> std::collections::BTreeMap<usize, Vec<usize>> {
+        let mut groups = std::collections::BTreeMap::new();
+        for (index, item) in self.items.iter().enumerate() {
+            if let Some(skill) = &item.skill
+                && (!filtered || self.matches(item))
+                && !table::is_managed(item)
+            {
+                let key = (&item.name, item.system.label(), view::tui_status(item), &skill.source, item.owner.label());
+                groups.entry(key).or_insert_with(Vec::new).push(index);
+            }
+        }
+        groups
+            .into_values()
+            .filter(|rows| rows.len() > 1)
+            .map(|mut rows| {
+                rows.sort_by_key(|i| &self.items[*i].paths.found);
+                let head = rows[0];
+                (head, rows)
+            })
+            .collect()
+    }
+
+    fn hidden_skills(&self, filtered: bool) -> std::collections::BTreeSet<usize> {
+        self.skill_sets(filtered)
+            .into_iter()
+            .filter(|(head, _)| self.skill_group.as_ref() != Some(&self.items[*head].id))
+            .flat_map(|(_, rows)| rows.into_iter().skip(1))
+            .collect()
+    }
+
     fn toggle_versions(&mut self) {
+        if let Some(index) = self.selected_index().filter(|i| self.items[*i].kind == Kind::Skill) {
+            if let Some((head, _)) = self.skill_sets(true).into_iter().find(|(_, rows)| rows.contains(&index)) {
+                let id = self.items[head].id.clone();
+                self.skill_group = (self.skill_group.as_ref() != Some(&id)).then(|| id.clone());
+                self.selected = Some(id);
+                self.expanded = false;
+                self.detail_top = 0;
+            }
+            return;
+        }
         let Some(item) = self.selected().filter(|i| self.node_count(i) > 1) else { return };
         let id = self.node_parent(item).unwrap_or(item).id.clone();
         self.node_group = (self.node_group.as_ref() != Some(&id)).then(|| id.clone());
@@ -397,6 +458,10 @@ impl Screen {
                         .is_some_and(|parent| self.node_group.as_ref() != Some(&parent.id) && self.matches(parent))
             })
             .collect();
+        if kind == Some(Kind::Skill) && rows.len() > 1 {
+            let hidden = self.hidden_skills(true);
+            rows.retain(|i| !hidden.contains(i));
+        }
         rows.sort_by_cached_key(|&index| {
             let item = &self.items[index];
             let parent = self.node_parent(item);
@@ -457,7 +522,10 @@ impl Screen {
 
     /// The place of the selected row among the visible ones.
     pub fn position(&self) -> Option<usize> {
-        let visible = self.visible();
+        self.position_in(&self.visible())
+    }
+
+    fn position_in(&self, visible: &[usize]) -> Option<usize> {
         if visible.is_empty() {
             return None;
         }
@@ -466,14 +534,13 @@ impl Screen {
     }
 
     pub fn selected(&self) -> Option<&Item> {
-        let visible = self.visible();
-        self.position().and_then(|position| visible.get(position)).map(|&index| &self.items[index])
+        self.selected_index().map(|index| &self.items[index])
     }
 
     /// The item of the selected row.
     pub fn selected_index(&self) -> Option<usize> {
         let visible = self.visible();
-        self.position().and_then(|position| visible.get(position).copied())
+        self.position_in(&visible).map(|position| visible[position])
     }
 
     /// Moves to the first row of the next group, or of the one before. The
@@ -486,6 +553,7 @@ impl Screen {
         let next = if forward { (at + 1) % groups.len() } else { (at + groups.len() - 1) % groups.len() };
         if let Some(position) = visible.iter().position(|&index| index == groups[next].rows[0]) {
             self.select(position);
+            self.align_group(groups[next].rows[0]);
         }
     }
 
@@ -515,6 +583,13 @@ impl Screen {
         if let Some(&first) = group.rows.first() {
             let id = self.items[first].id.clone();
             self.select_id(&id);
+            self.align_group(first);
+        }
+    }
+
+    fn align_group(&mut self, first: usize) {
+        if let Some(line) = self.lines().iter().position(|line| matches!(line, Line::Row(i) if *i == first)) {
+            self.top = line.saturating_sub(1);
         }
     }
 
@@ -624,7 +699,12 @@ impl Screen {
             return (key.code == KeyCode::Char('q')).then_some(Request::Quit);
         }
         self.message = None;
-        if !matches!(self.overlay, Overlay::None) && self.panel.last > 0 {
+        let choosing = matches!(&self.overlay, Overlay::Skills(p) if matches!(p.page,
+            skills::Page::Share | skills::Page::Defaults | skills::Page::Recipients(_)));
+        if !matches!(self.overlay, Overlay::None)
+            && self.panel.last > 0
+            && !(choosing && matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Char(' ' | 'j' | 'k')))
+        {
             let scroll = &mut self.panel;
             let next = match key.code {
                 KeyCode::Up | KeyCode::Char('k') => Some(scroll.top.saturating_sub(1)),
@@ -639,7 +719,7 @@ impl Screen {
                 scroll.top = top.min(scroll.last);
                 return None;
             }
-            if (matches!(self.overlay, Overlay::Confirm(_) | Overlay::SkillConfirm(_))
+            if (matches!(self.overlay, Overlay::Confirm(_) | Overlay::SkillConfirm { .. })
                 || matches!(&self.overlay, Overlay::Result(r) if r.page == Page::ConfirmRestore))
                 && matches!(key.code, KeyCode::Char('y' | 'Y'))
                 && scroll.top < scroll.last
@@ -649,12 +729,26 @@ impl Screen {
         }
         match std::mem::take(&mut self.overlay) {
             Overlay::Skills(panel) => return panel.key(self, key.code),
+            Overlay::Colours(picker) => return picker.key(&mut self.overlay, key.code),
             Overlay::SavingSkill => unreachable!(),
-            Overlay::SkillConfirm(plan) => {
+            Overlay::SkillDone { name, result, text, details } => {
+                if key.code == KeyCode::Char('d') || (details && key.code == KeyCode::Esc) {
+                    self.overlay = Overlay::SkillDone { name, result, text, details: !details };
+                    self.panel = PanelScroll::default();
+                }
+                return None;
+            }
+            Overlay::SkillConfirm { plan, details } => {
                 match key.code {
-                    KeyCode::Char('y' | 'Y') => return Some(Request::Skill(skills::Task::Apply(plan))),
-                    KeyCode::Esc | KeyCode::Char('n' | 'N') => {}
-                    _ => self.overlay = Overlay::SkillConfirm(plan),
+                    KeyCode::Char('y' | 'Y') if !details && self.panel.reviewed => {
+                        return Some(Request::Skill(skills::Task::Apply(plan)));
+                    }
+                    KeyCode::Char('d') | KeyCode::Esc if details || key.code == KeyCode::Char('d') => {
+                        self.panel = PanelScroll::default();
+                        self.overlay = Overlay::SkillConfirm { plan, details: !details };
+                    }
+                    KeyCode::Esc | KeyCode::Char('n' | 'N' | 'q') => {}
+                    _ => self.overlay = Overlay::SkillConfirm { plan, details },
                 }
                 return None;
             }
@@ -668,6 +762,15 @@ impl Screen {
                 }
             },
             Overlay::Confirm(plan) => {
+                if key.code == KeyCode::Char('d') || (self.panel.program_details && key.code == KeyCode::Esc) {
+                    self.panel = PanelScroll { program_details: !self.panel.program_details, ..Default::default() };
+                    self.overlay = Overlay::Confirm(plan);
+                    return None;
+                }
+                if self.panel.program_details && !matches!(key.code, KeyCode::Char('n' | 'N' | 'q')) {
+                    self.overlay = Overlay::Confirm(plan);
+                    return None;
+                }
                 return match key.code {
                     KeyCode::Char('p')
                         if !self.offline
@@ -764,6 +867,9 @@ impl Screen {
         let detail_page = self.detail_page.max(1);
         match key.code {
             KeyCode::Char('q') => return Some(Request::Quit),
+            KeyCode::Char('t') => {
+                self.overlay = Overlay::Colours(Box::new(appearance::Picker::new(self.colours.clone())))
+            }
             KeyCode::Esc if self.expanded => self.expanded = false,
             // Esc takes back the filter first, then the view of what needs the user.
             KeyCode::Esc if !self.filter.is_empty() => self.filter.clear(),
@@ -1293,6 +1399,10 @@ pub fn run(sys: Arc<dyn System>, offline: bool, with_wsl: bool) -> Result<(), St
     let theme = Theme::detect(|name| std::env::var(name).ok(), cfg!(windows));
     let mut session = Session::new(sys, offline, with_wsl);
     let mut screen = Screen::new(offline, with_wsl);
+    match appearance::Settings::load(session.sys.as_ref()) {
+        Ok(settings) => screen.colours = settings,
+        Err(error) => screen.message = Some(error),
+    }
     let mut terminal = ratatui::try_init().map_err(|error| format!("the screen could not be opened: {error}"))?;
     // The guard turns mouse reporting off when this function returns, and
     // also when a panic unwinds out of the event loop, so the shell gets
@@ -1431,6 +1541,13 @@ fn event_loop(
                 });
                 preparation = Some(rx);
             }
+            Some(Request::SaveColours(settings)) => match settings.save(session.sys.as_ref(), &screen.colours) {
+                Ok(()) => {
+                    screen.colours = settings;
+                    screen.message = Some("Colours saved.".into());
+                }
+                Err(text) => screen.overlay = Overlay::Notice { title: "Cannot save colours".into(), text },
+            },
             Some(Request::Hold) => session.toggle_hold(screen),
             Some(Request::Restore(entry)) => {
                 screen.overlay = Overlay::Result(Box::new(session.restore(&entry)));

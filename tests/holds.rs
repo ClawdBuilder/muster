@@ -353,13 +353,18 @@ fn a_held_row_is_not_amber_and_not_counted_as_needing_you() {
 
     let theme = Theme { depth: Depth::Full, ground: Ground::Dark };
     let (seen, buffer) = text(&mut screen, &theme, 150, 50);
-    // The sidebar counts only the agent's update; the programs have none.
-    let programs = seen.lines().position(|line| line.contains("Programs")).expect("the programs group");
-    let under = seen.lines().nth(programs + 1).unwrap_or_default();
-    let sidebar = under.split('│').next().unwrap_or_default();
-    assert!(sidebar.contains("1 not checked") && !sidebar.contains("update available"), "{seen}");
-    // The status bar names the hold.
-    assert!(seen.contains("1 held"), "{seen}");
+    // The agent is the only update counted. Other programs need checks.
+    let programs = |text: &str| {
+        text.lines()
+            .find(|line| line.contains("Programs"))
+            .expect("the programs group")
+            .split('│')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    assert!(programs(&seen).contains('!'), "{seen}");
+    assert!(seen.contains("1 update ") && seen.contains("1 held"), "{seen}");
 
     let y = seen.lines().position(|line| line.contains("GitHub CLI") && line.contains("held")).expect("the row");
     let line = seen.lines().nth(y).expect("the row");
@@ -367,6 +372,11 @@ fn a_held_row_is_not_amber_and_not_counted_as_needing_you() {
     let x = line[..x].chars().count() as u16;
     let amber = theme.status(StatusWord::UpdateAvailable).fg;
     assert_ne!(buffer[(x, y as u16)].fg, amber.unwrap_or_default(), "{line}");
+
+    // With only the held item visible its group has no attention mark.
+    find(&mut screen, "github");
+    let (filtered, _) = text(&mut screen, &theme, 150, 50);
+    assert!(!programs(&filtered).contains('!'), "{filtered}");
 }
 
 #[test]

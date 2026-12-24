@@ -49,7 +49,7 @@ Set these environment variables before running the installer.
 | Variable | Effect |
 | --- | --- |
 | `MUSTER_INSTALL_DIR` | Choose a different installation directory. |
-| `MUSTER_VERSION` | Choose a specific tag, such as `v0.5.0`. The default is the latest published release. |
+| `MUSTER_VERSION` | Choose a specific tag, such as `v0.6.0`. The default is the latest published release. |
 | `MUSTER_NO_MODIFY_PATH` | On Windows, set to `1` to leave your PATH unchanged. |
 
 ## Updating and uninstalling

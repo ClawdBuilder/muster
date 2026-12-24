@@ -30,11 +30,12 @@ pub enum Depth {
 pub enum Ground {
     Dark,
     Light,
+    Custom(Palette),
 }
 
 /// One colour of the palette: its 24-bit value, and the named colour that
 /// stands in for it on a 16-colour terminal (none leaves the terminal's own).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Tone {
     rgb: (u8, u8, u8),
     basic: Option<Color>,
@@ -44,7 +45,9 @@ const fn tone(rgb: u32, basic: Option<Color>) -> Tone {
     Tone { rgb: ((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8), basic }
 }
 
-struct Palette {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    success: Tone,
     background: Tone,
     /// The sidebar and the panels.
     surface: Tone,
@@ -70,8 +73,31 @@ struct Palette {
     deny_bg: Tone,
 }
 
+fn tint(base: Tone, ink: Tone, percent: u16) -> Tone {
+    let blend = |a: u8, b: u8| ((u16::from(a) * (100 - percent) + u16::from(b) * percent) / 100) as u8;
+    let (r, g, b) = base.rgb;
+    let (x, y, z) = ink.rgb;
+    Tone { rgb: (blend(r, x), blend(g, y), blend(b, z)), basic: base.basic }
+}
+
+fn brightness(t: Tone) -> u32 {
+    let (r, g, b) = t.rgb;
+    (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000
+}
+
+// Keep labels legible if a custom ink and the panel are almost the same
+// colour. Only foreground ink is adjusted. The tab keeps the requested fill.
+fn readable(ink: Tone, palette: &Palette) -> Tone {
+    let base = brightness(palette.surface);
+    (0..=10)
+        .map(|step| tint(ink, palette.text, step * 10))
+        .find(|candidate| brightness(*candidate).abs_diff(base) >= 125)
+        .unwrap_or(palette.text)
+}
+
 /// The dark theme of the Jig workbench.
 const DARK: Palette = Palette {
+    success: tone(0x88dc99, Some(Color::Green)),
     background: tone(0x10171c, None),
     surface: tone(0x152027, None),
     raised: tone(0x1d2c34, None),
@@ -94,6 +120,7 @@ const DARK: Palette = Palette {
 /// Its light theme. Mint on paper cannot be read, so there it is a fill only
 /// and its lines are teal.
 const LIGHT: Palette = Palette {
+    success: tone(0x176f36, Some(Color::Green)),
     background: tone(0xf4f8f8, None),
     surface: tone(0xeaf1f2, None),
     raised: tone(0xffffff, None),
@@ -175,11 +202,51 @@ impl Theme {
         Theme { depth, ground }
     }
 
-    fn palette(&self) -> &'static Palette {
-        match self.ground {
+    fn palette(&self) -> &Palette {
+        match &self.ground {
             Ground::Dark => &DARK,
             Ground::Light => &LIGHT,
+            Ground::Custom(p) => p,
         }
+    }
+
+    pub(super) fn custom(self, base: &str, colours: [Option<u32>; 3]) -> Self {
+        if !self.fills() || (base == "auto" && colours == [None; 3]) {
+            return self;
+        }
+        let mut p = match base {
+            "dark" => DARK,
+            "light" => LIGHT,
+            "black" => Palette {
+                background: tone(0x090909, None),
+                surface: tone(0x101010, None),
+                raised: tone(0x202020, None),
+                selected: tone(0x25311e, None),
+                line: tone(0x293027, None),
+                line_strong: tone(0x55644b, None),
+                accent_fill: tone(0xb9ed78, None),
+                accent_line: tone(0xb9ed78, None),
+                ..DARK
+            },
+            _ => *self.palette(),
+        };
+        let [accent, warn, error] = colours;
+        if let Some(rgb) = accent {
+            p.accent_fill = tone(rgb, None);
+            p.on_accent = if brightness(p.accent_fill) > 130 { tone(0x090909, None) } else { tone(0xffffff, None) };
+            p.accent_line = readable(p.accent_fill, &p);
+            p.selected = tint(p.background, p.accent_line, 22);
+        }
+        if let Some(rgb) = warn {
+            p.ask = readable(tone(rgb, None), &p);
+            p.ask_bg = tint(p.background, p.ask, 12);
+            p.ask_line = tint(p.background, p.ask, 58);
+        }
+        if let Some(rgb) = error {
+            p.deny = readable(tone(rgb, None), &p);
+            p.deny_bg = tint(p.background, p.deny, 12);
+        }
+        Self { ground: Ground::Custom(p), ..self }
     }
 
     fn colour(&self, tone: Tone) -> Option<Color> {
@@ -286,10 +353,7 @@ impl Theme {
 
     /// A completed and verified action.
     pub fn success(&self) -> Style {
-        self.fg(match self.ground {
-            Ground::Dark => tone(0x88dc99, Some(Color::Green)),
-            Ground::Light => tone(0x176f36, Some(Color::Green)),
-        })
+        self.fg(self.palette().success)
     }
 
     pub fn ask(&self) -> Style {
@@ -299,11 +363,6 @@ impl Theme {
     /// Text that says something failed.
     pub fn deny(&self) -> Style {
         self.fg(self.palette().deny)
-    }
-
-    /// True for a state that needs the user or failed.
-    fn loud(word: StatusWord) -> bool {
-        !matches!(word, StatusWord::Current | StatusWord::NoVersion)
     }
 
     /// A status word. A normal state is plain. Only a state that needs the
@@ -317,25 +376,14 @@ impl Theme {
         }
     }
 
-    /// The same word as a chip, where the terminal can fill it: the state's
-    /// text on the state's own fill. None for a normal state.
+    /// Reserve a filled status for failures so repeated updates stay readable.
     pub fn chip(&self, word: StatusWord) -> Option<Style> {
-        if !self.fills() || !Theme::loud(word) {
-            return None;
-        }
-        let palette = self.palette();
-        let fill = if word == StatusWord::Broken { palette.deny_bg } else { palette.ask_bg };
-        Some(self.on(self.status(word), fill))
-    }
-
-    /// The inside of a gate: the box that waits for the user's answer.
-    pub fn gate(&self) -> Style {
-        self.on(self.fg(self.palette().text), self.palette().ask_bg)
+        (self.fills() && word == StatusWord::Broken).then(|| self.on(self.deny(), self.palette().deny_bg))
     }
 
     /// The dashed edge of a gate.
     pub fn gate_line(&self) -> Style {
-        self.on(self.fg(self.palette().ask_line), self.palette().ask_bg)
+        self.fg(self.palette().ask_line)
     }
 
     /// A reading that stopped, on the line of a row's evidence.
